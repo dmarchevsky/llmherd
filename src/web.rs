@@ -2207,6 +2207,18 @@ mod tests {
             .contains(&serde_json::json!("alice")));
         assert!(j["window"]["to_ms"].as_u64().unwrap() > 0);
 
+        // The top-bar all-time figure rides the state payload.
+        let st: serde_json::Value = c
+            .get(format!("{base}/ui/api/state"))
+            .basic_auth("admin", Some("pw"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st["usage_total"], 130);
+
         // Grouping and filters answer from the same store.
         let (status, j) = get("period=all&group=userkey").await;
         assert_eq!(status, 200);

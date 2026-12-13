@@ -88,6 +88,14 @@ function storedReqShow() {
   return 'active';
 }
 
+/** A custom range that is empty or backwards gets the last 7 days, both ends
+ *  included — picking "Custom…" and loading a torn stored range share this. */
+function usPrefillWeek(s) {
+  const today = new Date();
+  s.to = usIso(today);
+  s.from = usIso(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6));
+}
+
 /** The Usage page's choice from the last visit (per browser). Anything the
  *  server would not answer (an old period id, a torn date, a non-string) falls
  *  back to the default, so one bad stored value never breaks the poll. */
@@ -102,6 +110,10 @@ function storedUsage() {
       s.from = usDateOk(s.from) ? s.from : '';
       s.to = usDateOk(s.to) ? s.to : '';
       for (const k of ['user', 'model', 'backend']) if (typeof s[k] !== 'string') s[k] = '';
+      // A stored custom range without both dates would ask for nothing and
+      // title itself "Custom range" over month numbers: fill it here too,
+      // exactly as picking "Custom…" does (the last 7 days).
+      if (s.period === 'custom' && (!s.from || !s.to)) usPrefillWeek(s);
       return s;
     }
   } catch { /* storage blocked */ }
@@ -362,7 +374,7 @@ async function poll() {
       needReviews ? api('GET', 'reviews') : null,
       needReviews && !S.reviewCfg ? api('GET', 'review-prompts') : null,
       needReviews && !S.autoRules ? api('GET', 'review-rules') : null,
-      needUsage ? api('GET', usagePath()) : null,
+      needUsage ? api('GET', usagePath()).catch(() => null) : null,
     ]);
     S.state = state;
     if (logs) { S.logs = logs.events; S.logsMeta = logs; }
@@ -1797,14 +1809,18 @@ function usDayLabel(d) {
 }
 
 /** A local date as `YYYY-MM-DD`, for the date pickers. */
-const usIso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function usIso(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 /** The one request the Usage page needs. A custom range without both dates
  *  asks for the month instead: the server answers `400` to a half-picked
  *  range, and a bad query would take the whole poll down with it. */
 function usagePath() {
   const u = S.us;
-  const both = usDateOk(u.from) && usDateOk(u.to);
+  // A range that is torn or backward never goes to the server (it would only
+  // answer 400): the page asks for the month instead, and usTitle says so.
+  const both = usDateOk(u.from) && usDateOk(u.to) && u.from <= u.to;
   const period = u.period === 'custom' ? (both ? `custom&from=${u.from}&to=${u.to}` : 'month') : u.period;
   let p = `usage?period=${period}&group=${u.group}`;
   for (const d of US_DIMS) if (u[d]) p += `&${d}=${encodeURIComponent(u[d])}`;
@@ -1816,8 +1832,9 @@ const saveUsage = () => { try { localStorage.setItem('omq.us', JSON.stringify(S.
 /** The summary panel's title: the period as asked, then every filter that is on. */
 function usTitle() {
   const u = S.us;
-  const full = u.period === 'custom' && usDateOk(u.from) && usDateOk(u.to);
-  let t = full ? `${usDayLabel(u.from)} – ${usDayLabel(u.to)}` : US_PERIOD_LABEL[u.period];
+  const full = u.period === 'custom' && usDateOk(u.from) && usDateOk(u.to) && u.from <= u.to;
+  // Matches what usagePath actually asked for — a broken range shows month.
+  let t = full ? `${usDayLabel(u.from)} – ${usDayLabel(u.to)}` : US_PERIOD_LABEL[u.period === 'custom' ? 'month' : u.period];
   for (const d of US_DIMS) if (u[d]) t += ` · ${d} ${usShort(u[d])}`;
   return t;
 }
@@ -4987,11 +5004,7 @@ $$('#us-period input').forEach(r => {
     S.us.period = r.value;
     // A custom range the picker has never filled gets the last week, so the
     // first custom ask is a real range instead of a date picker half empty.
-    if (r.value === 'custom' && (!usDateOk(S.us.from) || !usDateOk(S.us.to))) {
-      const today = new Date();
-      S.us.to = usIso(today);
-      S.us.from = usIso(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6));
-    }
+    if (r.value === 'custom' && (!usDateOk(S.us.from) || !usDateOk(S.us.to) || S.us.from > S.us.to)) usPrefillWeek(S.us);
     saveUsage();
     render();
     poll();
@@ -5015,9 +5028,9 @@ US_DIMS.forEach(d => $(`#us-${d}`).addEventListener('change', e => {
 [['#us-from', 'from'], ['#us-to', 'to']].forEach(([sel, key]) => $(sel).addEventListener('change', e => {
   S.us[key] = e.target.value;
   saveUsage();
-  // Half a range asks for nothing: the server needs both dates, so the page
-  // waits for the second one instead of failing the poll.
-  if (usDateOk(S.us.from) && usDateOk(S.us.to)) poll();
+  // Half a range or a backward one asks for nothing: the server needs both
+  // dates in order, so the page waits instead of failing the request.
+  if (usDateOk(S.us.from) && usDateOk(S.us.to) && S.us.from <= S.us.to) poll();
 }));
 // Rows and bars carry the filter they set; the chips clear the one they show.
 $('#us-chart').addEventListener('click', e => usPick(e.target.closest('[data-us-dim]')));

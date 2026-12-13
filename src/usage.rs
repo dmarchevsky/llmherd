@@ -44,7 +44,6 @@ const CAP_MODELS: usize = 200;
 const CAP_BACKENDS: usize = 64;
 const OTHER: &str = "other";
 const HOUR_MS: u64 = 3_600_000;
-const DAY_MS: u64 = 86_400_000;
 
 /// What one request (or one bucket row) contributed. `cached` is a part of
 /// `input`, never extra on top: total tokens are `input + output`.
@@ -210,9 +209,13 @@ impl Period {
                 if f > t {
                     return Err(format!("{from} is after {to}"));
                 }
+                // The end is midnight after `to` by calendar arithmetic, not
+                // `t + 24 h`: a DST day is 23 or 25 hours and a fixed span
+                // would spill into (or clip off) an hour at the range end.
+                let end = date_shift(to, 1)?.0;
                 Period {
                     hour_from_ms: f,
-                    hour_to_ms: t + DAY_MS,
+                    hour_to_ms: end,
                     day_from: Some(from.clone()),
                     day_to: Some(to.clone()),
                 }
@@ -302,6 +305,21 @@ fn from_file_rows(rows: FileRows) -> BTreeMap<Dims, Counts> {
         .collect()
 }
 
+/// The ledger's view of a finished response. The caller must have seen the
+/// backend actually report usage: a `Timing` built without it carries
+/// estimates, and estimates never enter a file that outlives the process.
+pub fn counts_from(timing: &crate::stats::Timing) -> Counts {
+    Counts {
+        input: timing.prompt_tokens,
+        cached: timing
+            .prefill
+            .map(|(_, evaluated)| timing.prompt_tokens.saturating_sub(evaluated))
+            .unwrap_or(0),
+        output: timing.completion_tokens,
+        requests: 1,
+    }
+}
+
 /// The persisted file. Compact positional rows; the format version leaves
 /// room to change it without silently mis-reading an old file.
 #[derive(Serialize, Deserialize, Default)]
@@ -325,10 +343,34 @@ impl UsageLedger {
                 *self.path.lock_or_recover() = Some(path);
                 return Ok(());
             }
-            Err(e) => return Err(format!("cannot read {path}: {e}")),
+            Err(e) => {
+                return Err(format!(
+                    "cannot read {path}: {e}; token totals stay in memory only this run"
+                ))
+            }
         };
-        let file: FileV1 = serde_json::from_str(&text)
-            .map_err(|e| format!("cannot parse {path}: {e}"))?;
+        let file: FileV1 = match serde_json::from_str(&text) {
+            Ok(f) => f,
+            Err(e) => {
+                // A file we cannot parse gets a `.bad` side copy and a fresh
+                // ledger on the same path. Refusing to persist from here on
+                // would silently reset the totals at every restart instead.
+                let bad = format!("{path}.bad");
+                return match std::fs::rename(&path, &bad) {
+                    Ok(()) => {
+                        *self.path.lock_or_recover() = Some(path.clone());
+                        self.dirty.store(true, Ordering::Relaxed);
+                        Err(format!(
+                            "cannot parse {path}: {e}; the bad file is kept as {bad} and a new ledger starts here"
+                        ))
+                    }
+                    Err(r) => Err(format!(
+                        "cannot parse {path}: {e}; keeping it untouched ({}; token totals stay in memory only this run)",
+                        r
+                    )),
+                };
+            }
+        };
         let mut store = self.store.lock_or_recover();
         for (h, rows) in file.hours {
             let hour: u64 = h.parse().unwrap_or(0);
@@ -351,8 +393,6 @@ impl UsageLedger {
         Ok(())
     }
 
-    /// One served request: `input + output == 0` (refused, failed, or the
-    /// backend said nothing) adds nothing.
     pub fn record(&self, at_ms: u64, user: &str, key: &str, model: &str, backend: &str, counts: Counts) {
         if counts.input + counts.output == 0 {
             return;
@@ -664,6 +704,8 @@ fn date_shift(date: &str, days: i64) -> Result<(u64, String), String> {
 mod tests {
     use super::*;
 
+    const DAY_MS: u64 = 86_400_000;
+
     fn counts(input: u64, cached: u64, output: u64) -> Counts {
         Counts {
             input,
@@ -851,10 +893,48 @@ mod tests {
         assert_eq!(t.counts, Counts { input: 100, cached: 40, output: 30, requests: 1 });
         assert_eq!(re.total_tokens(), 130);
 
-        // A corrupt file is an error, not a crash — and never a reset of the
-        // in-memory ledger that comes up after it.
+        // A corrupt file self-heals: it is kept aside as `.bad`, the ledger
+        // starts fresh on the same path and keeps persisting from here on.
         std::fs::write(&path, b"not json at all").unwrap();
-        assert!(UsageLedger::default().attach(path.clone()).is_err());
+        let healed = UsageLedger::default();
+        assert!(healed.attach(path.clone()).is_err(), "the operator must hear about it");
+        assert!(Path::new(&format!("{path}.bad")).exists(), "the unreadable file is kept aside");
+        rec(&healed, now, "carol", "none", "m", "b", counts(7, 0, 1));
+        healed.flush_if_dirty();
+        let after = UsageLedger::default();
+        after.attach(path.clone()).unwrap();
+        let t = after.totals(Group::User, &f, &p);
+        assert_eq!(t.counts.input, 7, "the healed ledger persists from here on");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn counts_reports_the_cached_share() {
+        // llama.cpp-style timings: the backend skipped part of the prompt.
+        let llama = crate::stats::Timing {
+            prompt_tokens: 100,
+            completion_tokens: 30,
+            prefill: Some((2.0, 40)),
+            ..Default::default()
+        };
+        assert_eq!(
+            counts_from(&llama),
+            Counts { input: 100, cached: 60, output: 30, requests: 1 }
+        );
+        // Ollama native: prompt_eval == prompt, so no cache split is known.
+        let ollama = crate::stats::Timing {
+            prompt_tokens: 100,
+            completion_tokens: 30,
+            prefill: Some((2.0, 100)),
+            ..Default::default()
+        };
+        assert_eq!(counts_from(&ollama).cached, 0, "unknown cache shows as zero");
+        // No prefill telemetry at all.
+        let bare = crate::stats::Timing {
+            prompt_tokens: 100,
+            completion_tokens: 30,
+            ..Default::default()
+        };
+        assert_eq!(counts_from(&bare).cached, 0);
     }
 }
