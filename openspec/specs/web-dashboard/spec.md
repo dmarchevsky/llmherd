@@ -55,3 +55,26 @@ The Logs list SHALL return the whole requested time window (no row-count limit),
 
 - **WHEN** the proxy restarts and the Logs page opens
 - **THEN** retained journal history is listed and restorable rows still open their conversations
+
+### Requirement: The Usage page totals tokens by grouping, filters and period
+
+The dashboard SHALL have a Usage page that totals tokens for a chosen period — rolling last 24 h, current week (from Monday 00:00), current calendar month, all-time, or a custom date range — grouping rows by user, user + key label, model, backend or day, with user, model and backend filters that combine with the grouping.
+
+#### Scenario: Combined query sums what it shows
+
+- **WHEN** the operator groups by model, filters one backend, and picks a custom date range
+- **THEN** a summary line (in, of which cached, out, total, requests), a bar chart of the grouped entities and a matching table show the per-model totals for that backend and range, and the table's rows sum to the summary
+
+#### Scenario: Quiet period shows zeros
+
+- **WHEN** nothing was served in the selected week
+- **THEN** the page renders a zeroed summary and empty tables, not an error
+
+### Requirement: Dashboard shows the all-time token total
+
+The dashboard top bar SHALL show the all-time token total as one figure, refreshed with the normal dashboard poll, and it SHALL equal the "All time" summary on the Usage page.
+
+#### Scenario: The total answers from any page
+
+- **WHEN** any dashboard page is open
+- **THEN** the top bar shows the all-time token figure, and it matches the Usage page's "All time" period
