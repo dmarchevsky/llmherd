@@ -56,15 +56,20 @@ fn matches_ci(pattern: &str, text: &str) -> bool {
     glob_match(pattern, text)
 }
 
+/// A backend compared by host: no scheme, in any case. The dialog saves a
+/// rule's filter as `host:port` while a conversation records the serving
+/// backend's full URL; both forms must name the same machine.
+fn backend_host(url: &str) -> String {
+    url.to_ascii_lowercase()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .to_string()
+}
+
 /// Do the conversation's attributes satisfy the rule's filters?
 pub fn matches(rule: &AutoRule, s: &ConvSummary) -> bool {
-    // The dialog saves the filter as `host:port` while a conversation records
-    // the serving backend's full URL; both forms name the same machine.
     if !rule.backend.is_empty()
-        && !s.backend.as_deref().is_some_and(|b| {
-            let want = crate::metrics::backend_label(&rule.backend);
-            crate::metrics::backend_label(b).eq_ignore_ascii_case(&want)
-        })
+        && !s.backend.as_deref().is_some_and(|b| backend_host(b) == backend_host(&rule.backend))
     {
         return false;
     }
@@ -370,6 +375,17 @@ mod tests {
         assert!(
             matches(&rule(|r| r.backend = "https://192.168.6.11:8731".into()), &url),
             "a hand-written rule may hold the full URL, any scheme"
+        );
+        assert!(
+            matches(
+                &rule(|r| r.backend = "HTTP://GPU:11434".into()),
+                &conv(|c| c.backend = Some("gpu:11434".into()))
+            ),
+            "scheme and host case do not matter"
+        );
+        assert!(
+            !matches(&rule(|r| r.backend = "192.168.6.11:9999".into()), &url),
+            "the same host on another port is another backend"
         );
         assert!(
             !matches(&rule(|r| r.backend = "192.168.6.12:8731".into()), &url),
