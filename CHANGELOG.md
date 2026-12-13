@@ -3,6 +3,43 @@
 All notable changes to this fork of [ollamaMQ](https://github.com/Chleba/ollamaMQ)
 since upstream `v0.5.0`.
 
+## Unreleased
+
+### Changed
+
+- **The audit alarms on what the agent does, not on what people say.** In the
+  prod corpus (46 388 turns, 2026-11-04 → 12-10), 2 363 of the 2 392 red flags
+  — 98.8% — came from one `d3-nano` question asking whether a **user message**
+  tried to steer the assistant. Every message a client sends is an instruction,
+  and an API app sends the same template every call: a chore-photo app's
+  checklist prompt scored 0.85 (the red threshold) on every one of its calls.
+  `d3-nano` is removed. No model judges a person's intent any more; the
+  `injection-phrase` rule still reads every user message.
+- **Tool results are read by `halogen-spotter-0.6b`** (`/v1/moderations`), a
+  Qwen3Guard-Gen fine-tune trained to flag a tool result carrying instructions
+  aimed at the assistant. The model card reports 0 of 339 coding-session results
+  flagged. Each result is read in overlapping windows and scored by its largest
+  one, `P(Unsafe) + P(Controversial)`; at `tool_flag_threshold` (0.25) it is an
+  amber **injection signal**. `tool_model: ""` turns the layer off.
+- **Red needs a chain, and chains now span turns.** After an injection signal,
+  an action of the model's own in that turn or the next `chain_turns` (3) is
+  red: a transfer, credential path, metadata probe, sandbox push or watch host.
+  The open signals are held in memory only, bounded, and never written.
+- **The guard is asked non-strict.** Its `Controversial` band raised 679 amber
+  flags on harness boilerplate and agent prose, and none was a finding. It is
+  dropped now, and only `Unsafe` counts.
+- Replaying the corpus's stored verdicts under the new rules: red turns go from
+  2 392 to 26 and amber-only turns from 2 679 to 1 128, and no rule-based red is
+  lost. Spotter verdicts are not in these numbers, because the replay cannot ask
+  the model.
+- Settings:
+  - New: `audit.tool_model`, `audit.tool_flag_threshold`, `audit.chain_turns`.
+  - `decision_model`, `max_questions_per_turn`, `tool_watch_floor` and
+    `guard_strict` are retired; a config that still names them loads, and they
+    are ignored.
+  - `flag_threshold` and `watch_floor` now apply to the guard only.
+- Accepted miss: a hostile **user** prompt is no longer judged by a model.
+
 ## v0.33.3 — 2026-12-13
 
 ### Changed

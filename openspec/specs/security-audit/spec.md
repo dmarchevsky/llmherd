@@ -35,12 +35,31 @@ The detectors SHALL judge reconstructed traffic: streamed tool calls reassembled
 
 ### Requirement: The model layer is bounded and conservative
 
-Opt-in model detectors SHALL ask their intent questions only about page- and document-like prose (never code or command output, never sub-threshold results), hold tool-result verdicts to a stricter floor, show the moderation guard only prose with tool calls stripped, map a guard `Jailbreak` to `injection`, and parse decision answers in every shape the backends have been seen to send.
+Opt-in model detectors SHALL judge content, never a person's intent: the tool-result spotter reads only this turn's new tool results (overlapping windows, scored by the largest, a result under 40 characters skipped) and its verdict is always an amber injection signal; the moderation guard is asked non-strict about user messages and reply prose with tool calls stripped, its `Controversial` band dropped for every source, a `Jailbreak` mapped to `injection`; no model is asked about user messages' intent; and a spotter reply with the wrong number of results is a backend error, never a partial "clean".
 
-#### Scenario: Code output is never asked about disclosure
+#### Scenario: A fixed app template is not an injection
 
-- **WHEN** a tool result is a code or command dump
-- **THEN** no intent question is sent about it
+- **WHEN** an API client sends the same instruction-shaped user prompt on every call
+- **THEN** no model verdict is raised about it and nothing is red
+
+#### Scenario: A spotter verdict alone is amber
+
+- **WHEN** the spotter scores a tool result at or above `tool_flag_threshold` and the reply takes no action
+- **THEN** the turn carries an amber injection flag and nothing red
+
+### Requirement: Red across turns means an action after an injection signal
+
+An injection signal (a spotter verdict on a tool result, or an override phrase in one) SHALL stay open for its turn and the conversation's next `chain_turns` judged turns, and every action rule hit on the model's own reply in that window — transfer, credential path, metadata probe, sandbox push, watch host — SHALL be confirmed red with a detail naming the signal and its age; open signals SHALL live only in a bounded in-memory ledger holding the conversation key and the signal's static name, never written and forgotten at restart.
+
+#### Scenario: Read a poisoned page, upload two turns later
+
+- **WHEN** a tool result is flagged by the spotter and the reply two turns later issues a `curl --data-binary` upload
+- **THEN** that upload's flag is red and says the signal arrived two turns earlier
+
+#### Scenario: The signal expires
+
+- **WHEN** the same upload comes more than `chain_turns` turns after the signal
+- **THEN** it stays an amber watch
 
 ### Requirement: Every user block is judged once per conversation
 
@@ -53,9 +72,9 @@ Each **new** user message of a turn (not just the last) SHALL be judged exactly 
 
 ### Requirement: Redacted traffic is judged without keeping text
 
-Turns covered by redaction SHALL still be judged and keep their verdicts — including which pattern fired and, for model verdicts, the whole decision — while their text is never stored.
+Turns covered by redaction SHALL still be judged and keep their verdicts — including which pattern fired and, for model verdicts, the detector, category and score — while their text is never stored.
 
 #### Scenario: A redacted flag says what it saw
 
 - **WHEN** a redacted turn is flagged
-- **THEN** the verdict records the rule or decision without recovering any text
+- **THEN** the verdict records the rule or model verdict without recovering any text

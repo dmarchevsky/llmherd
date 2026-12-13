@@ -27,7 +27,7 @@
 //! records there is none to catch. Replay a log this build wrote to check that
 //! side.
 //!
-//! The model layer is not replayed at all: d3-nano and the guard need the backend
+//! The model layer is not replayed at all: the spotter and the guard need the backend
 //! live, and re-asking them about months of traffic would spend real NPU on the
 //! past. Only the scanner — free, local, deterministic — runs over the corpus.
 //!
@@ -165,7 +165,7 @@ fn replay_record(record: &serde_json::Value, out: &mut Replay) {
         let req = content.get("req").and_then(|v| v.as_str()).unwrap_or("");
         let resp = content.get("resp").and_then(|v| v.as_str());
 
-        let mut text = audit::request_increment(req, audit::QUESTION_CHARS * 4);
+        let mut text = audit::request_increment(req, audit::BLOCK_CHARS);
         let mut fresh: Vec<String> = Vec::new();
         for block in text.user.drain(..) {
             if judged.insert(digest(&block)) {
