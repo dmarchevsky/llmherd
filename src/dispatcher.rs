@@ -934,6 +934,9 @@ pub struct AppState {
     pub runs: crate::metrics::Runs,
     /// The last hour of finished requests and activity, for the Overview.
     pub stats: crate::stats::Stats,
+    /// Durable token totals per user × key × model × backend
+    /// (see [`crate::usage`]).
+    pub usage: crate::usage::UsageLedger,
     /// Events evicted from the front of `logs` so far. The event at index `i`
     /// of the ring has the stable sequence number `logs_evicted + i`, which
     /// the web UI uses to fetch one event's full content.
@@ -2575,6 +2578,7 @@ impl AppState {
             metrics: crate::metrics::Metrics::new(),
             runs: crate::metrics::Runs::default(),
             stats: crate::stats::Stats::default(),
+            usage: crate::usage::UsageLedger::default(),
             logs_evicted: std::sync::atomic::AtomicU64::new(0),
             rid_seq: std::sync::atomic::AtomicU64::new(0),
         }
@@ -4678,6 +4682,27 @@ pub async fn run_worker(state: Arc<AppState>) {
                             &crate::metrics::REQUESTS,
                             &[&user_id, &m_model, m_endpoint, o],
                             1.0,
+                        );
+                        // The durable token ledger: exact figures only —
+                        // refused or unreported responses carry zero tokens
+                        // and the ledger adds nothing for them.
+                        state_clone.usage.record(
+                            crate::stats::now_ms(),
+                            &user_id,
+                            &crate::stats::key_or_none(&m_key),
+                            &m_model,
+                            &m_backend,
+                            crate::usage::Counts {
+                                input: timing.prompt_tokens,
+                                cached: timing
+                                    .prefill
+                                    .map(|(_, evaluated)| {
+                                        timing.prompt_tokens.saturating_sub(evaluated)
+                                    })
+                                    .unwrap_or(0),
+                                output: timing.completion_tokens,
+                                requests: 1,
+                            },
                         );
                         state_clone.stats.record(crate::stats::Finished {
                             at_ms: crate::stats::now_ms(),
