@@ -3,6 +3,29 @@
 All notable changes to this fork of [ollamaMQ](https://github.com/Chleba/ollamaMQ)
 since upstream `v0.5.0`.
 
+## v0.33.0 — 2026-12-13
+
+### Added
+
+- **Token usage statistics.** The dashboard has a **Usage** page. It sums input,
+  cached and output tokens and request counts, grouped by user, user + key label,
+  model, backend or day. Filters (user, model, backend) combine; periods are the
+  last 24 h, this week (from Monday 00:00), this month (from the 1st), all time,
+  or a custom date range. A stacked bar chart and a table show the same numbers,
+  and every row sums to the panel above. The top bar carries the all-time total
+  on every page.
+  - Figures persist across restarts and updates. They live in
+    `ollamamq-usage.json`, beside the Activity journal; the proxy folds hour
+    buckets into day buckets as they age, so history stays compact.
+  - Only what the backend actually reported is counted. A request whose backend
+    reported no usage adds nothing — estimates never enter the ledger. "Cached"
+    is the part of the prompt the backend did not re-evaluate; backends that do
+    not report that split show 0.
+  - Churning identities cannot inflate the file: beyond 500 users, 500 key
+    labels, 200 models or 64 backends, surplus identities fold into `other`
+    and the totals stay honest.
+  - `GET /ui/api/usage` answers the same data behind the dashboard login.
+
 ## v0.32.1 — 2026-12-10
 
 ### Fixed

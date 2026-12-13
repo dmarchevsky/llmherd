@@ -27,6 +27,7 @@ A few machines with GPUs, several people and a handful of coding agents all poin
 - **Conversation log and review** — a compact per-conversation log, with optional redaction, one-click LLM review of any conversation that runs only when the hardware is idle, and standing auto-review rules that watch finished conversations and flag what needs attention.
 - **Security audit** — flags prompt injection, exfiltration and similar patterns in agent traffic. It only marks them and never blocks anything.
 - **Prometheus metrics** — requests, tokens, latency, queue depth and cache waste, per client and per model.
+- **Token usage statistics** — the Usage page totals input, cached and output tokens by user, model, backend or day, for the last 24 h, this week, this month, all time or a chosen date range. The figures live in `ollamamq-usage.json`, in the same folder as the Activity journal, so restarts and updates do not reset them.
 
 ## Quick start
 

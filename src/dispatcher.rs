@@ -934,6 +934,9 @@ pub struct AppState {
     pub runs: crate::metrics::Runs,
     /// The last hour of finished requests and activity, for the Overview.
     pub stats: crate::stats::Stats,
+    /// Durable token totals per user × key × model × backend
+    /// (see [`crate::usage`]).
+    pub usage: crate::usage::UsageLedger,
     /// Events evicted from the front of `logs` so far. The event at index `i`
     /// of the ring has the stable sequence number `logs_evicted + i`, which
     /// the web UI uses to fetch one event's full content.
@@ -2575,6 +2578,7 @@ impl AppState {
             metrics: crate::metrics::Metrics::new(),
             runs: crate::metrics::Runs::default(),
             stats: crate::stats::Stats::default(),
+            usage: crate::usage::UsageLedger::default(),
             logs_evicted: std::sync::atomic::AtomicU64::new(0),
             rid_seq: std::sync::atomic::AtomicU64::new(0),
         }
@@ -4673,12 +4677,28 @@ pub async fn run_worker(state: Arc<AppState>) {
                     // back into the IN record, already written at arrival).
                     let redact = task.redact_text || backend_redact;
                     // Counted for Prometheus and kept for the Overview.
-                    let outcome = |o: &'static str, timing: crate::stats::Timing| {
+                    // `reported` says whether the backend actually reported
+                    // token figures: without them the Timing fields carry
+                    // byte-based estimates, and an estimate must never be
+                    // written into a file that outlives the process.
+                    let outcome = |o: &'static str, timing: crate::stats::Timing, reported: bool| {
                         metrics.inc(
                             &crate::metrics::REQUESTS,
                             &[&user_id, &m_model, m_endpoint, o],
                             1.0,
                         );
+                        // The durable token ledger counts exact figures only;
+                        // refused, failed or unreported responses add nothing.
+                        if reported {
+                            state_clone.usage.record(
+                                crate::stats::now_ms(),
+                                &user_id,
+                                &crate::stats::key_or_none(&m_key),
+                                &m_model,
+                                &m_backend,
+                                crate::usage::counts_from(&timing),
+                            );
+                        }
                         state_clone.stats.record(crate::stats::Finished {
                             at_ms: crate::stats::now_ms(),
                             client: user_id.clone(),
@@ -4764,7 +4784,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                         let mut dropped = state_clone.dropped_counts.lock_or_recover();
                         *dropped.entry(user_id.clone()).or_insert(0) += 1;
                         log_out("dropped (blocked)".into(), Some(backend_url.clone()), None);
-                        outcome("blocked", Default::default());
+                        outcome("blocked", Default::default(), false);
                     } else {
                         {
                             let mut processing = state_clone.processing_counts.lock_or_recover();
@@ -5114,6 +5134,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                                     outcome(
                                         if client_disconnected { "client_gone" } else { "ok" },
                                         timing,
+                                        usage.is_some(),
                                     );
 
                                     if !client_disconnected {
@@ -5189,7 +5210,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                                         );
                                     }
                                 } else {
-                                    outcome("client_gone", Default::default());
+                                    outcome("client_gone", Default::default(), false);
                                 }
                                 // Mark-only, and after the fact on purpose: the
                                 // client already has its answer. The audit judges
@@ -5269,6 +5290,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                                         duration: Some(started.elapsed().as_secs_f64()),
                                         ..Default::default()
                                     },
+                                    false,
                                 );
                             }
                         }

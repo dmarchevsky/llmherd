@@ -515,7 +515,30 @@ async fn main() {
                 "activity journal: {e}; Activity history stays in memory only"
             ),
         }
+        // Token usage ledger: same folder decision, so `ollamamq-usage.json`
+        // sits beside the activity journal and outlives updates the same way.
+        let usage = std::path::Path::new(log_path)
+            .with_file_name("ollamamq-usage.json")
+            .display()
+            .to_string();
+        match state.usage.attach(usage.clone()) {
+            Ok(()) => info!("usage ledger: {usage}"),
+            Err(e) => tracing::warn!(
+                "usage ledger: {e}; token totals stay in memory only"
+            ),
+        }
     }
+    // Rewrite the ledger when something changed, at most every 5 s: a crash
+    // loses that window, everything else survives the restart. The thread
+    // ends when `state` goes away.
+    let usage_owner = Arc::downgrade(&state);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        match usage_owner.upgrade() {
+            Some(st) => st.usage.flush_if_dirty(),
+            None => break,
+        }
+    });
     // Rids restart at 1 every boot while the journal and the conversation log
     // still carry ids from earlier boots. Start the counter above every rid
     // on disk so a click on restored history opens the request it names.

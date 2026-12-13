@@ -15,6 +15,7 @@
       <button class="nav-close" data-action="nav-close" aria-label="Close menu">✕</button></div>
     <nav>
       <a href="#overview" data-page="overview"><span class="ico">▦</span>Overview</a>
+      <a href="#usage" data-page="usage"><span class="ico">∑</span>Usage</a>
       <a href="#backends" data-page="backends"><span class="ico">⛁</span>Backends</a>
       <a href="#models" data-page="models"><span class="ico">◇</span>Models<span class="count" id="nav-models"></span></a>
       <a href="#clients" data-page="clients"><span class="ico">⚿</span>Clients<span class="count" id="nav-clients"></span></a>
@@ -61,6 +62,53 @@
         <div id="ov-now"></div></div>
       <div class="panel"><div class="panel-h"><h2>Backends</h2><a href="#backends" class="more">Manage →</a></div><div class="tscroll" id="ov-backends"></div></div>
       <div class="panel"><div class="panel-h"><h2>Clients</h2><a href="#clients" class="more">All clients →</a></div><div class="tscroll" id="ov-clients"></div></div>
+    </section>
+
+    <section class="page" id="page-usage">
+      <div class="page-h">
+        <h1>Usage</h1>
+        <div class="page-tools">
+          <div class="seg" id="us-period" role="radiogroup" aria-label="Period">
+            <label><input type="radio" name="us-period" value="24h"><span>Last 24 h</span></label>
+            <label><input type="radio" name="us-period" value="week"><span>This week</span></label>
+            <label><input type="radio" name="us-period" value="month"><span>This month</span></label>
+            <label><input type="radio" name="us-period" value="all"><span>All time</span></label>
+            <label><input type="radio" name="us-period" value="custom"><span>Custom…</span></label>
+          </div>
+          <span id="us-dates" hidden>
+            <input type="date" id="us-from" aria-label="From date">
+            <span class="dim">→</span>
+            <input type="date" id="us-to" aria-label="To date">
+          </span>
+        </div>
+      </div>
+      <div class="page-tools" id="us-tools">
+        <span class="dim us-lab">Group by</span>
+        <div class="seg" id="us-group" role="radiogroup" aria-label="Group by">
+          <label><input type="radio" name="us-group" value="user"><span>User</span></label>
+          <label><input type="radio" name="us-group" value="userkey"><span>User + label</span></label>
+          <label><input type="radio" name="us-group" value="model"><span>Model</span></label>
+          <label><input type="radio" name="us-group" value="backend"><span>Backend</span></label>
+          <label><input type="radio" name="us-group" value="day"><span>Day</span></label>
+        </div>
+        <select id="us-user" aria-label="User filter"></select>
+        <select id="us-model" aria-label="Model filter"></select>
+        <select id="us-backend" aria-label="Backend filter"></select>
+        <span class="us-chips" id="us-chips"></span>
+      </div>
+      <p class="hint" id="us-hint"></p>
+      <div class="panel">
+        <div class="panel-h"><h2 id="us-sum-h"></h2></div>
+        <div id="us-summary"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-h"><h2 id="us-chart-h"></h2></div>
+        <div id="us-chart"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-h"><h2 id="us-table-h"></h2></div>
+        <div class="tscroll" id="us-table"></div>
+      </div>
     </section>
 
     <section class="page" id="page-backends">

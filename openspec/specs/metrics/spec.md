@@ -50,3 +50,27 @@ A `cache_waste_seconds` counter SHALL account prefill time lost to KV-cache evic
 
 - **WHEN** a backend reports no prefill telemetry
 - **THEN** it contributes no waste series
+
+### Requirement: Token usage is tallied per user, key, model and backend on disk
+
+The proxy SHALL accumulate each served generation's input, output and cache-served prompt tokens into a usage ledger keyed by user (the queue identity), key label, model and backend; the ledger SHALL be persisted next to the activity journal, reloaded at startup, and SHALL NOT reset on a restart or an update; identities beyond its cardinality caps SHALL fold into `other`.
+
+#### Scenario: Totals survive a restart
+
+- **WHEN** a generation reporting 100 prompt tokens (40 newly evaluated) and 30 completion tokens is served and the proxy then restarts
+- **THEN** the usage counted for that user, key, model and backend still includes 100 in (60 cached) / 30 out
+
+#### Scenario: Cached tokens are the share the backend skipped
+
+- **WHEN** a backend reports it evaluated only part of the prompt it was sent
+- **THEN** the ledger counts the full prompt as input with the unevaluated remainder as cached (0 when the backend reports no split)
+
+#### Scenario: Distinct backends and key labels stay distinct
+
+- **WHEN** one user's requests are served by two backends under two key labels
+- **THEN** each user × key × model × backend combination keeps its own tally so any grouping can sum across the rest
+
+#### Scenario: Requests without usage add nothing
+
+- **WHEN** a request is refused before dispatch, fails before any backend response, or its response carries no token counts
+- **THEN** the ledger gains no tokens for it

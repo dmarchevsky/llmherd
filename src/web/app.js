@@ -9,6 +9,19 @@
 
 const POLL_MS = 1000;
 const MODEL_LIMIT = 12;      // models shown per expanded backend before "show all"
+// The Usage page's periods and groupings, in the order its controls show them
+// (`what` fills "Tokens by …", `head` titles the table's first column, `panel`
+// titles the table panel). Declared here because `S` reads them through
+// storedUsage() below.
+const US_PERIOD_LABEL = { '24h': 'Last 24 h', week: 'This week', month: 'This month', all: 'All time', custom: 'Custom range' };
+const US_GROUP_LABEL = {
+  user: { what: 'user', head: 'User', panel: 'Users' },
+  userkey: { what: 'user + label', head: 'User + label', panel: 'User + label' },
+  model: { what: 'model', head: 'Model', panel: 'Models' },
+  backend: { what: 'backend', head: 'Backend', panel: 'Backends' },
+  day: { what: 'day', head: 'Day', panel: 'Days' },
+};
+const usDateOk = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
 
 const S = {
   page: 'overview',
@@ -29,6 +42,8 @@ const S = {
   modelQuery: "",
   overview: null,            // api/overview for the chosen window and filters
   filters: storedFilters(),  // the filter modal's selection (time, identity, lists)
+  us: storedUsage(),         // Usage page: period, grouping, custom range, filters
+  usage: null,               // api/usage: the payload the Usage page renders
   reqShow: storedReqShow(),  // the Activity list: active rows only, or the window too
   hoverKey: null,            // Activity: the conversation the pointer is on (graph ⇄ list)
   collapsed: storedCollapsed(),// conversation headers the operator folded shut
@@ -71,6 +86,38 @@ function storedReqShow() {
     if (localStorage.getItem('omq.reqShow') === 'all') return 'all';
   } catch { /* storage blocked */ }
   return 'active';
+}
+
+/** A custom range that is empty or backwards gets the last 7 days, both ends
+ *  included — picking "Custom…" and loading a torn stored range share this. */
+function usPrefillWeek(s) {
+  const today = new Date();
+  s.to = usIso(today);
+  s.from = usIso(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6));
+}
+
+/** The Usage page's choice from the last visit (per browser). Anything the
+ *  server would not answer (an old period id, a torn date, a non-string) falls
+ *  back to the default, so one bad stored value never breaks the poll. */
+function storedUsage() {
+  const d = { period: 'month', group: 'user', from: '', to: '', user: '', model: '', backend: '' };
+  try {
+    const j = JSON.parse(localStorage.getItem('omq.us') || 'null');
+    if (j && typeof j === 'object') {
+      const s = { ...d, ...j };
+      if (!Object.keys(US_PERIOD_LABEL).includes(s.period)) s.period = d.period;
+      if (!Object.keys(US_GROUP_LABEL).includes(s.group)) s.group = d.group;
+      s.from = usDateOk(s.from) ? s.from : '';
+      s.to = usDateOk(s.to) ? s.to : '';
+      for (const k of ['user', 'model', 'backend']) if (typeof s[k] !== 'string') s[k] = '';
+      // A stored custom range without both dates would ask for nothing and
+      // title itself "Custom range" over month numbers: fill it here too,
+      // exactly as picking "Custom…" does (the last 7 days).
+      if (s.period === 'custom' && (!s.from || !s.to)) usPrefillWeek(s);
+      return s;
+    }
+  } catch { /* storage blocked */ }
+  return d;
 }
 
 /** Session tags folded shut in Threads, per browser. */
@@ -299,6 +346,10 @@ function overviewPath() {
 
 // ------------------------------------------------------------------ polling
 
+/** Usage request counter: two polls can overlap (the 1 s tick and a control's
+ *  own ask), and the newest ask must win even when an older one answers first. */
+let usageSeq = 0;
+
 async function poll() {
   try {
     const needLogs = S.page === 'logs' || !!deepPending;
@@ -307,9 +358,11 @@ async function poll() {
     const needOverview = S.page === 'overview';
     const needSettings = S.page === 'settings' || S.page === 'backends';
     const needReviews = S.page === 'reviews';
+    const needUsage = S.page === 'usage';
+    const usSeq = ++usageSeq;
     // Capture state only changes on restart (the log path is opened at boot),
     // so ask once and keep the answer.
-    const [state, logs, clients, models, overview, settings, me, capture, reviews, reviewCfg, autoRules] = await Promise.all([
+    const [state, logs, clients, models, overview, settings, me, capture, reviews, reviewCfg, autoRules, usage] = await Promise.all([
       api('GET', 'state'),
       needLogs && !$('#log-pause').checked ? fetchLogs() : null,
       needClients ? api('GET', 'clients') : null,
@@ -321,6 +374,7 @@ async function poll() {
       needReviews ? api('GET', 'reviews') : null,
       needReviews && !S.reviewCfg ? api('GET', 'review-prompts') : null,
       needReviews && !S.autoRules ? api('GET', 'review-rules') : null,
+      needUsage ? api('GET', usagePath()).catch(() => null) : null,
     ]);
     S.state = state;
     if (logs) { S.logs = logs.events; S.logsMeta = logs; }
@@ -339,6 +393,7 @@ async function poll() {
     if (reviews) { S.reviews = reviews.reviews; S.reviewsEnabled = reviews.enabled; }
     if (reviewCfg) S.reviewCfg = reviewCfg;
     if (autoRules) S.autoRules = autoRules.rules;
+    if (usage && usSeq === usageSeq) S.usage = usage;
     S.online = true;
   } catch (e) {
     S.online = false;
@@ -369,6 +424,7 @@ function render() {
     blocked: renderBlocked,
     logs: renderLogs,
     reviews: renderReviews,
+    usage: renderUsage,
     settings: renderSettings,
   })[S.page]?.(st);
 }
@@ -388,7 +444,8 @@ function renderStats(st) {
     <span class="stat ok"${w ? ' title="requests that completed in the selected window"' : ''}>Done <b>${fmtNum(w ? w.done : s.done)}</b></span>
     ${w && w.compactions ? `<span class="stat cmp" title="conversations that compacted in the selected window — one per conversation, not one per summarization request">⤓ Compact <b>${fmtNum(w.compactions)}</b></span>` : ''}
     <span class="stat vip">VIP <b>${esc(st.vip ?? '—')}</b></span>
-    <span class="stat q">Boost <b>${esc(st.boost ?? '—')}</b></span>`);
+    <span class="stat q">Boost <b>${esc(st.boost ?? '—')}</b></span>
+    <span class="stat" title="All-time tokens (input + output), kept across restarts">Tokens all-time <b>${fmtTok(st.usage_total ?? 0)}</b></span>`);
 }
 
 /** Every client the dashboard knows: the live roster plus registered names. */
@@ -1726,6 +1783,194 @@ async function setModelMode(mode) {
   }
   await act('PUT', 'models/mode', { mode },
     mode === 'allow' ? 'Now serving only allowed models' : 'Now serving all models except hidden');
+}
+
+// --- Usage: token totals by grouping, filters and period
+
+/** Rows the chart draws before the rest fold into one `rest` bar; the table
+ *  below stays the complete list. */
+const US_BAR_ROWS = 10;
+/** Which filter a row of this grouping sets when clicked (`day` sets none). */
+const US_ROW_DIM = { user: 'user', userkey: 'user', model: 'model', backend: 'backend' };
+const US_DIMS = ['user', 'model', 'backend'];
+
+/** A backend's label is `name · address`; the chips and titles use the short
+ *  name alone, the way the rest of the UI shows a named backend. */
+const usShort = s => String(s).split(' · ')[0];
+const usCap = s => s[0].toUpperCase() + s.slice(1);
+
+/** `2025-12-01` as `Dec 1` for the bar labels and the range title; anything
+ *  else comes back as it was. Parsed by hand so a date never shifts by a
+ *  time zone. */
+function usDayLabel(d) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || '');
+  if (!m) return d || '';
+  return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+/** A local date as `YYYY-MM-DD`, for the date pickers. */
+function usIso(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** The one request the Usage page needs. A custom range without both dates
+ *  asks for the month instead: the server answers `400` to a half-picked
+ *  range, and a bad query would take the whole poll down with it. */
+function usagePath() {
+  const u = S.us;
+  // A range that is torn or backward never goes to the server (it would only
+  // answer 400): the page asks for the month instead, and usTitle says so.
+  const both = usDateOk(u.from) && usDateOk(u.to) && u.from <= u.to;
+  const period = u.period === 'custom' ? (both ? `custom&from=${u.from}&to=${u.to}` : 'month') : u.period;
+  let p = `usage?period=${period}&group=${u.group}`;
+  for (const d of US_DIMS) if (u[d]) p += `&${d}=${encodeURIComponent(u[d])}`;
+  return p;
+}
+
+const saveUsage = () => { try { localStorage.setItem('omq.us', JSON.stringify(S.us)); } catch { /* storage blocked */ } };
+
+/** The summary panel's title: the period as asked, then every filter that is on. */
+function usTitle() {
+  const u = S.us;
+  const full = u.period === 'custom' && usDateOk(u.from) && usDateOk(u.to) && u.from <= u.to;
+  // Matches what usagePath actually asked for — a broken range shows month.
+  let t = full ? `${usDayLabel(u.from)} – ${usDayLabel(u.to)}` : US_PERIOD_LABEL[u.period === 'custom' ? 'month' : u.period];
+  for (const d of US_DIMS) if (u[d]) t += ` · ${d} ${usShort(u[d])}`;
+  return t;
+}
+
+/** The one explanation under the controls: where each period starts, and where
+ *  a long tail of ids goes. */
+function usHint() {
+  const month = new Date().toLocaleDateString('en-US', { month: 'short' });
+  return `Token totals survive restarts and updates. <b>This month</b> counts from ${month} 1, 00:00;`
+    + ` <b>This week</b> from Monday 00:00; <b>Last 24 h</b> is exact to the hour bucket.`
+    + ` Churning identities beyond the caps fold into <b>other</b>.`;
+}
+
+const usZero = { input: 0, cached: 0, output: 0, total: 0, requests: 0 };
+
+/** One line of figures in the top-bar style: `cached` is a part of `In`, never
+ *  extra, and says so on hover. */
+const usSummary = t => `<div class="stats us-stats">
+    <span class="stat">In <b>${fmtTok(t.input)}</b></span>
+    <span class="stat" title="prompt tokens served from the KV cache — part of In">of which cached <b>${fmtTok(t.cached)}</b></span>
+    <span class="stat">Out <b>${fmtTok(t.output)}</b></span>
+    <span class="stat">Total <b>${fmtTok(t.total)}</b></span>
+    <span class="stat">Requests <b>${fmtNum(t.requests)}</b></span>
+  </div>`;
+
+/** A row's click target: `data-us-dim` / `data-us-val` say which filter a click
+ *  writes. A `client:key` row filters its user, the part before the colon. */
+const usRowAttrs = (group, label) => {
+  const dim = US_ROW_DIM[group];
+  if (!dim) return '';
+  return ` data-us-dim="${dim}" data-us-val="${esc(group === 'userkey' ? String(label).split(':')[0] : label)}"`;
+};
+
+/**
+ * Stacked bars, drawn by hand (no chart library): one bar per row, split into
+ * cached · new input · output. Every width is a share of the largest row, so
+ * the bars compare with each other and not only within one row. Rows past the
+ * first ten fold into a `rest` bar; hover names the three parts.
+ */
+function usChart(rows) {
+  const group = S.us.group;
+  if (!rows.length) return '<div class="empty">No tokens in this period.</div>';
+  const top = rows.slice(0, US_BAR_ROWS);
+  const rest = rows.slice(US_BAR_ROWS).reduce((a, r) => ({
+    input: a.input + r.input, cached: a.cached + r.cached, output: a.output + r.output, total: a.total + r.total,
+  }), { ...usZero });
+  const shown = rest.total ? top.concat([{ label: 'rest', ...rest, rest: true }]) : top;
+  const peak = Math.max(...shown.map(r => r.total));   // the figure the panel leads with, printed in bold
+  const max = Math.max(1, peak);
+  const seg = (cls, v, name) => (v > 0 ? `<i class="${cls}" style="width:${(v / max * 100).toFixed(2)}%" title="${name} ${fmtTok(v)}"></i>` : '');
+  const bar = r => {
+    const fresh = Math.max(0, r.input - r.cached);
+    const click = r.rest ? '' : usRowAttrs(group, r.label);
+    const name = group === 'day' ? usDayLabel(r.label) : r.label;
+    return `<div class="us-bar-row${click ? ' clickable' : ''}"${click} title="${esc(`${fmtTok(r.cached)} cached · ${fmtTok(fresh)} new input · ${fmtTok(r.output)} output`)}">
+      <span class="mono us-name">${esc(name)}</span>
+      <span class="us-bar">${seg('us-cached', r.cached, 'cached')}${seg('us-in', fresh, 'new input')}${seg('us-out', r.output, 'output')}</span>
+      <span class="us-total">${r.total === peak ? `<b>${fmtTok(r.total)}</b>` : fmtTok(r.total)}</span></div>`;
+  };
+  return `<div class="us-legend">
+      <span><i class="us-cached"></i>cached (of In)</span>
+      <span><i class="us-in"></i>new input</span>
+      <span><i class="us-out"></i>output</span></div>
+    ${shown.map(bar).join('')}`;
+}
+
+/** The table: the same numbers as the chart, for every row, in the order the
+ *  server sorted them (biggest first, day rows by date). */
+function usTable(rows) {
+  const group = S.us.group;
+  if (!rows.length) return '<div class="empty">No tokens in this period.</div>';
+  const head = US_GROUP_LABEL[group];
+  const body = rows.map(r => `<tr${usRowAttrs(group, r.label)} class="${US_ROW_DIM[group] ? 'clickable' : ''}">
+      <td><span class="mono">${esc(r.label)}</span>${group === 'user' && r.label === 'none' ? ' <span class="dim">(keyless)</span>' : ''}</td>
+      <td class="num">${fmtTok(r.input)}</td>
+      <td class="num dim">${fmtTok(r.cached)}</td>
+      <td class="num">${fmtTok(r.output)}</td>
+      <td class="num">${fmtTok(r.total)}</td>
+      <td class="num">${fmtNum(r.requests)}</td></tr>`).join('');
+  return `<table><tr><th>${esc(head.head)}</th><th class="num">In</th>
+      <th class="num" title="served from KV cache, part of In">Cached</th><th class="num">Out</th>
+      <th class="num">Total</th><th class="num">Requests</th></tr>${body}</table>`;
+}
+
+/** One filter select: its options plus the "All …" first choice. The current
+ *  value is kept even when the period no longer holds it, so the choice the
+ *  operator made never silently disappears. */
+function usSelect(dim, all) {
+  const sel = $(`#us-${dim}`);
+  const cur = S.us[dim];
+  const list = S.usage?.options?.[dim === 'user' ? 'users' : dim === 'model' ? 'models' : 'backends'] || [];
+  const opts = cur && !list.includes(cur) ? [cur, ...list] : list;
+  const key = `${all}\u0000${opts.join('\u0000')}`;
+  if (sel._opts !== key) {
+    sel._opts = key;
+    sel.innerHTML = `<option value="">${esc(all)}</option>${opts.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('')}`;
+  }
+  if (sel.value !== cur) sel.value = cur;
+}
+
+/** A row or a bar clicked: that dimension is filtered to this one value. */
+function usPick(el) {
+  if (!el?.dataset.usDim) return;
+  S.us[el.dataset.usDim] = el.dataset.usVal || '';
+  saveUsage();
+  poll();
+}
+
+/** The Usage page: controls mirror the operator's choice, the panels mirror the
+ *  last payload — one change, one request, and the numbers follow. */
+function renderUsage() {
+  const u = S.usage;
+  const group = S.us.group;
+  const head = US_GROUP_LABEL[group];
+  // Mirror the stored choice onto the static controls; assigning `checked` /
+  // `value` only when it differs keeps a focused control alone.
+  $$('#us-period input').forEach(r => { if (r.checked !== (r.value === S.us.period)) r.checked = r.value === S.us.period; });
+  $$('#us-group input').forEach(r => { if (r.checked !== (r.value === group)) r.checked = r.value === group; });
+  $('#us-dates').hidden = S.us.period !== 'custom';
+  for (const [id, key] of [['#us-from', 'from'], ['#us-to', 'to']]) {
+    const el = $(id);
+    if (el.value !== S.us[key]) el.value = S.us[key];
+  }
+  usSelect('user', 'All users');
+  usSelect('model', 'All models');
+  usSelect('backend', 'All backends');
+  setHTML($('#us-chips'), US_DIMS.filter(d => S.us[d]).map(d =>
+    `<span class="chip on us-chip" data-us-dim="${d}" title="Clear this filter">${usCap(d)}: ${esc(usShort(S.us[d]))} ✕</span>`).join(''));
+  setHTML($('#us-hint'), usHint());
+  setHTML($('#us-sum-h'), esc(usTitle()));
+  setHTML($('#us-chart-h'), esc(`Tokens by ${head.what}`));
+  setHTML($('#us-table-h'), esc(head.panel));
+  setHTML($('#us-summary'), usSummary(u?.totals || usZero));
+  const wait = '<div class="empty">Loading…</div>';
+  setHTML($('#us-chart'), u ? usChart(u.rows) : wait);
+  setHTML($('#us-table'), u ? usTable(u.rows) : wait);
 }
 
 // --- Logs
@@ -4751,6 +4996,46 @@ $('#ov-req-show').addEventListener('change', e => {
   try { localStorage.setItem('omq.reqShow', S.reqShow); } catch { /* storage blocked */ }
   render();
 });
+// The Usage page's controls are view state like the other choices, and each
+// change is one request for the numbers it asks for.
+$$('#us-period input').forEach(r => {
+  r.checked = S.us.period === r.value;
+  r.addEventListener('change', () => {
+    S.us.period = r.value;
+    // A custom range the picker has never filled gets the last week, so the
+    // first custom ask is a real range instead of a date picker half empty.
+    if (r.value === 'custom' && (!usDateOk(S.us.from) || !usDateOk(S.us.to) || S.us.from > S.us.to)) usPrefillWeek(S.us);
+    saveUsage();
+    render();
+    poll();
+  });
+});
+$$('#us-group input').forEach(r => {
+  r.checked = S.us.group === r.value;
+  r.addEventListener('change', () => {
+    S.us.group = r.value;
+    saveUsage();
+    render();
+    poll();
+  });
+});
+US_DIMS.forEach(d => $(`#us-${d}`).addEventListener('change', e => {
+  S.us[d] = e.target.value;
+  saveUsage();
+  render();
+  poll();
+}));
+[['#us-from', 'from'], ['#us-to', 'to']].forEach(([sel, key]) => $(sel).addEventListener('change', e => {
+  S.us[key] = e.target.value;
+  saveUsage();
+  // Half a range or a backward one asks for nothing: the server needs both
+  // dates in order, so the page waits instead of failing the request.
+  if (usDateOk(S.us.from) && usDateOk(S.us.to) && S.us.from <= S.us.to) poll();
+}));
+// Rows and bars carry the filter they set; the chips clear the one they show.
+$('#us-chart').addEventListener('click', e => usPick(e.target.closest('[data-us-dim]')));
+$('#us-table').addEventListener('click', e => usPick(e.target.closest('[data-us-dim]')));
+$('#us-chips').addEventListener('click', e => usPick(e.target.closest('[data-us-dim]')));
 // The Filters modal writes the scope on Apply (Esc/Cancel discard the edits).
 $('#dlg-filters').addEventListener('close', e => {
   if (e.target.returnValue === 'ok') {

@@ -211,6 +211,7 @@ pub fn router_with_state(auth: Arc<AuthState>) -> Router<Arc<AppState>> {
         .route("/me", get(me))
         .route("/state", get(get_state))
         .route("/overview", get(overview::get_overview))
+        .route("/usage", get(usage_api))
         .route("/logs", get(list_logs))
         .route("/logs/{seq}", get(get_log))
         .route("/capture", get(capture_state))
@@ -452,6 +453,9 @@ struct StateView {
     runs: Vec<RunView>,
     /// Conversation reviews queued or running (the Reviews nav count).
     reviews_active: usize,
+    /// Sum of every token the usage ledger has counted — the top-bar figure
+    /// (see [`crate::usage`]).
+    usage_total: u64,
 }
 
 #[derive(Serialize)]
@@ -654,6 +658,7 @@ async fn get_state(State(state): State<Arc<AppState>>) -> Json<StateView> {
 
     Json(StateView {
         reviews_active: state.review.active(),
+        usage_total: state.usage.total_tokens(),
         version: env!("CARGO_PKG_VERSION"),
         stats: Stats {
             queued: snap.users.iter().map(|u| u.queued).sum(),
@@ -1798,6 +1803,138 @@ async fn toggle_model(
     ok()
 }
 
+// ------------------------------------------------------------------ usage
+
+/// Query for `GET /ui/api/usage`: period + grouping + exact-match filters.
+#[derive(Deserialize)]
+struct UsageQuery {
+    period: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    group: Option<String>,
+    user: Option<String>,
+    model: Option<String>,
+    backend: Option<String>,
+}
+
+#[derive(Serialize)]
+struct UsageWindowView {
+    /// The period as asked (`24h`, `week`, `month`, `all`, `custom`).
+    kind: String,
+    from_ms: u64,
+    to_ms: u64,
+}
+
+/// One total: the summary, or one row. `total` is input + output; `cached`
+/// is a part of input, never extra.
+#[derive(Serialize)]
+struct UsageTotalView {
+    input: u64,
+    cached: u64,
+    output: u64,
+    total: u64,
+    requests: u64,
+}
+
+#[derive(Serialize)]
+struct UsageRowView {
+    label: String,
+    input: u64,
+    cached: u64,
+    output: u64,
+    total: u64,
+    requests: u64,
+}
+
+/// The distinct filter values the ledger holds (for the page's selects).
+#[derive(Serialize)]
+struct UsageOptionsView {
+    users: Vec<String>,
+    models: Vec<String>,
+    backends: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct UsageView {
+    window: UsageWindowView,
+    totals: UsageTotalView,
+    rows: Vec<UsageRowView>,
+    options: UsageOptionsView,
+}
+
+fn usage_total_view(c: &crate::usage::Counts) -> UsageTotalView {
+    UsageTotalView {
+        input: c.input,
+        cached: c.cached,
+        output: c.output,
+        total: c.total(),
+        requests: c.requests,
+    }
+}
+
+/// The Usage page's one endpoint: totals for one (period, group, filters).
+/// Unknown period/group or a custom range without both dates is a `400`.
+async fn usage_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<UsageQuery>,
+) -> Result<Json<UsageView>, ApiError> {
+    use crate::usage::{Filters, Group, Period, PeriodKind};
+    let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, m);
+    let period_name = q.period.as_deref().unwrap_or("month");
+    let kind = match period_name {
+        "custom" => {
+            let from = q
+                .from
+                .clone()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| bad("period=custom needs a `from` date".into()))?;
+            let to = q
+                .to
+                .clone()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| bad("period=custom needs a `to` date".into()))?;
+            PeriodKind::Custom(from, to)
+        }
+        other => PeriodKind::parse(other)
+            .ok_or_else(|| bad(format!("unknown period {other:?}")))?,
+    };
+    let period = Period::of(&kind, crate::stats::now_ms()).map_err(bad)?;
+    let group = Group::parse(q.group.as_deref().unwrap_or("user"))
+        .ok_or_else(|| bad("unknown group".into()))?;
+    let pick = |v: Option<String>| v.filter(|s| !s.is_empty());
+    let filters = Filters {
+        user: pick(q.user),
+        model: pick(q.model),
+        backend: pick(q.backend),
+    };
+    let t = state.usage.totals(group, &filters, &period);
+    Ok(Json(UsageView {
+        window: UsageWindowView {
+            kind: period_name.to_string(),
+            from_ms: period.hour_from_ms,
+            to_ms: period.hour_to_ms,
+        },
+        totals: usage_total_view(&t.counts),
+        rows: t
+            .rows
+            .into_iter()
+            .map(|r| UsageRowView {
+                label: r.label,
+                input: r.counts.input,
+                cached: r.counts.cached,
+                output: r.counts.output,
+                total: r.counts.total(),
+                requests: r.counts.requests,
+            })
+            .collect(),
+        options: UsageOptionsView {
+            users: t.users,
+            models: t.models,
+            backends: t.backends,
+        },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2016,6 +2153,101 @@ mod tests {
     /// path that does not exist on this host) has to be visible as such. Before
     /// this, every log row the operator clicked failed with the same message an
     /// evicted conversation produces, which reads as a broken viewer.
+    #[tokio::test]
+    async fn usage_api_shape_and_auth() {
+        let state = test_state();
+        state.usage.record(
+            crate::stats::now_ms(),
+            "alice",
+            "laptop",
+            "qwen",
+            "b:1",
+            crate::usage::Counts {
+                input: 100,
+                cached: 40,
+                output: 30,
+                requests: 1,
+            },
+        );
+        let base = serve(state).await;
+        let c = http();
+
+        // Anonymous callers never reach the ledger.
+        let anon = c.get(format!("{base}/ui/api/usage")).send().await.unwrap();
+        assert_eq!(anon.status(), 401);
+
+        let get = |q: &'static str| {
+            let c = c.clone();
+            let base = base.clone();
+            async move {
+                let r = c
+                    .get(format!("{base}/ui/api/usage?{q}"))
+                    .basic_auth("admin", Some("pw"))
+                    .send()
+                    .await
+                    .unwrap();
+                let status = r.status();
+                let body: serde_json::Value = r.json().await.unwrap();
+                (status, body)
+            }
+        };
+
+        let (status, j) = get("period=all&group=user").await;
+        assert_eq!(status, 200);
+        assert_eq!(j["window"]["kind"], "all");
+        assert_eq!(j["totals"]["input"], 100);
+        assert_eq!(j["totals"]["total"], 130, "total is input + output");
+        let rows = j["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["label"], "alice");
+        assert_eq!(rows[0]["total"], 130);
+        assert!(j["options"]["users"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("alice")));
+        assert!(j["window"]["to_ms"].as_u64().unwrap() > 0);
+
+        // The top-bar all-time figure rides the state payload.
+        let st: serde_json::Value = c
+            .get(format!("{base}/ui/api/state"))
+            .basic_auth("admin", Some("pw"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st["usage_total"], 130);
+
+        // Grouping and filters answer from the same store.
+        let (status, j) = get("period=all&group=userkey").await;
+        assert_eq!(status, 200);
+        assert_eq!(j["rows"][0]["label"], "alice:laptop");
+        let (_, j) = get("period=all&group=model&backend=b:1").await;
+        assert_eq!(j["totals"]["input"], 100);
+        let (_, j) = get("period=all&group=user&user=bob").await;
+        assert!(j["rows"].as_array().unwrap().is_empty(), "no rows outside the filter");
+        assert_eq!(j["totals"]["input"], 0);
+
+        // A quiet period is zeros, not an error: an era nothing happened in.
+        let (status, j) = get("period=custom&from=2000-01-01&to=2000-01-02").await;
+        assert_eq!(status, 200);
+        assert_eq!(j["totals"]["input"], 0);
+
+        // Bad asks refuse with 400 and a reason.
+        for q in [
+            "period=nope",
+            "group=nope",
+            "period=custom",
+            "period=custom&from=2999-01-02&to=2999-01-01",
+            "period=custom&from=yesterday&to=2999-01-01",
+        ] {
+            let (status, body) = get(q).await;
+            assert_eq!(status, 400, "{q} must be refused: {body}");
+            assert!(body["error"].is_string());
+        }
+    }
+
     #[tokio::test]
     async fn capture_off_is_named_instead_of_blaming_the_conversation() {
         let state = test_state_with(crate::convlog::ConvLogger::disabled());

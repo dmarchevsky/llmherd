@@ -409,6 +409,8 @@
       backends: backends.map(b => ({ ...b, models_hidden: b.models_available.filter(m => !served(m, b.url)) })),
       users,
       runs: runView(),
+      // The ledger's all-time figure, so the top bar shows a token count.
+      usage_total: 4_350_000,
       reviews_active: reviews.filter(r => r.status === 'queued' || r.status === 'running').length,
     };
   }
@@ -821,12 +823,120 @@ Success — the fix is right and verified; two small inefficiencies.`;
 
   const qs = p => Object.fromEntries(new URLSearchParams(p.includes('?') ? p.slice(p.indexOf('?') + 1) : ''));
 
+  // --- Usage page stub -----------------------------------------------------
+  // One fixed universe of identities, so the filter selects, the rows and the
+  // chips always agree. Figures come from a hash of the row label and the
+  // period, so a row keeps its numbers across polls and the periods scale
+  // into each other (24 h small, all time biggest, a custom range mid).
+  const US_USERS = ['alice', 'bob', 'ci-bot', 'none'];
+  const US_KEYS = ['alice:laptop', 'alice:phone', 'bob:work', 'ci-bot:runner'];
+  const US_MODELS = ['llama3:8b', 'qwen3:72b', 'codegemma', 'gemma3:27b'];
+  const US_BACKENDS = ['b:1 · 10.0.0.5:11434', 'b:2 · 10.0.0.5:11435', 'b:3 · gpu-box:11434'];
+  const US_GROUPS = ['user', 'userkey', 'model', 'backend', 'day'];
+  const US_SCALE = { '24h': 1, week: 6, month: 20, all: 70, custom: 11 };
+  /** The all-time figure of `snapshot().usage_total`. A filterless all-time
+   *  query adds up to exactly this, so the top bar and the page agree. */
+  const US_ALL_TOKENS = 4_350_000;
+  /** A stable 0..1 of a string (FNV-1a), so the same label always prints the
+   *  same figures. */
+  const usHash = s => {
+    let h = 2166136261;
+    for (const c of String(s)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+    return (h >>> 0) / 4294967296;
+  };
+  /** The last `n` local dates, oldest first — the day grouping's rows. */
+  function usDays(n) {
+    const out = [];
+    const t = new Date();
+    for (let i = n - 1; i >= 0; i--) {
+      const d = new Date(t.getFullYear(), t.getMonth(), t.getDate() - i);
+      out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+    }
+    return out;
+  }
+  const usLabels = group => group === 'user' ? US_USERS
+    : group === 'userkey' ? US_KEYS
+    : group === 'model' ? US_MODELS
+    : group === 'backend' ? US_BACKENDS
+    : usDays(7);
+  /** Which filter the grouping shows as its rows (`day` shows none). */
+  const usGroupDim = group => ({ user: 'user', userkey: 'user', model: 'model', backend: 'backend' })[group] || null;
+  const usUniverse = { user: US_USERS, model: US_MODELS, backend: US_BACKENDS };
+
+  function usageView(path) {
+    const q = qs(path);
+    const kind = US_SCALE[q.period] != null ? q.period : 'month';
+    const group = US_GROUPS.includes(q.group) ? q.group : 'user';
+    const scale = US_SCALE[kind];
+    const rows = usLabels(group).map(label => {
+      const h = usHash(`${label}|${kind}`);
+      const input = Math.round((3_000 + h * 90_000) * scale);
+      const cached = Math.round(input * (0.45 + usHash(`c${label}|${kind}`) * 0.4));
+      const output = Math.round(input * (0.08 + usHash(`o${label}|${kind}`) * 0.25));
+      return { label, input, cached, output, total: input + output,
+        requests: Math.max(1, Math.round(input / (700 + h * 900))) };
+    });
+    // A filter that names the grouping picks rows out; one the grouping does
+    // not show shrinks every row by the share of its universe it leaves — the
+    // totals stay the exact sum of the rows either way.
+    let kept = rows, factor = 1, filtered = false;
+    for (const d of ['user', 'model', 'backend']) {
+      const want = q[d] || '';
+      if (!want) continue;
+      filtered = true;
+      if (usGroupDim(group) === d) {
+        kept = kept.filter(r => (group === 'userkey' ? r.label.split(':')[0] : r.label) === want);
+      } else {
+        factor /= usUniverse[d].length;
+      }
+    }
+    if (factor !== 1) {
+      kept = kept.map(r => {
+        const input = Math.max(1, Math.round(r.input * factor));
+        const cached = Math.min(input, Math.round(r.cached * factor));
+        const output = Math.max(1, Math.round(r.output * factor));
+        return { ...r, input, cached, output, total: input + output, requests: Math.max(1, Math.round(r.requests * factor)) };
+      });
+    }
+    if (group !== 'day') kept.sort((a, b) => b.total - a.total);   // the server's own order
+    // All time is the ledger's whole history: without a filter it comes to
+    // exactly the top bar's figure, so one number never contradicts the other.
+    if (kind === 'all' && !filtered && kept.length) {
+      const sum = kept.reduce((a, r) => a + r.total, 0);
+      const k = sum ? US_ALL_TOKENS / sum : 1;
+      for (const r of kept) {
+        r.input = Math.max(1, Math.round(r.input * k));
+        r.cached = Math.min(r.input, Math.round(r.cached * k));
+        r.output = Math.max(1, Math.round(r.output * k));
+        r.requests = Math.max(1, Math.round(r.requests * k));
+        r.total = r.input + r.output;
+      }
+      const lead = kept[0];   // the rounding remainder rides on the biggest row
+      lead.output = Math.max(0, lead.output + (US_ALL_TOKENS - kept.reduce((a, r) => a + r.total, 0)));
+      lead.total = lead.input + lead.output;
+    }
+    const totals = kept.reduce((a, r) => ({
+      input: a.input + r.input, cached: a.cached + r.cached, output: a.output + r.output, requests: a.requests + r.requests,
+    }), { input: 0, cached: 0, output: 0, requests: 0 });
+    totals.total = totals.input + totals.output;
+    const day = 86_400_000, now = Date.now();
+    const span = { '24h': [now - day, now], week: [now - 7 * day, now], month: [now - 30 * day, now], all: [0, now] }[kind]
+      || [Date.parse(q.from || ''), Date.parse(q.to || '') + day];
+    return {
+      window: { kind, from_ms: span[0] || 0, to_ms: span[1] || now },
+      totals,
+      rows: kept,
+      options: { users: US_USERS, models: US_MODELS, backends: US_BACKENDS },
+    };
+  }
+
   function handle(method, path, body) {
     try {
       const [p] = path.split('?');
       const seg = p.split('/').map(decodeURIComponent);
       if (method === 'GET' && p === 'state') return delay(snapshot());
       if (method === 'GET' && p === 'overview') return delay(overviewView(path));
+      if (method === 'GET' && p === 'usage') return delay(usageView(path));
       if (method === 'GET' && p === 'me') return delay(me);
       if (method === 'GET' && p === 'settings') return delay(settingsView());
       if (method === 'PUT' && p === 'settings') { putSettings(body.set); return delay(settingsView()); }
