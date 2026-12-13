@@ -56,10 +56,20 @@ fn matches_ci(pattern: &str, text: &str) -> bool {
     glob_match(pattern, text)
 }
 
+/// A backend compared by host: no scheme, in any case. The dialog saves a
+/// rule's filter as `host:port` while a conversation records the serving
+/// backend's full URL; both forms must name the same machine.
+fn backend_host(url: &str) -> String {
+    url.to_ascii_lowercase()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .to_string()
+}
+
 /// Do the conversation's attributes satisfy the rule's filters?
 pub fn matches(rule: &AutoRule, s: &ConvSummary) -> bool {
     if !rule.backend.is_empty()
-        && !s.backend.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(&rule.backend))
+        && !s.backend.as_deref().is_some_and(|b| backend_host(b) == backend_host(&rule.backend))
     {
         return false;
     }
@@ -341,6 +351,10 @@ mod tests {
         let c = conv(|_| {});
         assert!(matches(&rule(|_| {}), &c), "an empty rule matches everything");
         assert!(matches(&rule(|r| r.backend = "GPU".into()), &c), "backend is case-insensitive");
+        assert!(
+            matches(&rule(|r| r.backend = "gpu".into()), &conv(|c| c.backend = Some("http://gpu".into()))),
+            "a scheme on the recorded backend is ignored"
+        );
         assert!(!matches(&rule(|r| r.backend = "backup".into()), &c));
         assert!(matches(&rule(|r| r.client = "alice".into()), &c));
         assert!(!matches(&rule(|r| r.client = "bob".into()), &c));
@@ -348,6 +362,34 @@ mod tests {
         assert!(
             !matches(&rule(|r| r.label = "ci-*".into()), &c),
             "a conversation without a label never matches a set pattern"
+        );
+    }
+
+    #[test]
+    fn backend_filter_matches_url_and_host_forms() {
+        let url = conv(|c| c.backend = Some("http://192.168.6.11:8731".into()));
+        assert!(
+            matches(&rule(|r| r.backend = "192.168.6.11:8731".into()), &url),
+            "the dialog saves the host form; a URL-recorded conversation still matches"
+        );
+        assert!(
+            matches(&rule(|r| r.backend = "https://192.168.6.11:8731".into()), &url),
+            "a hand-written rule may hold the full URL, any scheme"
+        );
+        assert!(
+            matches(
+                &rule(|r| r.backend = "HTTP://GPU:11434".into()),
+                &conv(|c| c.backend = Some("gpu:11434".into()))
+            ),
+            "scheme and host case do not matter"
+        );
+        assert!(
+            !matches(&rule(|r| r.backend = "192.168.6.11:9999".into()), &url),
+            "the same host on another port is another backend"
+        );
+        assert!(
+            !matches(&rule(|r| r.backend = "192.168.6.12:8731".into()), &url),
+            "a different host never matches"
         );
     }
 

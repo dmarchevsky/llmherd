@@ -4,6 +4,10 @@
 
 LLM conversation review: the discipline that keeps reviews off users' way, the transcript the model reads, standing auto-review rules, verdict badges, and what survives restarts.
 
+## Where it lives
+
+Auto-rule matching lives in `matches()` in `src/review/auto.rs`; the conversation records the serving backend's URL in its head (`src/convlog.rs`), and the Auto-reviews dialog saves the rule's backend as the host form (`src/web/app.js`, `arEdit`).
+
 ## Requirements
 
 ### Requirement: Reviews never cost a user
@@ -35,12 +39,17 @@ Each reviewed turn SHALL show only the messages it added plus its reply; each me
 
 ### Requirement: Auto-review rules watch and claim once
 
-A standing rule SHALL select conversations by backend, client and a case-insensitive label glob (unlabelled conversations never match a pattern), fire after a cooldown of quiet (default 30 min) within a 24 h lookback, claim every matching conversation once for good — even a failed review — and batch up to its size due conversations into one call, closing the batch when full or after its window.
+A standing rule SHALL select conversations by backend, client and a case-insensitive label glob (unlabelled conversations never match a pattern), fire after a cooldown of quiet (default 30 min) within a 24 h lookback, claim every matching conversation once for good — even a failed review — and batch up to its size due conversations into one call, closing the batch when full or after its window. A backend filter SHALL match a backend's URL and host form alike.
 
 #### Scenario: A failed automatic review does not retry forever
 
 - **WHEN** an automatic review for a conversation fails
 - **THEN** the rule keeps its claim and does not re-fire unless a re-run is asked
+
+#### Scenario: A host-form rule matches a URL-recorded conversation
+
+- **WHEN** a rule's backend is `host:port` and the conversation recorded `http://host:port` (or either holds the full URL)
+- **THEN** the rule selects the conversation and reviews it once its cooldown passes
 
 ### Requirement: The verdict line becomes the badge
 

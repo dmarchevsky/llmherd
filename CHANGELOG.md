@@ -3,6 +3,16 @@
 All notable changes to this fork of [ollamaMQ](https://github.com/Chleba/ollamaMQ)
 since upstream `v0.5.0`.
 
+## v0.33.1 — 2026-12-13
+
+### Fixed
+
+- **Auto-review rules that watch a backend now match.** A rule created in
+  Auto-reviews keeps its backend as `host:port`, while a conversation records
+  its backend as the serving URL (`http://host:port`). The two never matched:
+  such a rule queued nothing and said nothing. The rule now matches either
+  form — and any hand-written rule may hold the full URL, in any case.
+
 ## v0.33.0 — 2026-12-13
 
 ### Added
