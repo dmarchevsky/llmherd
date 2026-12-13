@@ -373,6 +373,37 @@ dialog p { color: var(--muted); margin: 0 0 14px; }
 .seg input { display: none !important; }
 .seg span { display: block; padding: 5px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; }
 .seg input:checked + span { background: var(--surface); box-shadow: var(--shadow); color: var(--accent); }
+/* --- Usage page. The bars are drawn by hand (see renderUsage): cached, new
+   input and output, in the three hues the dashboard already uses for those —
+   grey cache, blue waiting/prefill, teal decode. --- */
+#us-tools { margin-bottom: 16px; }
+.us-lab { font-size: 13px; }
+#us-dates { display: inline-flex; align-items: center; gap: 8px; }
+#us-dates[hidden] { display: none; }
+#us-dates input { font-size: 12.5px; }
+#page-usage select { min-width: 0; }
+.us-stats { margin: 4px 0 6px; }
+.us-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.us-chips:empty { display: none; }
+.us-chip { cursor: pointer; }
+.us-legend { display: flex; gap: 14px; font-size: 12.5px; margin-bottom: 10px; }
+.us-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.us-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.us-cached { background: var(--faint); }
+.us-in { background: var(--accent); }
+.us-out { background: var(--decode); }
+/* Label · bar · total. The bar keeps its own frame so an empty row still reads
+   as a bar and the totals line up down the column. */
+.us-bar-row { display: grid; grid-template-columns: 150px 1fr 70px; gap: 10px; align-items: center; padding: 4px 0; font-size: 13px; border-radius: 6px; }
+.us-bar-row.clickable { cursor: pointer; }
+.us-bar-row.clickable:hover { background: var(--surface-2); }
+.us-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.us-bar { height: 14px; border-radius: 4px; overflow: hidden; display: flex; background: var(--surface-2); border: 1px solid var(--border); }
+.us-bar i { display: block; height: 100%; }
+.us-total { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) {
+  .us-bar-row { grid-template-columns: 96px 1fr 60px; }
+}
 .keybox { display: flex; gap: 8px; align-items: center; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
 .keybox code { flex: 1; word-break: break-all; }
 dialog.drawer {
@@ -566,6 +597,9 @@ tr.is-hidden td .mono { color: var(--faint); text-decoration: line-through; }
 @media (max-width: 720px) {
   .panel-toolbar input { flex-basis: 100%; }
   #page-models .page-tools .seg span { padding: 5px 8px; font-size: 12px; }
+  /* The Usage switches name five choices each; tightened the same way, so one
+     period or grouping stays on a single line. */
+  #page-usage .page-tools .seg span { padding: 5px 8px; font-size: 12px; white-space: nowrap; }
 }
 
 .rules { list-style: none; margin: 0; padding: 0; }
