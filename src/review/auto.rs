@@ -58,8 +58,13 @@ fn matches_ci(pattern: &str, text: &str) -> bool {
 
 /// Do the conversation's attributes satisfy the rule's filters?
 pub fn matches(rule: &AutoRule, s: &ConvSummary) -> bool {
+    // The dialog saves the filter as `host:port` while a conversation records
+    // the serving backend's full URL; both forms name the same machine.
     if !rule.backend.is_empty()
-        && !s.backend.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(&rule.backend))
+        && !s.backend.as_deref().is_some_and(|b| {
+            let want = crate::metrics::backend_label(&rule.backend);
+            crate::metrics::backend_label(b).eq_ignore_ascii_case(&want)
+        })
     {
         return false;
     }
@@ -341,6 +346,10 @@ mod tests {
         let c = conv(|_| {});
         assert!(matches(&rule(|_| {}), &c), "an empty rule matches everything");
         assert!(matches(&rule(|r| r.backend = "GPU".into()), &c), "backend is case-insensitive");
+        assert!(
+            matches(&rule(|r| r.backend = "gpu".into()), &conv(|c| c.backend = Some("http://gpu".into()))),
+            "a scheme on the recorded backend is ignored"
+        );
         assert!(!matches(&rule(|r| r.backend = "backup".into()), &c));
         assert!(matches(&rule(|r| r.client = "alice".into()), &c));
         assert!(!matches(&rule(|r| r.client = "bob".into()), &c));
@@ -348,6 +357,23 @@ mod tests {
         assert!(
             !matches(&rule(|r| r.label = "ci-*".into()), &c),
             "a conversation without a label never matches a set pattern"
+        );
+    }
+
+    #[test]
+    fn backend_filter_matches_url_and_host_forms() {
+        let url = conv(|c| c.backend = Some("http://192.168.6.11:8731".into()));
+        assert!(
+            matches(&rule(|r| r.backend = "192.168.6.11:8731".into()), &url),
+            "the dialog saves the host form; a URL-recorded conversation still matches"
+        );
+        assert!(
+            matches(&rule(|r| r.backend = "https://192.168.6.11:8731".into()), &url),
+            "a hand-written rule may hold the full URL, any scheme"
+        );
+        assert!(
+            !matches(&rule(|r| r.backend = "192.168.6.12:8731".into()), &url),
+            "a different host never matches"
         );
     }
 
