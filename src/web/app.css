@@ -196,22 +196,32 @@ tr.selected > td { background: var(--accent-soft); }
 .tl-lab .cmp { color: var(--compact); font-weight: 700; margin-right: 4px; }
 .tl-lab .unl { color: var(--faint); font-weight: 500; font-size: 10.5px; }
 .det-h .cmp, .turn-h .cmp { color: var(--compact); font-weight: 700; }
-/* Session priority: one glyph, colour carries the level, no pill and no word —
-   the tooltip says what it means and what a click does. `top` violet ▲, `high`
-   berry △, and a grey ○ for "nothing yet": every live session wears one, because
-   a control that only appears once a session already has priority is not a
-   control. Where it is a control it is a span with the click action, since a
-   Details header is itself a button and cannot hold one. */
-.pri { cursor: default; font-weight: 700; }
+/* Session priority: one drawn shape per level before the name it belongs to —
+   chevron down for `low`, a flat bar for "nothing yet", one chevron up for
+   `high`, two for `top` — and the level's colour token fills it, so the shape
+   carries the level and the colour only reinforces it: `top` violet, `high`
+   berry, `low` slate, and `normal` the muted grey every live session wears,
+   because a control that only appears once a session already has priority is not
+   a control. Where it is a control it is a span with the click action, since a
+   Details header is itself a button and cannot hold one. The mark is drawn, not
+   a font glyph, so it keeps its weight at 11px and needs no font on the machine
+   looking at it. `--faint` is left alone: on a light panel it is 2.58:1, under
+   what a graphic needs to be seen at all. */
+.pri { display: inline-flex; align-items: center; cursor: default; }
+.pri svg { width: 11px; height: 11px; }
+.pri svg path, .pri svg rect { fill: currentColor; }
 .pri.top { color: var(--pri-top); }
 .pri.high { color: var(--pri-high); }
 .pri.low { color: var(--pri-low); }
-.pri.normal { color: var(--faint); }
+.pri.normal { color: var(--muted); }
 .pri[data-action] { cursor: pointer; padding: 0 .18em; }
 .pri[data-action]:hover { text-decoration: underline; text-underline-offset: 2px; }
-/* A graph lane is 132px holding a swatch, a name and a tag already, so priority
-   there is a bare glyph after the name, with the level in the tooltip. */
-.tl-lab .pri { font-size: 10px; }
+/* A lane holds a swatch, a name and a tag in 156px already: the mark takes a
+   fixed slot before the name, so a column of marks lines up, every name starts
+   on one edge, and a long name clips instead of the mark disappearing. */
+.tl-lab .pri { flex: 0 0 15px; justify-content: center; }
+.det-h .pri { flex: 0 0 auto; }
+.det-h .pri svg { width: 13px; height: 13px; }
 .ov-status .pri-count { color: var(--pri-top); font-weight: 650; }
 .sdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); margin-right: 8px; vertical-align: 1px; }
 .sdot.on { background: var(--ok); } .sdot.off { background: var(--bad); }
