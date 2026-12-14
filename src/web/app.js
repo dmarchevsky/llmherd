@@ -989,7 +989,7 @@ function tlRow(rows, pctOf, span) {
       + `width:${Math.max(0, e.dur * 1000 / span * 100).toFixed(3)}%" title="${esc(stageTip(e))}"></i>`);
   }).join('');
   return `<div class="tl-row" data-key="${esc(head.key)}" style="--c:var(--${cvar(colorClass(fmtWho(head.o)))})">`
-    + `<div class="tl-lab" title="${esc(fmtWho(head.o))}${head.s ? ` · session ${esc(head.s)}` : ''} · ${esc(priOf(head.o))} priority">${swatch(fmtWho(head.o))}${head.o.session_label || head.s ? priMark(head.o) : ''}<b>${mark}${name}</b></div>`
+    + `<div class="tl-lab" title="${esc(fmtWho(head.o))}${head.s ? ` · session ${esc(head.s)}` : ''} · ${esc(priOf(head.o))} priority">${swatch(fmtWho(head.o))}${head.o.session_label || head.s ? priMark(head.o) : '<span class="pri-slot" aria-hidden="true"></span>'}<b>${mark}${name}</b></div>`
     + `<div class="tl-track">${cut}${segs}<span class="now"></span></div></div>`;
 }
 

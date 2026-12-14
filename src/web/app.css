@@ -215,11 +215,20 @@ tr.selected > td { background: var(--accent-soft); }
 .pri.low { color: var(--pri-low); }
 .pri.normal { color: var(--muted); }
 .pri[data-action] { cursor: pointer; padding: 0 .18em; }
-.pri[data-action]:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* The mark is a drawn shape, so there is no text to underline: the cue for a
+   control with no word in it is a halo the level's own colour tints. Fading the
+   shape instead would drop it under the 3:1 the panel holds everything else to
+   (`--muted` at .68 over a light surface is 2.69:1), so the shape keeps its full
+   contrast and the click cue is the ground under it. */
+.pri[data-action]:hover { background: color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 4px; }
 /* A lane holds a swatch, a name and a tag in 156px already: the mark takes a
    fixed slot before the name, so a column of marks lines up, every name starts
    on one edge, and a long name clips instead of the mark disappearing. */
 .tl-lab .pri { flex: 0 0 15px; justify-content: center; }
+/* A lane with no session wears no mark, but it keeps the slot: otherwise its name
+   starts 20px left of its marked neighbours and one group reads as two columns. */
+.tl-lab .pri-slot { flex: 0 0 15px; }
 .det-h .pri { flex: 0 0 auto; }
 .det-h .pri svg { width: 13px; height: 13px; }
 .ov-status .pri-count { color: var(--pri-top); font-weight: 650; }
