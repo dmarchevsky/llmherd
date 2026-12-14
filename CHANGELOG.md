@@ -3,6 +3,32 @@
 All notable changes to this fork of [ollamaMQ](https://github.com/Chleba/ollamaMQ)
 since upstream `v0.5.0`.
 
+## v0.33.3 — 2026-12-13
+
+### Changed
+
+- **A conversation's priority mark stands beside its name, and each level has its
+  own shape.** The mark sat after the name, so a long client or session name
+  clipped it out of the lane, and the four levels were `▽ ○ △ ▲` — where `high`
+  and `top` are one triangle with a different fill at 10px. It now draws before
+  the name: after the client swatch in an Activity lane, between the client and
+  `#session` in a conversation header. `low` is a chevron pointing down, "no
+  priority yet" a flat bar, `high` one chevron up and `top` two stacked, so a
+  level reads from its shape and its colour only reinforces it. The marks are
+  drawn rather than typed, so they keep their weight at a small size and need no
+  font on the machine looking at them; in a lane each takes a fixed slot, and a
+  lane whose request has no session keeps that slot too, so every name in a group
+  starts on one edge. The Filters list ticks the same four shapes. `?demo` now
+  answers `sessions/<tag>/priority`, so the click that pins a session can be
+  walked without a proxy.
+
+### Fixed
+
+- **The level every session carries is now visible.** A conversation with no
+  priority wore a grey circle at **2.58:1** against a light panel — under the
+  3:1 a graphic needs to be seen at all. It draws in the muted token now:
+  **4.97:1** light, **6.70:1** dark.
+
 ## v0.33.2 — 2026-12-13
 
 ### Added
