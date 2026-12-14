@@ -4342,6 +4342,7 @@ const FIELD_META = {
   load_keep_alive: { label: 'Keep loaded models for', unit: 's', min: -1, help: 'Sent with model loads (Ollama); -1 keeps them loaded.' },
   model_aliases: { label: 'Model aliases', kind: 'aliases', help: 'A request for the alias (any letter case) is served by the model.' },
   ip_identity: { label: 'Identify keyless clients by IP', kind: 'bool', help: 'No key and no X-User-ID: queue as ip-&lt;address&gt;. Off: they share the "anonymous" queue.' },
+  label_autopin: { label: 'Label autopin (&lt;client&gt;:&lt;label&gt; keys)', kind: 'bool', help: 'A key no client owns that reads <code>client:label</code> — a client’s name, a colon, a label — becomes that client’s key with that label, saved at once, so devices hand out their own labelled keys. On, anyone who knows a client name can enrol a key for it. Off (default): only keys given out here are known.' },
   sticky_routing: { label: 'Keep a conversation on its backend', kind: 'select', options: [['off', 'Off'], ['header', 'Explicit session id only'], ['prompt', 'Session id or prompt'], ['identity', 'One backend per client']], help: 'Sending a turn to the backend that served the one before avoids re-reading the whole context. The remembered backend only has to be free-ish, never the emptiest.' },
   sticky_ttl: { label: 'Remember a conversation for', unit: 's', min: 1, help: 'Idle time after which a conversation may move to another backend.' },
   sticky_lag: { label: 'Slack before a conversation moves', unit: 'requests', min: 0, help: 'How many more requests its backend may run than the emptiest one before the conversation goes elsewhere instead of waiting.' },
@@ -4368,7 +4369,7 @@ const FIELD_META = {
 const SET_GROUPS = [
   ['Scheduling & limits', ['timeout', 'stuck_timeout', 'max_concurrent_per_backend', 'detect_backend_slots', 'max_queued_bytes', 'max_body_bytes', 'load_keep_alive']],
   ['Routing', ['model_aliases', 'ip_identity', 'sticky_routing', 'sticky_ttl', 'sticky_lag', 'sticky_max_entries', 'allow_all_routes']],
-  ['Security', ['@password', 'metrics_token']],
+  ['Security', ['@password', 'metrics_token', 'label_autopin']],
   ['Security audit', ['audit_mode', 'audit_flag_threshold', 'audit_tool_model', 'audit_tool_flag_threshold', 'audit_chain_turns', 'audit_scan_redacted', 'audit_backend', '@auditstate']],
   ['Conversation review', ['review_enabled', 'review_model', 'review_backend', 'review_quiet_secs', 'review_swap_idle_secs', 'review_timeout_secs', 'review_max_transcript_chars']],
   ['Logging & server', ['log_content_limit', '@startup']],

@@ -138,6 +138,12 @@ pub struct Settings {
     /// share the `anonymous` queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip_identity: Option<bool>,
+    /// Label autopin (default false): a presented key that no client owns and
+    /// reads `<client>:<label>` — an enabled client's name, a colon, a label —
+    /// becomes that client's key with that label, saved at once. On, knowing a
+    /// client name is enough to enrol a key for it; off keeps today's rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_autopin: Option<bool>,
     /// Keep a conversation on the backend that served its previous turn, so a
     /// multi-turn prompt is not re-prefilled elsewhere (default `prompt`).
     /// `off` disables it, `header` honors only an explicit session id, `prompt`
@@ -747,6 +753,7 @@ impl Settings {
         pick!(
             port, host, timeout, load_keep_alive, allow_all_routes, stuck_timeout,
             max_concurrent_per_backend, detect_backend_slots, model_aliases, ip_identity,
+            label_autopin,
             sticky_routing, sticky_ttl, sticky_lag, sticky_max_entries, client_priority,
             request_log_path, request_log_max_bytes, request_log_max_files,
             request_log_max_total_bytes, request_log_max_days,

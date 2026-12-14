@@ -57,6 +57,10 @@ settings:
   # model_aliases:             # serve a model under another name (case-insensitive)
   #   codex-auto-review: Qwen3.8-Flash-Next
   ip_identity: true            # no key and no X-User-ID: queue as ip-<address> (default true)
+  # label_autopin: false       # a key no client owns that reads <client>:<label> (an enabled
+                               #   client's name, colon, label) becomes that client's key with
+                               #   that label, saved at once — devices hand out their own keys.
+                               #   On, a client name is the only secret; default off
   # sticky_routing: prompt     # keep a conversation on the backend that served its previous
                                # turn, so a long multi-turn prompt is not re-prefilled elsewhere:
                                #   off     today's behavior, least-loaded backend every request

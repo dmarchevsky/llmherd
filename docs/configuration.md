@@ -38,6 +38,11 @@ settings:
     codex-auto-review: Qwen3.8-Flash-Next   # the model policy and metrics; reloaded with the config (default none)
   ip_identity: true              # requests with no client key and no X-User-ID queue as ip-<address>;
                                  # false = they all share "anonymous" (default true)
+  # label_autopin: false         # label autopin: a key no client owns that reads <client>:<label>
+                                 # (an enabled client's name, a colon, a label) becomes that client's
+                                 # key with that label, saved to clients.yaml at once — devices enrol
+                                 # their own labelled keys. On, knowing a client name is the only
+                                 # secret; default false
   sticky_routing: prompt         # keep a conversation on the backend that served its previous turn:
                                  # off | header | prompt (default) | identity — see Sticky Routing
   sticky_ttl: 1800               # seconds idle before a conversation may move (default 1800)

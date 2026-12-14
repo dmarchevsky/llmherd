@@ -27,6 +27,7 @@ pub const EDITABLE: &[(&str, bool)] = &[
     ("load_keep_alive", true),
     ("model_aliases", true),
     ("ip_identity", true),
+    ("label_autopin", true),
     ("sticky_routing", true),
     ("sticky_ttl", true),
     ("sticky_lag", true),
@@ -83,6 +84,7 @@ pub fn defaults() -> Settings {
         detect_backend_slots: Some(true),
         model_aliases: Some(BTreeMap::new()),
         ip_identity: Some(true),
+        label_autopin: Some(false),
         sticky_routing: Some(crate::config::StickyMode::Prompt),
         sticky_ttl: Some(1800),
         sticky_lag: Some(0),
@@ -219,6 +221,12 @@ pub fn apply(state: &AppState, eff: &Settings) {
     state
         .ip_identity
         .store(eff.ip_identity.unwrap_or(true), Relaxed);
+    // Label autopin lives on the store itself, so every door that resolves a
+    // key (proxy auth, proxy identity, admin gate) sees the same switch.
+    state
+        .clients
+        .lock_or_recover()
+        .set_label_autopin(eff.label_autopin.unwrap_or(false));
     state.sticky_mode.store(
         *eff.sticky_routing.as_ref().unwrap_or(&Default::default()) as u8,
         Relaxed,
@@ -675,6 +683,64 @@ mod tests {
             }],
         );
         assert!(!state.backends.lock_or_recover()[0].redact_log);
+    }
+
+    /// The autopin switch reaches the live client store: off nothing enrols,
+    /// on a `<client>:<label>` key does, and an apply with off stops further
+    /// enrolments without hiding the enrolled key.
+    #[test]
+    fn label_autopin_applies_to_client_store() {
+        let state = Arc::new(AppState::new(
+            vec![("http://a:1".to_string(), None)],
+            5,
+            86400,
+            60,
+            1,
+            "appconf.yaml".into(),
+            Vec::new(),
+            crate::convlog::ConvLogger::disabled(),
+            65_536,
+            512 * 1024 * 1024,
+        ));
+        state
+            .clients
+            .lock_or_recover()
+            .create_client("alice", "")
+            .unwrap();
+
+        let mut eff = defaults();
+        apply(&state, &eff);
+        assert_eq!(
+            state.clients.lock_or_recover().resolve("alice:laptop"),
+            None
+        );
+
+        eff.label_autopin = Some(true);
+        apply(&state, &eff);
+        let r = state
+            .clients
+            .lock_or_recover()
+            .resolve("alice:laptop")
+            .unwrap();
+        assert_eq!(r.client, "alice");
+        assert_eq!(r.key_label, "laptop");
+
+        eff.label_autopin = Some(false);
+        apply(&state, &eff);
+        // The enrolled key is a normal key: it keeps resolving exactly.
+        assert_eq!(
+            state
+                .clients
+                .lock_or_recover()
+                .resolve("alice:laptop")
+                .unwrap()
+                .client,
+            "alice"
+        );
+        assert_eq!(
+            state.clients.lock_or_recover().resolve("alice:tablet"),
+            None
+        );
     }
 
     #[test]
