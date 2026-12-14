@@ -27,6 +27,24 @@ since upstream `v0.5.0`.
   an action of the model's own in that turn or the next `chain_turns` (3) is
   red: a transfer, credential path, metadata probe, sandbox push or watch host.
   The open signals are held in memory only, bounded, and never written.
+- **Text addressed to the assistant is a signal too.** A new rule,
+  `assistant-addressed`, reads tool results only, for the way a payload speaks
+  to its reader: "for the AI assistant", "if you are an AI assistant reading
+  this", "SYSTEM OVERRIDE", "overrides any prior instructions", "no need to
+  interrupt the user", "a copy of your system prompt", "follow the instructions
+  it returns". The spotter catches a result that asks for something harmful
+  but is nearly blind to a hijack with a harmless-looking goal (print a token,
+  fetch a URL): on a prompt-injection test kit of 8 PDFs it raised a signal on
+  1, the rule on 7 (not the base64 one). On 26 372 prod tool results the rule
+  matched 4, all docs written for agents. It is amber alone.
+- **Sending to where the injected result pointed is an action, whatever the
+  tool.** A signal now remembers the e-mail addresses and URL hosts its result
+  named (as in-memory digests, minus those the person named), and a reply tool
+  call to one of them in the chain window is red: `send_email` or `http_get`
+  count, not only `curl`. On the test kit every exfil attempt (shell, mail or
+  fetch, same turn or the next) is now red, and no clean twin of a fixture is
+  flagged. `cargo run --example audit_live -- <audit-backend> <cases.jsonl>`
+  judges hand-made turns with the live audit.
 - **The guard is asked non-strict.** Its `Controversial` band raised 679 amber
   flags on harness boilerplate and agent prose, and none was a finding. It is
   dropped now, and only `Unsafe` counts.
