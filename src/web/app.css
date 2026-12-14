@@ -413,30 +413,32 @@ dialog p { color: var(--muted); margin: 0 0 14px; }
   /* The plot's height and one group's width, shared by the bars and the axes
      below them: one place to change, inherited by every rule here. */
   --us-plot-h: 152px;
-  --us-group-w: 87px;
+  --us-group-w: 87px;      /* six bars of 12 px and the 3 px between them */
+  --us-group-gap: 16px;    /* the space between one day and the next */
   display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 6px; }
 .us-y { display: flex; flex-direction: column; justify-content: space-between; height: var(--us-plot-h);
   text-align: right; font: 10.5px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .us-plot-scroll { overflow-x: auto; }
 .us-plot { width: max-content; min-width: 100%; }
-.us-cols { display: flex; gap: 16px; align-items: flex-end; height: var(--us-plot-h);
+.us-cols { display: flex; gap: var(--us-group-gap); align-items: flex-end; height: var(--us-plot-h);
   border-bottom: 1px solid var(--border); }
 .us-day { display: contents; }            /* the day is a grid column, not a box */
 .us-bars { display: flex; gap: 3px; align-items: flex-end; height: 100%; flex: 0 0 var(--us-group-w); }
 .us-barrow { display: contents; }         /* the label and its bar meet in the axis below */
 .us-barrow > .us-collab { display: none; }
 .us-sbar { display: flex; flex-direction: column-reverse; width: 12px;
-  height: calc(var(--t, 0) * (var(--us-plot-h) - 1px)); border-radius: 2px 2px 0 0; overflow: hidden; }
+  height: calc(var(--t, 0) * (var(--us-plot-h) - 1px)); max-height: calc(var(--us-plot-h) - 1px);
+  border-radius: 2px 2px 0 0; overflow: hidden; }
 .us-sbar.clickable { cursor: pointer; }
 .us-sbar.rest { opacity: .45; }           /* a sum of names, not a name of its own */
 /* Each stack segment carries its own figure as a flex weight, so the stack
    reads as the composition and the bar's length carries the total. */
 .us-sbar i { flex-grow: var(--v); flex-basis: 0; min-width: 0; min-height: 1px; }
-.us-labs { display: flex; gap: 16px; }
+.us-labs { display: flex; gap: var(--us-group-gap); }
 .us-grplab { display: flex; gap: 3px; flex: 0 0 var(--us-group-w); padding-top: 5px; }
 .us-grplab i { width: 12px; height: 60px; writing-mode: vertical-rl; transform: rotate(180deg);
   font: 9.5px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; }
-.us-daylab-row { display: flex; gap: 16px; margin-top: 2px; }
+.us-daylab-row { display: flex; gap: var(--us-group-gap); margin-top: 2px; }
 .us-daylab-row span { flex: 0 0 var(--us-group-w); text-align: center; font: 11px var(--mono);
   color: var(--muted); white-space: nowrap; }
 .us-daylab, .us-daytot { display: none; }
@@ -456,7 +458,8 @@ dialog p { color: var(--muted); margin: 0 0 14px; }
   .us-barrow { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 6px; align-items: center; }
   .us-barrow > .us-collab { display: block; font: 10px var(--mono); color: var(--muted);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .us-sbar { flex-direction: row; width: calc(var(--t, 0) * 100%); height: 7px; border-radius: 0 2px 2px 0; }
+  .us-sbar { flex-direction: row; width: calc(var(--t, 0) * 100%); max-width: 100%; height: 7px;
+    border-radius: 0 2px 2px 0; }
   .us-sbar i { min-height: 0; min-width: 1px; }
 }
 .keybox { display: flex; gap: 8px; align-items: center; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }

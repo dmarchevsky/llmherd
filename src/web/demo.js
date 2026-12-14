@@ -868,7 +868,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
   const usUniverse = { user: US_USERS, model: US_MODELS, backend: US_BACKENDS };
   /** How many local days a split period covers here; a custom range uses its
    *  own length. `by=day` answers one row per entity per one of these. */
-  const US_PERIOD_DAYS = { '24h': 1, week: 7, month: 30, all: 40 };
+  const US_PERIOD_DAYS = { '24h': 1, week: 7, month: 30, all: 80 };
   /** The same bound the server puts on a split answer. */
   const US_SPLIT_ROWS = 500;
 

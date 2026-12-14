@@ -1882,6 +1882,12 @@ const usRowAttrs = (group, label) => {
  * the bars compare with each other and not only within one row. Rows past the
  * first ten fold into a `rest` bar; hover names the three parts.
  */
+/** The two charts share one legend: colour means the same thing in both. */
+const US_LEGEND = `<div class="us-legend">
+      <span><i class="us-cached"></i>cached (of In)</span>
+      <span><i class="us-in"></i>new input</span>
+      <span><i class="us-out"></i>output</span></div>`;
+
 function usChart(rows) {
   const group = S.us.group;
   if (!rows.length) return '<div class="empty">No tokens in this period.</div>';
@@ -1902,10 +1908,7 @@ function usChart(rows) {
       <span class="us-bar">${seg('us-cached', r.cached, 'cached')}${seg('us-in', fresh, 'new input')}${seg('us-out', r.output, 'output')}</span>
       <span class="us-total">${r.total === peak ? `<b>${fmtTok(r.total)}</b>` : fmtTok(r.total)}</span></div>`;
   };
-  return `<div class="us-legend">
-      <span><i class="us-cached"></i>cached (of In)</span>
-      <span><i class="us-in"></i>new input</span>
-      <span><i class="us-out"></i>output</span></div>
+  return `${US_LEGEND}
     ${shown.map(bar).join('')}`;
 }
 
@@ -1945,24 +1948,33 @@ function usSplitChart(u) {
     if (!byDay.has(r.sub)) byDay.set(r.sub, new Map());
     byDay.get(r.sub).set(r.label, r);
   }
-  const peak = Math.max(1, ...rows.map(r => r.total));
-  const seg = (cls, v, name) => (v > 0
-    ? `<i class="${cls}" style="--v:${Math.round(v)}" title="${name} ${fmtTok(v)}"></i>` : '');
+  // Everyone below the five biggest becomes one pale bar.
+  const fold = (a, r) => ({
+    label: 'rest', rest: true,
+    input: a.input + r.input, cached: a.cached + r.cached,
+    output: a.output + r.output, total: a.total + r.total, requests: a.requests + r.requests,
+  });
   const groups = days.map(d => {
     const per = byDay.get(d.label) || new Map();
     const parts = [...top].map(l => per.get(l)).filter(Boolean);
     const rest = [...per.values()].filter(r => !top.has(r.label));
-    if (rest.length) {
-      // Everyone below the five biggest, folded into one pale bar: the day's
-      // drawn bars then still add up to the day.
-      parts.push(rest.reduce((a, r) => ({
-        label: 'rest', rest: true,
-        input: a.input + r.input, cached: a.cached + r.cached,
-        output: a.output + r.output, total: a.total + r.total, requests: a.requests + r.requests,
-      }), { ...usZero, label: 'rest', rest: true }));
+    const pale = rest.reduce(fold, { ...usZero, label: 'rest', rest: true });
+    // When the answer is the biggest pairs only, the day's own total says how
+    // much the row list left out; it rides on the rest bar, so the drawn bars
+    // still add up to the day.
+    const drawn = parts.reduce((a, p) => a + p.total, 0) + pale.total;
+    const leftOut = Math.max(0, (d.total || 0) - drawn);
+    if (rest.length || leftOut) {
+      pale.total += leftOut;
+      parts.push(pale);
     }
     return { day: d, parts };
   });
+  // One scale for the whole chart, taken from the bars actually drawn: the
+  // tallest of them is the axis top, so no bar can outrun the plot.
+  const peak = Math.max(1, ...groups.flatMap(g => g.parts.map(p => p.total)));
+  const seg = (cls, v, name) => (v > 0
+    ? `<i class="${cls}" style="--v:${Math.round(v)}" title="${name} ${fmtTok(v)}"></i>` : '');
   const bar = (p, day) => {
     const fresh = Math.max(0, p.input - p.cached);
     const click = p.rest ? '' : usRowAttrs(group, p.label);
@@ -1972,7 +1984,7 @@ function usSplitChart(u) {
         title="${esc(`${p.label} · ${day} · ${fmtTok(p.total)} total`)}">${seg('us-cached', p.cached, 'cached')}${seg('us-in', fresh, 'new input')}${seg('us-out', p.output, 'output')}</span></span>`;
   };
   const blocks = groups.map(({ day, parts }) => `<div class="us-day">
-        <span class="us-daylab">${usDayLabel(day.label)}</span>
+        <span class="us-daylab">${esc(usDayLabel(day.label))}</span>
         <div class="us-bars">${parts.map(p => bar(p, usDayLabel(day.label))).join('')}</div>
         <span class="us-daytot">${fmtTok(day.total)}</span></div>`).join('');
   // Under the columns each bar is named below itself, the day below that; the
@@ -1980,13 +1992,10 @@ function usSplitChart(u) {
   const labs = groups.map(({ parts }) => `<div class="us-grplab">${parts.map(p =>
     `<i title="${esc(p.label)}">${esc(usClip(p.label))}</i>`).join('')}</div>`).join('');
   const dayLabs = `<div class="us-daylab-row">${groups.map(({ day }) =>
-    `<span>${usDayLabel(day.label)}</span>`).join('')}</div>`;
-  return `<div class="us-legend">
-      <span><i class="us-cached"></i>cached (of In)</span>
-      <span><i class="us-in"></i>new input</span>
-      <span><i class="us-out"></i>output</span></div>
+    `<span>${esc(usDayLabel(day.label))}</span>`).join('')}</div>`;
+  return `${US_LEGEND}
     <div class="us-split">
-      <div class="us-y"><span>${fmtTok(peak)}</span><span>${fmtTok(peak / 2)}</span><span>0</span></div>
+      <div class="us-y"><span>${fmtTok(peak)}</span><span>${fmtTok(Math.round(peak / 2))}</span><span>0</span></div>
       <div class="us-plot-scroll"><div class="us-plot">
         <div class="us-cols">${blocks}</div>
         <div class="us-labs">${labs}</div>

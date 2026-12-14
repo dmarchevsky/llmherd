@@ -1940,9 +1940,11 @@ async fn usage_api(
         backend: pick(q.backend),
     };
     let t = state.usage.totals(group, split, &filters, &period);
-    let split_name = match split {
-        Split::Day => Some("day".to_string()),
-        Split::None => None,
+    // The day grouping has nothing to split, so `totals()` answers it plain.
+    // The window names a split only when the answer carries one.
+    let split_name = match (split, group) {
+        (Split::Day, Group::Day) | (Split::None, _) => None,
+        (Split::Day, _) => Some("day".to_string()),
     };
     Ok(Json(UsageView {
         window: UsageWindowView {
@@ -2341,6 +2343,21 @@ mod tests {
             "and both sum to the summary"
         );
         assert_eq!(j["rows_total"], 3);
+
+        // Day grouping split by day is the same answer twice: the page hides the
+        // control, and a hand-made query is told no split was served.
+        let (status, j) = get("period=all&group=day&by=day").await;
+        assert_eq!(status, 200);
+        assert!(
+            j["window"].get("split").is_none(),
+            "the answer carries no second dimension to name"
+        );
+        assert!(j.get("days").is_none(), "a plain answer has no day list");
+        assert!(j.get("rows_total").is_none(), "nor a bound to report");
+        assert!(
+            j["rows"].as_array().unwrap().iter().all(|r| r.get("sub").is_none()),
+            "and no row names a day it did not ask for"
+        );
 
         // A split under a filter answers the filtered money only.
         let (_, j) = get("period=all&group=user&by=day&user=bob").await;

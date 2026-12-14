@@ -1103,11 +1103,18 @@ mod tests {
         assert!((4..=5).contains(&t.days.len()), "the day list is never truncated");
         let days_sum: u64 = t.days.iter().map(|r| r.counts.input).sum();
         assert_eq!(days_sum, t.counts.input, "the days still sum to the summary");
+        // Falsifiable, not a tautology: every client spends `100 + i` in and 10
+        // out a day, so the 500 largest of the 600 pairs are exactly the 100
+        // biggest clients — `user-20` is the smallest one that may appear, and
+        // nobody below it may. A swapped sort-and-truncate, or an ascending
+        // sort, lets `user-0` in and fails here.
         assert!(
-            t.rows
-                .iter()
-                .all(|r| r.counts.input >= t.rows.iter().map(|x| x.counts.input).min().unwrap()),
+            t.rows.iter().all(|r| r.counts.input >= 120),
             "the rows kept are the ones that spent"
+        );
+        assert!(
+            t.rows.iter().all(|r| r.label != "user-19"),
+            "the smallest pairs are the ones left out"
         );
     }
 }
