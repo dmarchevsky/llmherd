@@ -762,6 +762,29 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A store that cannot be written enrols nothing: the request resolves as
+    /// unknown rather than running on a secret no file holds.
+    #[cfg(unix)]
+    #[test]
+    fn autopin_write_failure_enrols_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // a read-only directory does not stop root
+        }
+        let dir = std::env::temp_dir().join(format!("omq-clients-io-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clients.yaml");
+        let mut s = ClientStore::load(&path).unwrap();
+        s.create_client("alice", "").unwrap();
+        s.set_label_autopin(true);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let outcome = s.resolve("alice:laptop");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(outcome, None);
+        assert_eq!(s.list()[0].keys.len(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn rejects_bad_names_and_keys() {
         let mut s = ClientStore::in_memory();
