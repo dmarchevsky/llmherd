@@ -811,10 +811,6 @@ pub struct AppState {
     pub user_ips: Mutex<HashMap<String, IpAddr>>,
     pub blocked_ips: Mutex<HashSet<IpAddr>>,
     pub blocked_users: Mutex<HashSet<String>>,
-    /// Round counter for the scheduler's rotation. Atomic
-    /// rather than a `Mutex` so it is not part of the lock stack the scheduler
-    /// already holds while choosing a task.
-    pub global_counter: std::sync::atomic::AtomicUsize,
     /// Fair-share scheduling scores, keyed by user. See [`FairShare`].
     pub fair_share: Mutex<HashMap<String, FairShare>>,
     /// Which backend each conversation was last served by, for sticky routing
@@ -856,7 +852,8 @@ pub struct AppState {
     pub backend_freed: Notify,
     pub backends: Mutex<Vec<BackendStatus>>,
     /// Last backend index handed a request, for round-robin among equally
-    /// loaded backends. Atomic for the same reason as `global_counter`.
+    /// loaded backends. Atomic rather than a `Mutex` so it is not part of the
+    /// lock stack the scheduler already holds while choosing a task.
     pub last_backend_idx: std::sync::atomic::AtomicUsize,
     /// Request timeout in seconds (`settings.timeout`), live-editable.
     pub timeout: std::sync::atomic::AtomicU64,
@@ -2525,7 +2522,6 @@ impl AppState {
             user_ips: Mutex::new(HashMap::new()),
             blocked_ips: Mutex::new(blocked_ips),
             blocked_users: Mutex::new(blocked_users),
-            global_counter: std::sync::atomic::AtomicUsize::new(0),
             fair_share: Mutex::new(HashMap::new()),
             affinity: Mutex::new(HashMap::new()),
             conv_cache: Mutex::new(HashMap::new()),
@@ -4104,9 +4100,6 @@ pub async fn run_worker(state: Arc<AppState>) {
                                     .remove(pos)
                                     .unwrap();
                                 release_queued_bytes(&state, dropped.body.len() as u64);
-                                state
-                                    .global_counter
-                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 let waited = dropped.queued_at.elapsed().as_secs();
                                 // Pinned models get a distinct, user-diagnosable message.
                                 let (log_info, error_msg) = match &pin {
@@ -4380,9 +4373,6 @@ pub async fn run_worker(state: Arc<AppState>) {
                             }
                         }
                         release_queued_bytes(&state, task.body.len() as u64);
-                        state
-                            .global_counter
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         // Charge the user for the work now, not on success:
                         // a request that fails or is abandoned still consumed
                         // a backend, and must not buy priority for the next.

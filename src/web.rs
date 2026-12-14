@@ -3771,6 +3771,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+
+        // Deleting a client returns its name to an ordinary id: it is no
+        // longer a registered client.
+        let res = c
+            .delete(format!("{base}/ui/api/clients/alice2"))
+            .basic_auth("admin", Some("pw"))
+            .header("X-Llmherd-UI", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(!state.clients.lock_or_recover().is_registered("alice2"));
     }
 
     #[tokio::test]

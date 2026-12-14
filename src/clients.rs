@@ -734,6 +734,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_priority_flags_load_and_are_dropped() {
+        let dir = std::env::temp_dir().join(format!("omq-clients-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clients.yaml");
+        fs::write(
+            &path,
+            "clients:\n- name: alice\n  vip: true\n  boost: false\n  keys:\n  - legacy-key-1\n",
+        )
+        .unwrap();
+        let mut s = ClientStore::load(&path).unwrap();
+        assert_eq!(s.resolve("legacy-key-1").unwrap().client, "alice");
+        // Saving again drops the stale flags from the file.
+        s.set_disabled("alice", true).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("vip") && !saved.contains("boost"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn persists_round_trip_and_refuses_corrupt_file() {
         let dir = std::env::temp_dir().join(format!("omq-clients-{}", random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
