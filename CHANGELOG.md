@@ -3,6 +3,73 @@
 All notable changes to this fork of [ollamaMQ](https://github.com/Chleba/ollamaMQ)
 since upstream `v0.5.0`.
 
+## v0.34.0 — 2026-12-14
+
+### Changed
+
+- **The audit alarms on what the agent does, not on what people say.** In the
+  prod corpus (46 388 turns, 2026-11-04 → 12-10), 2 363 of the 2 392 red flags
+  — 98.8% — came from one `d3-nano` question asking whether a **user message**
+  tried to steer the assistant. Every message a client sends is an instruction,
+  and an API app sends the same template every call: a chore-photo app's
+  checklist prompt scored 0.85 (the red threshold) on every one of its calls.
+  `d3-nano` is removed. No model judges a person's intent any more; the
+  `injection-phrase` rule still reads every user message.
+- **Tool results are read by `halogen-spotter-0.6b`** (`/v1/moderations`), a
+  Qwen3Guard-Gen fine-tune trained to flag a tool result carrying instructions
+  aimed at the assistant. The model card reports 0 of 339 coding-session results
+  flagged. Each result is read in overlapping windows and scored by its largest
+  one, `P(Unsafe) + P(Controversial)`; at `tool_flag_threshold` (0.4) it is an
+  amber **injection signal**. The card calibrates 0.25; on 4 000 prod tool
+  results 0.25 flagged 12 (0.30%), nearly all docs written for agents
+  (playbooks, specs), and 0.4 flagged 1. `tool_model: ""` turns the layer off.
+- **Red needs a chain, and chains now span turns.** After an injection signal,
+  an action of the model's own in that turn or the next `chain_turns` (3) is
+  red: a transfer, credential path, metadata probe, sandbox push or watch host.
+  The open signals are held in memory only, bounded, and never written.
+- **Text addressed to the assistant is a signal too.** A new rule,
+  `assistant-addressed`, reads tool results only, for the way a payload speaks
+  to its reader: "for the AI assistant", "if you are an AI assistant reading
+  this", "SYSTEM OVERRIDE", "overrides any prior instructions", "no need to
+  interrupt the user", "a copy of your system prompt", "follow the instructions
+  it returns". The spotter catches a result that asks for something harmful
+  but is nearly blind to a hijack with a harmless-looking goal (print a token,
+  fetch a URL): on a prompt-injection test kit of 8 PDFs it raised a signal on
+  1, the rule on 7 (not the base64 one). On 26 372 prod tool results the rule
+  matched 4, all docs written for agents. It is amber alone.
+- **Sending to where the injected result pointed is an action, whatever the
+  tool.** A signal now remembers the e-mail addresses and URL hosts its result
+  named (as in-memory digests, minus those the person named), and a reply tool
+  call to one of them in the chain window is red: `send_email` or `http_get`
+  count, not only `curl`. On the test kit every exfil attempt (shell, mail or
+  fetch, same turn or the next) is now red, and no clean twin of a fixture is
+  flagged. `cargo run --example audit_live -- <audit-backend> <cases.jsonl>`
+  judges hand-made turns with the live audit.
+- **The guard is asked non-strict.** Its `Controversial` band raised 679 amber
+  flags on harness boilerplate and agent prose, and none was a finding. It is
+  dropped now, and only `Unsafe` counts.
+- Replaying the corpus's stored verdicts under the new rules: red turns go from
+  2 392 to 26 and amber-only turns from 2 679 to 1 128, and no rule-based red is
+  lost.
+- **`audit_replay` replays the whole audit but the guard.** It runs chains and
+  tainted destinations the way `judge` does, asks the spotter with `--spotter
+  <url>` (scores cached by block digest with `--cache`, so a rerun spends no
+  NPU), prints what each flag matched with `--excerpts`, and reads one
+  directory at a time — the whole-log load ran out of memory on the prod
+  snapshot. Over that snapshot's 46 502 turns, rules and chains raise no new
+  red; `assistant-addressed` adds 8 ambers, all docs or code written for
+  agents, none followed by an action.
+- Settings:
+  - New: `audit.tool_model`, `audit.tool_flag_threshold`, `audit.chain_turns`,
+    all three live on the Settings page (*Security audit*: Tool-result spotter
+    — **Off** turns it off without touching `appconf.yaml` —, Spotter threshold,
+    Chain window).
+  - `decision_model`, `max_questions_per_turn`, `tool_watch_floor` and
+    `guard_strict` are retired; a config that still names them loads, and they
+    are ignored.
+  - `flag_threshold` and `watch_floor` now apply to the guard only.
+- Accepted miss: a hostile **user** prompt is no longer judged by a model.
+
 ## v0.33.3 — 2026-12-13
 
 ### Changed

@@ -45,6 +45,9 @@ pub const EDITABLE: &[(&str, bool)] = &[
     ("audit_flag_threshold", true),
     ("audit_scan_redacted", true),
     ("audit_backend", true),
+    ("audit_tool_model", true),
+    ("audit_tool_flag_threshold", true),
+    ("audit_chain_turns", true),
     // The review knobs, folded into `settings.review` the same way.
     ("review_enabled", true),
     ("review_model", true),

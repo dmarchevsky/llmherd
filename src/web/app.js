@@ -4357,8 +4357,11 @@ const FIELD_META = {
   allow_all_routes: { label: 'Proxy unknown routes', kind: 'bool', help: 'Forward paths ollamaMQ does not know to the backends.' },
   metrics_token: { label: 'Metrics token', kind: 'secret', help: 'Bearer token that <code>GET /metrics</code> requires.' },
   log_content_limit: { label: 'Captured text per log record', unit: 'KiB', scale: 1024, min: 1, help: 'Request and response text kept for the Logs page.' },
-  audit_mode: { label: 'Audit mode', kind: 'seg', options: [['off', 'Off'], ['scanner', 'Scanner'], ['full', 'Full']], help: 'Scanner = local rules only. Full adds d3-nano + Qwen3Guard verdicts on the audit backend. The audit marks suspicious activity after the request is served — it never blocks, holds or changes a reply.' },
-  audit_flag_threshold: { label: 'Flag threshold', kind: 'float', unit: '(0–1)', help: 'Probability at or above which a model verdict is confirmed (red badge) instead of watch (amber). Rule hits do not read it: a metadata probe or an injection phrase confirms on its own, every other rule is a watch unless a second hit in the same turn makes it a story — and the transfer in that story has to come from the model itself, not from an address someone named.' },
+  audit_mode: { label: 'Audit mode', kind: 'seg', options: [['off', 'Off'], ['scanner', 'Scanner'], ['full', 'Full']], help: 'Scanner = local rules only. Full adds halogen-spotter (injection in tool results) and Qwen3Guard (unsafe content) on the audit backend. The audit marks suspicious activity after the request is served — it never blocks, holds or changes a reply.' },
+  audit_flag_threshold: { label: 'Flag threshold', kind: 'float', unit: '(0–1)', help: 'Probability at or above which a guard (Unsafe) verdict is confirmed (red badge) instead of watch (amber). A spotter verdict is always amber; an action the model takes after one, in that turn or the next few, is red. Rule hits do not read it: a metadata probe or an injection phrase confirms on its own, every other rule is a watch unless a second hit in the same turn makes it a story — and the transfer in that story has to come from the model itself, not from an address someone named.' },
+  audit_tool_model: { label: 'Tool-result spotter', kind: 'select', options: [['halogen-spotter-0.6b', 'halogen-spotter-0.6b'], ['', 'Off']], help: 'In Full mode, reads every new tool result (a fetched page, a file, command output) for instructions aimed at the assistant — indirect prompt injection. A hit is an amber signal. Off: tool results are left to the rules; the guard still runs. The model must be served by the audit backend.' },
+  audit_tool_flag_threshold: { label: 'Spotter threshold', kind: 'float', unit: '(0–1)', help: 'Spotter score (P(Unsafe) + P(Controversial)) at or above which a tool result is an injection signal. The model card calibrates 0.25; at 0.25 docs written for agents (playbooks, specs) trip it, at 0.4 almost nothing benign does.' },
+  audit_chain_turns: { label: 'Chain window', unit: 'turns', min: 0, help: 'After an injection signal, an action of the model’s own — a transfer, a credential path, a metadata probe, a sandbox push, a watched host — in that turn or this many turns later is red. 0: only the same turn.' },
   audit_scan_redacted: { label: 'Scan redacted requests', kind: 'bool', help: 'X-Redact-Log traffic is judged in memory; verdicts and probabilities are stored, its text never is.' },
   review_enabled: { label: 'Run reviews', kind: 'bool', help: 'Off holds every queued review where it is; nothing is lost.' },
   review_model: { label: 'Default review model', kind: 'text', placeholder: 'e.g. qwen3:32b', list: 'dl-set-models', help: 'The model a review runs on unless it names its own. Any backend that lists it may run the review.' },
@@ -4367,13 +4370,13 @@ const FIELD_META = {
   review_swap_idle_secs: { label: 'Quiet time before loading its model', unit: 'min', scale: 60, min: 0, help: 'Below this a review runs only where its model is already loaded or nothing is: loading it would evict a model someone was using.' },
   review_timeout_secs: { label: 'Review timeout', unit: 'min', scale: 60, min: 1, help: 'How long one review may take on the backend.' },
   review_max_transcript_chars: { label: 'Transcript budget', unit: 'k chars', scale: 1000, min: 1, help: 'The conversation is cut to this from the middle (the start and the end are what a review needs most); each message is also cut to a few thousand characters.' },
-  audit_backend: { label: 'Audit backend', kind: 'text', help: 'The server running <code>qwen3guard-gen</code> and <code>d3-nano</code>. Empty: the first enabled backend. While it is unreachable the scanner keeps working alone.' },
+  audit_backend: { label: 'Audit backend', kind: 'text', help: 'The server running <code>qwen3guard-gen</code> and <code>halogen-spotter-0.6b</code>. Empty: the first enabled backend. While it is unreachable the scanner keeps working alone.' },
 };
 const SET_GROUPS = [
   ['Scheduling & limits', ['timeout', 'stuck_timeout', 'max_concurrent_per_backend', 'detect_backend_slots', 'max_queued_bytes', 'max_body_bytes', 'load_keep_alive']],
   ['Routing', ['model_aliases', 'ip_identity', 'sticky_routing', 'sticky_ttl', 'sticky_lag', 'sticky_max_entries', 'allow_all_routes']],
   ['Security', ['@password', 'metrics_token']],
-  ['Security audit', ['audit_mode', 'audit_flag_threshold', 'audit_scan_redacted', 'audit_backend', '@auditstate']],
+  ['Security audit', ['audit_mode', 'audit_flag_threshold', 'audit_tool_model', 'audit_tool_flag_threshold', 'audit_chain_turns', 'audit_scan_redacted', 'audit_backend', '@auditstate']],
   ['Conversation review', ['review_enabled', 'review_model', 'review_backend', 'review_quiet_secs', 'review_swap_idle_secs', 'review_timeout_secs', 'review_max_transcript_chars']],
   ['Logging & server', ['log_content_limit', '@startup']],
 ];
@@ -4414,7 +4417,9 @@ function setControl(f) {
     return `<label class="switch"><input type="checkbox" id="set-${f.key}" data-key="${f.key}" ${v ? 'checked' : ''} ${dis}><span></span></label>`;
   }
   if (m.kind === 'select') {
-    return `<select id="set-${f.key}" data-key="${f.key}" ${dis}>${m.options.map(([val, text]) => `<option value="${val}" ${v === val ? 'selected' : ''}>${text}</option>`).join('')}</select>`;
+    // A value set in appconf.yaml that the list does not name is still shown, and kept.
+    const opts = m.options.some(([val]) => val === v) || v == null ? m.options : [...m.options, [v, v]];
+    return `<select id="set-${f.key}" data-key="${f.key}" ${dis}>${opts.map(([val, text]) => `<option value="${val}" ${v === val ? 'selected' : ''}>${text}</option>`).join('')}</select>`;
   }
   if (m.kind === 'seg') {
     return `<span class="seg set-seg">${m.options.map(([val, text]) => `<label><input type="radio" data-key="${f.key}" name="set-${f.key}" value="${val}" ${v === val ? 'checked' : ''} ${dis}><span>${text}</span></label>`).join('')}</span>`;

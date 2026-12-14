@@ -67,7 +67,7 @@ settings:
   # The big turn is ~260 KiB of SSE and must reach the audit whole; the default
   # is already 1 MiB, and this says out loud that the harness depends on it.
   log_content_limit: 1048576
-  settings_note: "rules only: no NPU, no decision model, no guard"
+  settings_note: "rules only: no NPU, no spotter, no guard"
   audit:
     enabled: scanner
 YAML

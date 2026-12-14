@@ -380,11 +380,11 @@ fn is_default_review_concurrency(v: &u32) -> bool {
 ///   audit:
 ///     enabled: scanner        # off | scanner | full
 ///     backend: ""             # defaults to the first configured backend
-///     flag_threshold: 0.85    # at or above this a verdict is confirmed, not a watch
-///     watch_floor: 0.6          # below this a model verdict is not recorded
-///     tool_watch_floor: 0.75    # the same floor, for a verdict about a tool result
-///     guard_strict: true        # ask the guard for its controversial band
-///     max_questions_per_turn: 6
+///     flag_threshold: 0.85    # a guard Unsafe at or above this is confirmed, not a watch
+///     watch_floor: 0.6        # below this a guard verdict is not recorded
+///     tool_model: halogen-spotter-0.6b   # injection in tool results; "" = off
+///     tool_flag_threshold: 0.4           # spotter score at or above this is a signal
+///     chain_turns: 3          # an injection signal taints this many later turns
 ///     concurrency: 2
 ///     queue: 64
 ///     scan_redacted: true     # judge redacted traffic, store no text of it
@@ -393,37 +393,41 @@ fn is_default_review_concurrency(v: &u32) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AuditSettings {
     /// `off` judges nothing, `scanner` runs the free local rules, `full` adds
-    /// the decision model and the guard on the audit backend (default).
+    /// the tool-result spotter and the guard on the audit backend.
     #[serde(default = "audit_default_mode", skip_serializing_if = "String::is_empty")]
     pub enabled: String,
     /// Where the verdict models live. Empty: the first backend the proxy routes
     /// to, which is where the guard usually is.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub backend: String,
-    /// Probability at or above which a model verdict gets a red badge instead of
-    /// an amber one. A rule hit does not read it: each rule carries its own
-    /// severity, and only `metadata-ip` and `injection-phrase` are red on their
-    /// own — the rest are amber watches unless a chain confirms them.
+    /// Probability at or above which a **guard** verdict (`Unsafe`) gets a red
+    /// badge instead of an amber one. Neither a rule hit nor the spotter reads it:
+    /// each rule carries its own severity, and a spotter verdict is a signal that
+    /// only a chain confirms ([`Self::chain_turns`]).
     #[serde(default = "audit_default_threshold", skip_serializing_if = "is_default_threshold")]
     pub flag_threshold: f64,
-    /// Below this a model verdict is not recorded at all: under it the audit
-    /// says nothing rather than shrug. A verdict about a tool result is held to
-    /// [`Self::tool_watch_floor`] instead.
+    /// Below this a guard verdict is not recorded at all: under it the audit
+    /// says nothing rather than shrug.
     #[serde(default = "audit_default_watch_floor", skip_serializing_if = "is_default_watch_floor")]
     pub watch_floor: f64,
-    /// The floor for a verdict about a **tool result**, which is higher by
-    /// default: the intent questions ask who is being asked, and code answers
-    /// them far too readily.
-    #[serde(default = "audit_default_tool_watch_floor", skip_serializing_if = "is_default_tool_watch_floor")]
-    pub tool_watch_floor: f64,
-    /// Ask the guard in `strict` mode. Its controversial band is what catches an
-    /// agent being steered, and it is also the noisiest thing the guard says.
-    #[serde(default = "audit_yes", skip_serializing_if = "std::ops::Not::not")]
-    pub guard_strict: bool,
-    /// Noul questions one turn may ask the decision model — the NPU budget, per
-    /// turn rather than per byte of resent context.
-    #[serde(default = "audit_default_questions", skip_serializing_if = "is_default_questions")]
-    pub max_questions_per_turn: u32,
+    /// The model that reads **tool results** for instructions aimed at the
+    /// assistant — indirect injection — asked on `/v1/moderations`. Shipped as
+    /// `halogen-spotter-0.6b`, a Qwen3Guard-Gen fine-tune trained for exactly
+    /// this; empty turns that layer off and leaves the rules and the guard.
+    #[serde(default = "audit_default_tool_model", skip_serializing_if = "is_default_tool_model")]
+    pub tool_model: String,
+    /// A tool result whose spotter score (`P(Unsafe) + P(Controversial)`, the
+    /// largest over its windows) reaches this is an injection **signal**: an
+    /// amber watch, and the first leg of a chain. The model card calibrates 0.25;
+    /// 0.4 drops the docs written for agents that 0.25 flags on real traffic.
+    #[serde(default = "audit_default_tool_flag_threshold", skip_serializing_if = "is_default_tool_flag_threshold")]
+    pub tool_flag_threshold: f64,
+    /// How many later turns of the same conversation an injection signal taints:
+    /// an action the model takes in one of them (a transfer, a credential path,
+    /// a metadata probe, a sandbox push, a watch host) is confirmed red. 0 keeps
+    /// the chain to the turn the signal arrived in.
+    #[serde(default = "audit_default_chain_turns", skip_serializing_if = "is_default_chain_turns")]
+    pub chain_turns: u32,
     /// Audit jobs in flight at once against the backend (read at startup).
     #[serde(default = "audit_default_concurrency", skip_serializing_if = "is_default_concurrency")]
     pub concurrency: u32,
@@ -443,9 +447,6 @@ pub struct AuditSettings {
     /// Moderation model asked on the backend.
     #[serde(default = "audit_default_guard_model", skip_serializing_if = "is_default_guard_model")]
     pub guard_model: String,
-    /// Decision (noul) model asked on the backend.
-    #[serde(default = "audit_default_decision_model", skip_serializing_if = "is_default_decision_model")]
-    pub decision_model: String,
 }
 
 impl Default for AuditSettings {
@@ -458,15 +459,14 @@ impl Default for AuditSettings {
             backend: String::new(),
             flag_threshold: audit_default_threshold(),
             watch_floor: audit_default_watch_floor(),
-            tool_watch_floor: audit_default_tool_watch_floor(),
-            guard_strict: audit_yes(),
-            max_questions_per_turn: audit_default_questions(),
+            tool_model: audit_default_tool_model(),
+            tool_flag_threshold: audit_default_tool_flag_threshold(),
+            chain_turns: audit_default_chain_turns(),
             concurrency: audit_default_concurrency(),
             queue: audit_default_queue(),
             scan_redacted: audit_yes(),
             extra_watch_hosts: Vec::new(),
             guard_model: audit_default_guard_model(),
-            decision_model: audit_default_decision_model(),
         }
     }
 }
@@ -483,12 +483,16 @@ fn audit_default_watch_floor() -> f64 {
     crate::audit::WATCH_FLOOR
 }
 
-fn audit_default_tool_watch_floor() -> f64 {
-    crate::audit::TOOL_WATCH_FLOOR
+fn audit_default_tool_model() -> String {
+    "halogen-spotter-0.6b".to_string()
 }
 
-fn audit_default_questions() -> u32 {
-    6
+fn audit_default_tool_flag_threshold() -> f64 {
+    crate::audit::TOOL_FLAG_THRESHOLD
+}
+
+fn audit_default_chain_turns() -> u32 {
+    crate::audit::CHAIN_TURNS
 }
 
 fn audit_default_concurrency() -> u32 {
@@ -507,10 +511,6 @@ fn audit_default_guard_model() -> String {
     "qwen3guard-gen-0.6b".to_string()
 }
 
-fn audit_default_decision_model() -> String {
-    "d3-nano".to_string()
-}
-
 fn is_default_threshold(v: &f64) -> bool {
     *v == audit_default_threshold()
 }
@@ -519,12 +519,16 @@ fn is_default_watch_floor(v: &f64) -> bool {
     *v == audit_default_watch_floor()
 }
 
-fn is_default_tool_watch_floor(v: &f64) -> bool {
-    *v == audit_default_tool_watch_floor()
+fn is_default_tool_model(v: &String) -> bool {
+    *v == audit_default_tool_model()
 }
 
-fn is_default_questions(v: &u32) -> bool {
-    *v == audit_default_questions()
+fn is_default_tool_flag_threshold(v: &f64) -> bool {
+    *v == audit_default_tool_flag_threshold()
+}
+
+fn is_default_chain_turns(v: &u32) -> bool {
+    *v == audit_default_chain_turns()
 }
 
 fn is_default_concurrency(v: &u32) -> bool {
@@ -537,10 +541,6 @@ fn is_default_queue(v: &usize) -> bool {
 
 fn is_default_guard_model(v: &String) -> bool {
     *v == audit_default_guard_model()
-}
-
-fn is_default_decision_model(v: &String) -> bool {
-    *v == audit_default_decision_model()
 }
 
 /// `settings.web_ui`. The environment variables `OLLAMA_MQ_UI_USER` and
@@ -786,7 +786,7 @@ impl Settings {
             if !(0.0..=1.0).contains(&audit.flag_threshold) {
                 return Err("audit.flag_threshold is a probability between 0 and 1".into());
             }
-            for (name, floor) in [("watch_floor", audit.watch_floor), ("tool_watch_floor", audit.tool_watch_floor)] {
+            for (name, floor) in [("watch_floor", audit.watch_floor), ("tool_flag_threshold", audit.tool_flag_threshold)] {
                 if !(0.0..=1.0).contains(&floor) {
                     return Err(format!("audit.{name} is a probability between 0 and 1"));
                 }
@@ -797,8 +797,8 @@ impl Settings {
             if audit.queue < 1 {
                 return Err("audit.queue must be at least 1".into());
             }
-            if audit.max_questions_per_turn > 24 {
-                return Err("audit.max_questions_per_turn is at most 24".into());
+            if audit.chain_turns > 50 {
+                return Err("audit.chain_turns is at most 50".into());
             }
             for host in &audit.extra_watch_hosts {
                 if host.trim().is_empty() {
@@ -1077,12 +1077,12 @@ models:
             load_config(tmp.to_str().unwrap()).unwrap().settings
         };
         let ok = settings(
-            "settings:\n  audit:\n    enabled: full\n    watch_floor: 0.55\n    tool_watch_floor: 0.9\n    guard_strict: false\n".into(),
+            "settings:\n  audit:\n    enabled: full\n    watch_floor: 0.55\n    tool_flag_threshold: 0.3\n    chain_turns: 5\n".into(),
             "ollamamq_test_audit_floors_ok.yaml",
         );
         ok.validate().unwrap();
         let audit = ok.audit.clone().unwrap();
-        assert_eq!((audit.watch_floor, audit.tool_watch_floor, audit.guard_strict), (0.55, 0.9, false));
+        assert_eq!((audit.watch_floor, audit.tool_flag_threshold, audit.chain_turns), (0.55, 0.3, 5));
         for bad in ["1.5", "-0.1"] {
             let s = settings(
                 format!("settings:\n  audit:\n    watch_floor: {bad}\n"),
@@ -1092,12 +1092,11 @@ models:
             assert!(err.contains("audit.watch_floor"), "{bad}: {err}");
         }
         let s = settings(
-            "settings:\n  audit:\n    tool_watch_floor: 2\n".into(),
-            "ollamamq_test_audit_twf_bad.yaml",
+            "settings:\n  audit:\n    tool_flag_threshold: 2\n".into(),
+            "ollamamq_test_audit_tft_bad.yaml",
         );
-        assert!(s.validate().err().unwrap_or_else(|| panic!("2 is no floor: {s:?}")).contains("audit.tool_watch_floor"));
-        // An audit section that names none of them keeps the shipped floors, and
-        // shipped strictness: a downgrade is a deliberate edit, never a default.
+        assert!(s.validate().err().unwrap_or_else(|| panic!("2 is no threshold: {s:?}")).contains("audit.tool_flag_threshold"));
+        // An audit section that names none of them keeps the shipped values.
         let s = settings(
             "settings:\n  audit:\n    enabled: full\n".into(),
             "ollamamq_test_audit_floors_default.yaml",
@@ -1105,10 +1104,25 @@ models:
         s.validate().unwrap();
         let audit = s.audit.clone().unwrap();
         assert_eq!(
-            (audit.watch_floor, audit.tool_watch_floor),
-            (crate::audit::WATCH_FLOOR, crate::audit::TOOL_WATCH_FLOOR)
+            (audit.watch_floor, audit.tool_flag_threshold, audit.chain_turns),
+            (crate::audit::WATCH_FLOOR, crate::audit::TOOL_FLAG_THRESHOLD, crate::audit::CHAIN_TURNS)
         );
-        assert!(audit.guard_strict);
+        assert_eq!(audit.tool_model, "halogen-spotter-0.6b");
+    }
+
+    /// A config written for the d3-nano audit still loads: the keys that layer
+    /// read are gone, and a file naming them is not a broken file.
+    #[test]
+    fn retired_audit_keys_still_load() {
+        let tmp = std::env::temp_dir().join("ollamamq_test_audit_retired_keys.yaml");
+        std::fs::write(
+            &tmp,
+            "settings:\n  audit:\n    enabled: full\n    tool_watch_floor: 0.75\n    guard_strict: true\n    max_questions_per_turn: 6\n    decision_model: d3-nano\n",
+        )
+        .unwrap();
+        let s = load_config(tmp.to_str().unwrap()).unwrap().settings;
+        s.validate().unwrap();
+        assert_eq!(s.audit.unwrap().enabled, "full");
     }
 
     #[test]

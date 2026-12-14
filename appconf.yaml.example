@@ -129,18 +129,23 @@ settings:
   # audit:
   #   enabled: scanner          # off | scanner (local rules only) | full (+ models)
   #   backend: ""               # verdict-model host; empty = first enabled backend
-  #   flag_threshold: 0.85      # model confidence at or above which a flag is
-  #                             # confirmed (red) instead of a watch (amber)
-  #   watch_floor: 0.6            # below this a model verdict is not recorded at
+  #   flag_threshold: 0.85      # guard (Unsafe) confidence at or above which a
+  #                             # flag is confirmed (red) instead of a watch (amber)
+  #   watch_floor: 0.6          # below this a guard verdict is not recorded at
   #                             # all: a shrug is not a finding
-  #   tool_watch_floor: 0.75      # the same floor for a verdict about a tool
-  #                             # result, which is held higher — code answers
-  #                             # the intent questions far too readily
-  #   guard_strict: true          # ask the moderation model for its controversial
-  #                             # band too (noisier, and what catches steering)
+  #   tool_model: halogen-spotter-0.6b
+  #                             # reads tool results for instructions aimed at
+  #                             # the assistant (indirect injection); "" = off.
+  #                             # It must be in the backend's HALOGEN_NPU_MODELS
+  #   tool_flag_threshold: 0.4  # spotter score (P(Unsafe)+P(Controversial),
+  #                             # largest window) at or above which a tool
+  #                             # result is an injection signal — always amber
+  #   chain_turns: 3            # an action of the model's own (transfer,
+  #                             # credential path, metadata probe, sandbox push,
+  #                             # watch host) in the signal's turn or the next
+  #                             # this many turns is red
   #   scan_redacted: true       # judge X-Redact-Log traffic in memory; verdicts
   #                             # are stored, its text never is
-  #   max_questions_per_turn: 6 # decision-model questions per turn (NPU budget)
   #   concurrency: 2            # audit requests in flight against the backend
   #   queue: 64                 # turns held while the audit is busy; past it a
   #                             # turn is dropped and counted, never waited on.
@@ -153,8 +158,7 @@ settings:
   #   extra_watch_hosts: []     # domains that, in a reply or a tool result,
   #                             # make a transfer an exfil flag; named in prose
   #                             # a watchlist entry is a watch, nothing more
-  #   guard_model: qwen3guard-gen-0.6b
-  #   decision_model: d3-nano
+  #   guard_model: qwen3guard-gen-0.6b   # non-strict: Unsafe only
   # --- Conversation review ---------------------------------------------------
   # Conversations you send from the web UI (✎ Review in the conversation
   # viewer) are judged by an LLM with a prompt from the library in
