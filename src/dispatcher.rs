@@ -811,9 +811,7 @@ pub struct AppState {
     pub user_ips: Mutex<HashMap<String, IpAddr>>,
     pub blocked_ips: Mutex<HashSet<IpAddr>>,
     pub blocked_users: Mutex<HashSet<String>>,
-    pub vip_user: Mutex<Option<String>>,
-    pub boost_user: Mutex<Option<String>>,
-    /// Round counter driving the boost user's every-other-turn slot. Atomic
+    /// Round counter for the scheduler's rotation. Atomic
     /// rather than a `Mutex` so it is not part of the lock stack the scheduler
     /// already holds while choosing a task.
     pub global_counter: std::sync::atomic::AtomicUsize,
@@ -2527,8 +2525,6 @@ impl AppState {
             user_ips: Mutex::new(HashMap::new()),
             blocked_ips: Mutex::new(blocked_ips),
             blocked_users: Mutex::new(blocked_users),
-            vip_user: Mutex::new(None),
-            boost_user: Mutex::new(None),
             global_counter: std::sync::atomic::AtomicUsize::new(0),
             fair_share: Mutex::new(HashMap::new()),
             affinity: Mutex::new(HashMap::new()),
@@ -2735,45 +2731,6 @@ impl AppState {
             .collect()
     }
 
-    /// Toggle `user_id` as the VIP user. A user is never VIP and boost at
-    /// once, so becoming VIP clears their boost.
-    pub fn toggle_vip(&self, user_id: &str) {
-        {
-            let mut vip = self.vip_user.lock_or_recover();
-            if vip.as_deref() == Some(user_id) {
-                *vip = None;
-            } else {
-                *vip = Some(user_id.to_string());
-            }
-        }
-        {
-            let mut boost = self.boost_user.lock_or_recover();
-            if boost.as_deref() == Some(user_id) {
-                *boost = None;
-            }
-        }
-        self.persist_priority();
-    }
-
-    /// Toggle `user_id` as the boost user; the mirror of [`Self::toggle_vip`].
-    pub fn toggle_boost(&self, user_id: &str) {
-        {
-            let mut boost = self.boost_user.lock_or_recover();
-            if boost.as_deref() == Some(user_id) {
-                *boost = None;
-            } else {
-                *boost = Some(user_id.to_string());
-            }
-        }
-        {
-            let mut vip = self.vip_user.lock_or_recover();
-            if vip.as_deref() == Some(user_id) {
-                *vip = None;
-            }
-        }
-        self.persist_priority();
-    }
-
     pub fn is_ip_blocked(&self, ip: &IpAddr) -> bool {
         self.blocked_ips.lock_or_recover().contains(ip)
     }
@@ -2903,27 +2860,9 @@ impl AppState {
         }
     }
 
-    /// Save which registered clients hold VIP / boost.
-    fn persist_priority(&self) {
-        let vip = self.vip_user.lock_or_recover().clone();
-        let boost = self.boost_user.lock_or_recover().clone();
-        if let Err(e) = self
-            .clients
-            .lock_or_recover()
-            .set_priority(vip.as_deref(), boost.as_deref())
-        {
-            warn!("Cannot save VIP/boost: {}", e);
-        }
-    }
-
-    /// Startup: restore VIP / boost from the client store, and turn user
-    /// blocks on registered names (from before blocking a client meant
-    /// disabling it) into disabled clients.
+    /// Startup: turn user blocks on registered names (from before blocking a
+    /// client meant disabling it) into disabled clients.
     pub fn apply_client_store(&self) {
-        let (vip, boost) = self.clients.lock_or_recover().priority();
-        *self.vip_user.lock_or_recover() = vip;
-        *self.boost_user.lock_or_recover() = boost;
-
         let names = self.clients.lock_or_recover().names();
         let migrate: Vec<String> = {
             let blocked = self.blocked_users.lock_or_recover();
@@ -2944,7 +2883,7 @@ impl AppState {
     }
 
     /// Move a renamed client's live state to its new name: queued requests,
-    /// counters, last IP, fair-share score, VIP / boost. Requests already in
+    /// counters, last IP, fair-share score. Requests already in
     /// flight finish under the old name (their accounting holds that key).
     pub fn rename_identity(&self, old: &str, new: &str) {
         fn move_key<V>(map: &mut HashMap<String, V>, old: &str, new: &str) {
@@ -2966,37 +2905,17 @@ impl AppState {
         move_key(&mut self.dropped_counts.lock_or_recover(), old, new);
         move_key(&mut self.user_ips.lock_or_recover(), old, new);
         move_key(&mut self.fair_share.lock_or_recover(), old, new);
-        for slot in [&self.vip_user, &self.boost_user] {
-            let mut v = slot.lock_or_recover();
-            if v.as_deref() == Some(old) {
-                *v = Some(new.to_string());
-            }
-        }
-        self.persist_priority();
         self.notify.notify_one();
     }
 
     /// A client was just created. If its name was already in use as a plain
-    /// id, carry that id's settings over: a user block becomes "disabled", and
-    /// VIP / boost become saved with the client.
+    /// id, carry that id's settings over: a user block becomes "disabled".
     pub fn client_registered(&self, name: &str) {
         let was_blocked = self.blocked_users.lock_or_recover().remove(name);
         if was_blocked {
             self.save_blocked_items();
             if let Err(e) = self.clients.lock_or_recover().set_disabled(name, true) {
                 warn!("Cannot disable client {}: {}", name, e);
-            }
-        }
-        self.persist_priority();
-    }
-
-    /// A client was deleted: its name is an ordinary id again, so it loses
-    /// the client's VIP / boost.
-    pub fn forget_client(&self, name: &str) {
-        for slot in [&self.vip_user, &self.boost_user] {
-            let mut v = slot.lock_or_recover();
-            if v.as_deref() == Some(name) {
-                *v = None;
             }
         }
     }
@@ -3772,11 +3691,6 @@ pub async fn run_worker(state: Arc<AppState>) {
                 .load(std::sync::atomic::Ordering::Relaxed);
 
             // 1. Pick a user and peek at their front task to know required API family
-            let vip = state.vip_user.lock_or_recover().clone();
-            let boost = state.boost_user.lock_or_recover().clone();
-            let counter = state
-                .global_counter
-                .load(std::sync::atomic::Ordering::Relaxed);
 
             let mut active_users: Vec<String> = queues
                 .iter()
@@ -3805,8 +3719,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                 }
 
                 // Build candidate order: a `top` session first on the whole
-                // board (it outranks even a VIP client — that is the point of
-                // `top`), then VIP, then boost on every other turn, then
+                // board (that is the point of `top`), then
                 // fair-share round-robin over the rest, and behind all of it
                 // the clients whose next turn is `low` (see [`low_tier_split`]).
                 // The order is
@@ -3814,28 +3727,11 @@ pub async fn run_worker(state: Arc<AppState>) {
                 // be built by cloning the user ids into two more Vec<String>
                 // and de-duplicating with O(n) string comparisons.
                 let mut order: Vec<usize> = Vec::with_capacity(active_users.len());
-                let position_of = |name: &String| active_users.iter().position(|u| u == name);
                 let eff_now = std::time::Instant::now();
                 for ui in (0..active_users.len()).filter(|&i| {
                     next_task(queues.get(&active_users[i])).is_some_and(|t| t.priority == Priority::Top)
                 }) {
                     order.push(ui);
-                }
-                // A VIP/boost client whose only waiting work is `low` keeps no
-                // privilege from that: elevating it would put scheduled work
-                // over a stranger's normal turn.
-                if let Some(i) = vip.as_ref().and_then(position_of)
-                    && !order.contains(&i)
-                    && !front_is_low(&active_users[i], &queues, eff_now)
-                {
-                    order.push(i);
-                }
-                if counter.is_multiple_of(2)
-                    && let Some(i) = boost.as_ref().and_then(position_of)
-                    && !order.contains(&i)
-                    && !front_is_low(&active_users[i], &queues, eff_now)
-                {
-                    order.push(i);
                 }
                 if current_idx >= active_users.len() {
                     current_idx = 0;
@@ -7145,39 +7041,17 @@ mod tests {
     }
 
     #[test]
-    fn client_store_restores_priority_and_converts_blocks() {
+    fn client_store_converts_blocks_to_disabled() {
         let state = new_test_state(vec!["http://127.0.0.1:9".into()]);
         add_test_client(&state, "alice", "alice-key-123");
         add_test_client(&state, "bob", "bob-key-0001");
-        state
-            .clients
-            .lock_or_recover()
-            .set_priority(Some("alice"), Some("bob"))
-            .expect("priority");
         state.blocked_users.lock_or_recover().insert("bob".into());
         state.blocked_users.lock_or_recover().insert("carol".into());
 
         state.apply_client_store();
-        assert_eq!(state.vip_user.lock_or_recover().as_deref(), Some("alice"));
-        assert_eq!(state.boost_user.lock_or_recover().as_deref(), Some("bob"));
         assert!(state.clients.lock_or_recover().is_disabled("bob"));
         let blocked = state.blocked_users.lock_or_recover().clone();
         assert_eq!(blocked, ["carol".to_string()].into_iter().collect());
-    }
-
-    #[test]
-    fn vip_and_boost_persist_on_clients_only() {
-        let state = new_test_state(vec!["http://127.0.0.1:9".into()]);
-        add_test_client(&state, "alice", "alice-key-123");
-        state.toggle_vip("alice");
-        assert_eq!(
-            state.clients.lock_or_recover().priority(),
-            (Some("alice".into()), None)
-        );
-        // An unregistered id gets the runtime toggle, which clears the saved one.
-        state.toggle_vip("ip-10.0.0.9");
-        assert_eq!(state.vip_user.lock_or_recover().as_deref(), Some("ip-10.0.0.9"));
-        assert_eq!(state.clients.lock_or_recover().priority(), (None, None));
     }
 
     #[test]
@@ -7208,7 +7082,6 @@ mod tests {
         redact_text: false,
         });
         state.processed_counts.lock_or_recover().insert("old".into(), 7);
-        state.toggle_boost("old");
 
         state
             .clients
@@ -7226,8 +7099,6 @@ mod tests {
         assert_eq!(state.queues.lock_or_recover()["new"].len(), 1);
         assert!(!state.queues.lock_or_recover().contains_key("old"));
         assert_eq!(state.processed_counts.lock_or_recover()["new"], 7);
-        assert_eq!(state.boost_user.lock_or_recover().as_deref(), Some("new"));
-        assert_eq!(state.clients.lock_or_recover().priority(), (None, Some("new".into())));
     }
 
     fn hide_models(state: &Arc<AppState>, pattern: &str, backends: Vec<String>) {
@@ -9161,7 +9032,7 @@ mod tests {
         let (fair, low) = low_tier_split(&active, &queues, &[], now);
         assert_eq!(fair, vec![0, 1], "aged low queues as normal, in load order");
         assert!(low.is_empty());
-        // Already-placed clients (top/vip) are not re-split.
+        // Already-placed clients (top) are not re-split.
         let (fair, low) = low_tier_split(&active, &queues, &[1], now);
         assert_eq!((fair.as_slice(), low.as_slice()), ([0].as_ref(), [].as_ref()));
     }

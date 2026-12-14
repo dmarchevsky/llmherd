@@ -144,7 +144,6 @@ main { min-width: 0; }
 .stat { display: inline-flex; gap: 6px; align-items: baseline; color: var(--muted); }
 .stat b { color: var(--text); font-variant-numeric: tabular-nums; }
 .stat.q b { color: var(--warn); } .stat.ok b { color: var(--ok); } .stat.bad b { color: var(--bad); }
-.stat.vip b { color: var(--vip); }
 /* The window's compaction count: same graphite as the stage it counts. */
 .stat.cmp, .stat.cmp b { color: var(--compact); }
 .page { display: none; padding: 24px 28px 48px; max-width: 1400px; }
@@ -254,8 +253,6 @@ tr.selected > td { background: var(--accent-soft); }
 /* The viewer's Delete stays quiet until a first click arms it. */
 dialog .btn.danger.lv-del:not(.armed) { background: var(--surface); border-color: var(--border); color: var(--bad); }
 .btn.sm { font-size: 12px; padding: 3px 9px; border-radius: 6px; }
-.btn.on-vip { background: var(--vip-soft); color: var(--vip); border-color: transparent; }
-.btn.on-boost { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 .btn:disabled { opacity: .45; cursor: default; }
 .btn-group { display: inline-flex; gap: 6px; }
 /* The fold pair never splits — wrap as a unit, never internally. */
@@ -585,9 +582,6 @@ pre.content {
   #client-list tr.key-row > td { background: none; border: none; padding: 0; text-align: left; }
   #client-list tr.key-row > td.keycell { padding-bottom: 6px; }
   #client-list tr.key-row .keyval { background: none; border: none; padding: 0; }
-  /* The client row's controls share one line: VIP and boost keep only their
-     glyph and the small buttons tighten up. */
-  .btn.iconly .w { display: none; }
   #client-list td.actions { padding-top: 8px; }
   #client-list td.actions .btn.sm { padding: 3px 6px; font-size: 11.5px; }
   #client-list td.actions .btn-group { gap: 4px; }

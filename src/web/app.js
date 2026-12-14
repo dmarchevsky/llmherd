@@ -446,8 +446,6 @@ function renderStats(st) {
     <span class="stat">Running <b>${fmtNum(scoped ? w.running : s.processing)}</b></span>
     <span class="stat ok"${w ? ' title="requests that completed in the selected window"' : ''}>Done <b>${fmtNum(w ? w.done : s.done)}</b></span>
     ${w && w.compactions ? `<span class="stat cmp" title="conversations that compacted in the selected window — one per conversation, not one per summarization request">⤓ Compact <b>${fmtNum(w.compactions)}</b></span>` : ''}
-    <span class="stat vip">VIP <b>${esc(st.vip ?? '—')}</b></span>
-    <span class="stat q">Boost <b>${esc(st.boost ?? '—')}</b></span>
     <span class="stat" title="All-time tokens (input + output), kept across restarts">Tokens all-time <b>${fmtTok(st.usage_total ?? 0)}</b></span>`);
 }
 
@@ -1531,8 +1529,6 @@ function idBadges(id, { registered, disabled, blocked }, st, compact = false) {
   let h = '';
   if (registered) h += ` <span class="badge accent" title="Registered client: authenticates with its API keys">${compact ? '⚿' : '⚿ registered'}</span>`;
   else if (id.startsWith('unverified:')) h += ' <span class="badge warn" title="A keyless request claimed a registered name">unverified</span>';
-  if (st.vip === id) h += ' <span class="badge vip">★ VIP</span>';
-  if (st.boost === id) h += ' <span class="badge warn">⚡ Boost</span>';
   if (disabled) h += ' <span class="badge bad">disabled</span>';
   else if (blocked) h += ' <span class="badge bad">blocked</span>';
   return h;
@@ -1606,20 +1602,17 @@ function clientRow(r, st) {
       ? [`a request without a key claimed this registered name, so it queues apart from ${esc(r.id.slice('unverified:'.length))}`]
       : [u?.ip ? `last IP ${esc(u.ip)}` : '', 'identified by X-User-ID only, so any request can use this id'];
   const sub = parts.filter(Boolean).join(' · ');
-  const prio = `
-    <button class="btn sm iconly ${st.vip === r.id ? 'on-vip' : ''}" data-action="user" data-op="vip" data-id="${id}" title="Always served first" aria-label="VIP">★<span class="w"> VIP</span></button>
-    <button class="btn sm iconly ${st.boost === r.id ? 'on-boost' : ''}" data-action="user" data-op="boost" data-id="${id}" title="Extra share of turns" aria-label="Boost">⚡<span class="w"> Boost</span></button>`;
   const ipBtn = !u?.ip ? '' : ipBlocked
     ? `<button class="btn sm" data-action="unblock" data-kind="ip" data-value="${esc(u.ip)}">Unblock IP</button>`
     : `<button class="btn sm danger" data-action="user" data-op="block-ip" data-id="${id}" title="Block ${esc(u.ip)}">Block IP</button>`;
   const actions = c
-    ? `${prio}
+    ? `
        <button class="btn sm" data-action="add-key" data-name="${id}">+ Key</button>
        <button class="btn sm" data-action="edit-client" data-name="${id}">Edit</button>
        <button class="btn sm ${c.disabled ? '' : 'danger'}" data-action="toggle-client" data-name="${id}">${c.disabled ? 'Enable' : 'Disable'}</button>
        ${ipBtn}
        <button class="btn sm danger" data-action="delete-client" data-name="${id}">Delete</button>`
-    : `${prio}
+    : `
        <button class="btn sm primary" data-action="register" data-id="${id}" ${NAME_RE.test(r.id) ? '' : 'disabled title="Not a valid client name"'}>Register</button>
        ${u?.blocked && !ipBlocked
          ? `<button class="btn sm" data-action="user" data-op="unblock" data-id="${id}">Unblock</button>`
@@ -4886,7 +4879,7 @@ const actions = {
 
   'user': async el => {
     const { op, id } = el.dataset;
-    const labels = { vip: 'VIP toggled', boost: 'Boost toggled', block: `Blocked ${id}`, 'block-ip': `Blocked IP of ${id}`, unblock: `Unblocked ${id}` };
+    const labels = { block: `Blocked ${id}`, 'block-ip': `Blocked IP of ${id}`, unblock: `Unblocked ${id}` };
     if (op === 'block' || op === 'block-ip') {
       const what = op === 'block' ? `<b>${esc(id)}</b>` : `the last IP of <b>${esc(id)}</b>`;
       if (!await confirmDlg('Block?', `New requests from ${what} get 403, and its requests still waiting in the queue are dropped.`, 'Block')) return;

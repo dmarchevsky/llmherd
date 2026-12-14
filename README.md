@@ -21,7 +21,7 @@ A few machines with GPUs, several people and a handful of coding agents all poin
 
 ## Highlights
 
-- **Fair queues** — every user or API key gets its own queue; a fair-share scheduler takes turns by recent load, so nobody monopolises the hardware. VIP, boost and per-conversation priority when you need them.
+- **Fair queues** — every user or API key gets its own queue; a fair-share scheduler takes turns by recent load, so nobody monopolises the hardware. Per-conversation priority when you need it.
 - **Smart routing** — requests go only to backends that serve the model, preferring the one where it is already loaded. Ollama and OpenAI-style APIs on one port; model lists are merged from every backend.
 - **Warm caches** — sticky sessions keep a conversation on the backend that holds its context, and cache-aware scheduling stops agents from evicting each other on every turn.
 - **Live dashboard** — see each backend's capacity, every conversation's waiting, prefill and decode on a timeline, and open any conversation as a readable transcript.

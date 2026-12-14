@@ -130,8 +130,6 @@ pub struct StateSnapshot {
     pub blocked_users: HashSet<String>,
     /// The disabled clients among `blocked_users`.
     pub disabled_clients: HashSet<String>,
-    pub vip_user: Option<String>,
-    pub boost_user: Option<String>,
     /// Per client, the highest priority level anything of theirs sits at right
     /// now (`"high"` / `"top"`). What the dashboard marks, so the marker says what the
     /// board is doing rather than what was pinned once and has since drained.
@@ -204,8 +202,6 @@ pub fn capture(state: &Arc<AppState>, log_limit: usize) -> StateSnapshot {
     let blocked_ips = state.blocked_ips.lock_or_recover().clone();
     let mut blocked_users = state.blocked_users.lock_or_recover().clone();
     blocked_users.extend(disabled_clients.iter().cloned());
-    let vip_user = state.vip_user.lock_or_recover().clone();
-    let boost_user = state.boost_user.lock_or_recover().clone();
     // Queued and running requests, per client, reduced to the level they carry.
     let live_priority: Vec<(String, &'static str)> = {
         let mut best: HashMap<String, (&'static str, u8)> = HashMap::new();
@@ -282,8 +278,6 @@ pub fn capture(state: &Arc<AppState>, log_limit: usize) -> StateSnapshot {
         blocked_ips,
         blocked_users,
         disabled_clients,
-        vip_user,
-        boost_user,
         live_priority,
         backends,
         backend_waste,
