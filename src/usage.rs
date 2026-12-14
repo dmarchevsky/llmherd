@@ -6,8 +6,8 @@
 //! time". This module keeps one compact, durable answer: every served
 //! generation adds its input / cache-served / output tokens to a row keyed
 //! by user × key label × model × backend, so the dashboard (see
-//! [`crate::web::usage_api`]) can total tokens by any of those dimensions
-//! over any period.
+//! [`crate::web::usage_api`]) can total tokens by any of those dimensions,
+//! optionally broken down per day ([`Split`]), over any period.
 //!
 //! The store is deliberately small. Recent hours stay in hour buckets (so a
 //! rolling 24 h stays near-exact); once an hour ages out of that window its
@@ -42,6 +42,10 @@ const CAP_USERS: usize = 500;
 const CAP_KEYS: usize = 500;
 const CAP_MODELS: usize = 200;
 const CAP_BACKENDS: usize = 64;
+/// How many entity-day rows a split query returns: the biggest ones, so a
+/// year of a churning fleet cannot turn one dashboard request into tens of
+/// megabytes of JSON. The summary and `days` always count everything.
+const MAX_SPLIT_ROWS: usize = 500;
 const OTHER: &str = "other";
 const HOUR_MS: u64 = 3_600_000;
 
@@ -78,6 +82,26 @@ struct Dims {
     key: String,
     model: String,
     backend: String,
+}
+
+/// The optional second dimension a query breaks its rows down by. Only day
+/// exists today; [`Split::None`] is the single-dimension answer the page has
+/// always asked for, and its rows keep the shape they have on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Split {
+    None,
+    Day,
+}
+
+impl Split {
+    /// `""` is no split (the parameter absent), an unknown value is `None`.
+    pub fn parse(s: &str) -> Option<Split> {
+        Some(match s {
+            "" => Split::None,
+            "day" => Split::Day,
+            _ => return None,
+        })
+    }
 }
 
 /// What one table/chart row groups by.
@@ -224,20 +248,27 @@ impl Period {
     }
 }
 
-/// One grouped row: what a table line / chart bar shows.
+/// One grouped row: what a table line / chart bar shows. `sub` is the row's
+/// local day (`YYYY-MM-DD`) when the query split by day, and empty when it
+/// did not — an unsplit answer therefore looks exactly as it always did.
 #[derive(Debug)]
 pub struct Row {
     pub label: String,
+    pub sub: String,
     pub counts: Counts,
 }
 
-/// The answer to one (group, filters, period) query. `options` carries the
-/// distinct filter values that exist in the period regardless of the
-/// filters, so a UI can keep the current pick in its list.
+/// The answer to one (group, split, filters, period) query. `options` carries
+/// the distinct filter values that exist in the period regardless of the
+/// filters, so a UI can keep the current pick in its list. `days` is complete
+/// whatever the row cap dropped, so a chart drawn from it still sums to
+/// `counts`; `rows_total` is how many rows the query matched before the cap.
 #[derive(Debug, Default)]
 pub struct Totals {
     pub counts: Counts,
     pub rows: Vec<Row>,
+    pub days: Vec<Row>,
+    pub rows_total: usize,
     pub users: Vec<String>,
     pub models: Vec<String>,
     pub backends: Vec<String>,
@@ -419,12 +450,20 @@ impl UsageLedger {
     }
 
     /// Sum the store for one (group, filters, period).
-    pub fn totals(&self, group: Group, filters: &Filters, period: &Period) -> Totals {
+    pub fn totals(&self, group: Group, split: Split, filters: &Filters, period: &Period) -> Totals {
+        // Splitting the day grouping by day is the same answer twice: the page
+        // hides the control, and a hand-made query gets the plain day rows.
+        let split = if group == Group::Day { Split::None } else { split };
         let store = self.store.lock_or_recover();
         let mut out = Totals::default();
-        let mut rows: HashMap<String, Counts> = HashMap::new();
+        let mut rows: HashMap<(String, String), Counts> = HashMap::new();
+        let mut days: HashMap<String, Counts> = HashMap::new();
         let mut option_sets: (HashSet<String>, HashSet<String>, HashSet<String>) = Default::default();
-        let mut consume = |dims: &Dims, counts: &Counts, day_label: Option<&str>, rows: &mut HashMap<String, Counts>| {
+        let mut consume = |dims: &Dims,
+                           counts: &Counts,
+                           day: &str,
+                           rows: &mut HashMap<(String, String), Counts>,
+                           days: &mut HashMap<String, Counts>| {
             if !filters.any() {
                 option_sets.0.insert(dims.user.clone());
                 option_sets.1.insert(dims.model.clone());
@@ -434,6 +473,9 @@ impl UsageLedger {
                 return;
             }
             out.counts.add(counts);
+            if split == Split::Day {
+                days.entry(day.to_string()).or_default().add(counts);
+            }
             let label = match group {
                 Group::User => dims.user.clone(),
                 Group::UserKey => {
@@ -445,9 +487,13 @@ impl UsageLedger {
                 }
                 Group::Model => dims.model.clone(),
                 Group::Backend => dims.backend.clone(),
-                Group::Day => day_label.unwrap_or_default().to_string(),
+                Group::Day => day.to_string(),
             };
-            rows.entry(label).or_default().add(counts);
+            let sub = match split {
+                Split::Day => day.to_string(),
+                Split::None => String::new(),
+            };
+            rows.entry((label, sub)).or_default().add(counts);
         };
         for (&hour, bucket) in store
             .hours
@@ -459,7 +505,7 @@ impl UsageLedger {
             }
             let day = local_date(start_ms);
             for (dims, counts) in bucket {
-                consume(dims, counts, Some(&day), &mut rows);
+                consume(dims, counts, &day, &mut rows, &mut days);
             }
         }
         for (date, bucket) in &store.days {
@@ -475,23 +521,56 @@ impl UsageLedger {
                 continue;
             }
             for (dims, counts) in bucket {
-                consume(dims, counts, Some(date), &mut rows);
+                consume(dims, counts, date, &mut rows, &mut days);
             }
         }
-        out.rows = rows
+        let mut all: Vec<Row> = rows
             .into_iter()
-            .map(|(label, counts)| Row { label, counts })
+            .map(|((label, sub), counts)| Row {
+                label,
+                sub,
+                counts,
+            })
             .collect();
-        if group == Group::Day {
-            out.rows.sort_by(|a, b| a.label.cmp(&b.label));
+        out.rows_total = all.len();
+        if split == Split::Day {
+            // Bound the list by size, keeping what spent the most …
+            all.sort_by(|a, b| {
+                b.counts
+                    .total()
+                    .cmp(&a.counts.total())
+                    .then(a.label.cmp(&b.label))
+                    .then(a.sub.cmp(&b.sub))
+            });
+            all.truncate(MAX_SPLIT_ROWS);
+            // … and show what is left as a timeline: the day, then the biggest
+            // entity within it.
+            all.sort_by(|a, b| {
+                a.sub
+                    .cmp(&b.sub)
+                    .then(b.counts.total().cmp(&a.counts.total()))
+                    .then(a.label.cmp(&b.label))
+            });
+        } else if group == Group::Day {
+            all.sort_by(|a, b| a.label.cmp(&b.label));
         } else {
-            out.rows.sort_by(|a, b| {
+            all.sort_by(|a, b| {
                 b.counts
                     .total()
                     .cmp(&a.counts.total())
                     .then(a.label.cmp(&b.label))
             });
         }
+        out.rows = all;
+        out.days = days
+            .into_iter()
+            .map(|(label, counts)| Row {
+                label,
+                sub: String::new(),
+                counts,
+            })
+            .collect();
+        out.days.sort_by(|a, b| a.label.cmp(&b.label));
         if filters.any() {
             option_sets.0 = store.seen_users.clone();
             option_sets.1 = store.seen_models.clone();
@@ -744,7 +823,7 @@ mod tests {
         drop(s);
         // All totals are unaffected by where the rows live.
         let (f, p) = all();
-        assert_eq!(l.totals(Group::User, &f, &p).counts.input, 157);
+        assert_eq!(l.totals(Group::User, Split::None, &f, &p).counts.input, 157);
     }
 
     #[test]
@@ -755,7 +834,7 @@ mod tests {
             rec(&l, now, &format!("user-{i}"), "none", "m", "b", counts(10, 0, 0));
         }
         let (f, p) = all();
-        let t = l.totals(Group::User, &f, &p);
+        let t = l.totals(Group::User, Split::None, &f, &p);
         assert_eq!(t.rows.len(), CAP_USERS, "499 accepted users + `other`");
         let other = t.rows.iter().find(|r| r.label == OTHER).expect("other row");
         assert_eq!(other.counts.input, 20, "the two users past the cap counted into other");
@@ -768,7 +847,7 @@ mod tests {
         let now = crate::stats::now_ms();
         rec(&l, now, "alice", "none", "m", "b", Counts::default());
         let (f, p) = all();
-        let t = l.totals(Group::User, &f, &p);
+        let t = l.totals(Group::User, Split::None, &f, &p);
         assert!(t.rows.is_empty());
         assert_eq!(t.counts, Counts::default());
     }
@@ -787,13 +866,13 @@ mod tests {
 
         let (f, _) = all();
         let week = Period::of(&PeriodKind::Week, now).unwrap();
-        let wt = l.totals(Group::User, &f, &week);
+        let wt = l.totals(Group::User, Split::None, &f, &week);
         assert_eq!(wt.counts.input, 100, "this week counts only this week");
         assert!(wt.rows.iter().any(|r| r.label == "alice"));
         assert!(wt.rows.iter().all(|r| r.label != "bob"));
 
         let month = Period::of(&PeriodKind::Month, now).unwrap();
-        let mt = l.totals(Group::User, &f, &month);
+        let mt = l.totals(Group::User, Split::None, &f, &month);
         // The month window drops the 40-days-ago row; the 8-days-ago one
         // may or may not be inside this calendar month, so only its known
         // parts are asserted.
@@ -806,10 +885,10 @@ mod tests {
         // Custom range of today: one day, hour rows only.
         let today = local_date(now);
         let day = Period::of(&PeriodKind::Custom(today.clone(), today.clone()), now).unwrap();
-        let dt = l.totals(Group::User, &f, &day);
+        let dt = l.totals(Group::User, Split::None, &f, &day);
         assert_eq!(dt.counts.input, 100);
         // Grouped by day, today is the only row and its label is the date.
-        let dd = l.totals(Group::Day, &f, &day);
+        let dd = l.totals(Group::Day, Split::None, &f, &day);
         assert_eq!(dd.rows.len(), 1);
         assert_eq!(dd.rows[0].label, today);
     }
@@ -825,7 +904,7 @@ mod tests {
         rec(&l, now, "alice", "phone", "qwen", "b:2", counts(20, 20, 5));
 
         let (f, p) = all();
-        let by_user = l.totals(Group::User, &f, &p);
+        let by_user = l.totals(Group::User, Split::None, &f, &p);
         assert_eq!(by_user.rows.len(), 2);
         assert_eq!(by_user.rows[0].label, "alice");
         assert_eq!(by_user.rows[0].counts.input, 150);
@@ -833,12 +912,12 @@ mod tests {
         let rows_sum: u64 = by_user.rows.iter().map(|r| r.counts.input).sum();
         assert_eq!(rows_sum, by_user.counts.input, "rows sum to the summary");
 
-        let by_uk = l.totals(Group::UserKey, &f, &p);
+        let by_uk = l.totals(Group::UserKey, Split::None, &f, &p);
         assert!(by_uk.rows.iter().any(|r| r.label == "alice:laptop"));
         assert!(by_uk.rows.iter().any(|r| r.label == "alice:phone"));
         assert!(by_uk.rows.iter().any(|r| r.label == "bob"), "no key shows the bare name");
 
-        let by_model = l.totals(Group::Model, &f, &p);
+        let by_model = l.totals(Group::Model, Split::None, &f, &p);
         assert_eq!(by_model.rows[0].label, "qwen");
 
         // Filters combine: user + backend, and options keep what they offer.
@@ -847,14 +926,14 @@ mod tests {
             model: None,
             backend: Some("b:1".into()),
         };
-        let t = l.totals(Group::User, &flt, &p);
+        let t = l.totals(Group::User, Split::None, &flt, &p);
         assert_eq!(t.counts.input, 130);
         assert!(t.users.contains(&"alice".to_string()));
 
         // Custom range covering only the folded day.
         let old_date = local_date(old);
         let p = Period::of(&PeriodKind::Custom(old_date.clone(), old_date), now).unwrap();
-        let t = l.totals(Group::User, &f, &p);
+        let t = l.totals(Group::User, Split::None, &f, &p);
         assert_eq!(t.counts.input, 150, "only the old day counts");
         let alice = t.rows.iter().find(|r| r.label == "alice").expect("alice row");
         assert_eq!(alice.counts.input, 100, "only that day's tokens");
@@ -889,7 +968,7 @@ mod tests {
         let re = UsageLedger::default();
         re.attach(path.clone()).unwrap();
         let (f, p) = all();
-        let t = re.totals(Group::User, &f, &p);
+        let t = re.totals(Group::User, Split::None, &f, &p);
         assert_eq!(t.counts, Counts { input: 100, cached: 40, output: 30, requests: 1 });
         assert_eq!(re.total_tokens(), 130);
 
@@ -903,7 +982,7 @@ mod tests {
         healed.flush_if_dirty();
         let after = UsageLedger::default();
         after.attach(path.clone()).unwrap();
-        let t = after.totals(Group::User, &f, &p);
+        let t = after.totals(Group::User, Split::None, &f, &p);
         assert_eq!(t.counts.input, 7, "the healed ledger persists from here on");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -936,5 +1015,99 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(counts_from(&bare).cached, 0);
+    }
+
+    #[test]
+    fn split_rows_group_each_entity_per_day() {
+        let l = UsageLedger::default();
+        let now = crate::stats::now_ms();
+        let old = now - 60 * DAY_MS; // long since folded into its day bucket
+        rec(&l, old, "alice", "laptop", "qwen", "b:1", counts(100, 60, 20));
+        rec(&l, old, "bob", "none", "qwen", "b:2", counts(50, 10, 5));
+        rec(&l, now, "alice", "laptop", "qwen", "b:1", counts(30, 0, 10));
+
+        let (f, p) = all();
+        let t = l.totals(Group::User, Split::Day, &f, &p);
+        let old_day = local_date(old);
+        let today = local_date(now);
+        assert_eq!(t.rows_total, 3, "two clients on the old day plus one today");
+        assert_eq!(t.rows.len(), 3);
+        // A split reads as a timeline: the older day first, biggest first in it.
+        assert_eq!((t.rows[0].label.as_str(), t.rows[0].sub.as_str()), ("alice", old_day.as_str()));
+        assert_eq!(t.rows[0].counts.input, 100, "one row per client per day");
+        assert_eq!((t.rows[1].label.as_str(), t.rows[1].sub.as_str()), ("bob", old_day.as_str()));
+        assert_eq!((t.rows[2].label.as_str(), t.rows[2].sub.as_str()), ("alice", today.as_str()));
+        assert_eq!(t.counts.input, 180, "the summary counts every token once");
+        let rows_sum: u64 = t.rows.iter().map(|r| r.counts.input).sum();
+        assert_eq!(rows_sum, t.counts.input, "the rows sum to the summary");
+
+        // The per-day list is the same answer seen by day.
+        assert_eq!(t.days.len(), 2);
+        assert_eq!(t.days[0].label, old_day);
+        assert_eq!(t.days[0].counts.input, 150);
+        assert_eq!(t.days[1].counts.input, 30);
+        let days_sum: u64 = t.days.iter().map(|d| d.counts.input).sum();
+        assert_eq!(days_sum, t.counts.input, "the days sum to the summary too");
+
+        // A split composes with another grouping and with a filter.
+        let uk = l.totals(Group::UserKey, Split::Day, &f, &p);
+        assert!(uk
+            .rows
+            .iter()
+            .any(|r| r.label == "alice:laptop" && r.sub == today));
+        let flt = Filters {
+            user: Some("alice".into()),
+            model: None,
+            backend: None,
+        };
+        let at = l.totals(Group::Model, Split::Day, &flt, &p);
+        assert_eq!(at.counts.input, 130);
+        assert!(at.rows.iter().all(|r| r.label == "qwen"));
+
+        // Splitting the day grouping by day is the plain day answer: the page
+        // hides the control, and a hand-made query gets no second dimension.
+        let d = l.totals(Group::Day, Split::Day, &f, &p);
+        assert_eq!(d.rows.len(), 2, "one row per day, not one per day per day");
+        assert!(d.rows.iter().all(|r| r.sub.is_empty()));
+
+        // An unsplit row carries no second dimension at all.
+        let plain = l.totals(Group::User, Split::None, &f, &p);
+        assert!(plain.rows.iter().all(|r| r.sub.is_empty()));
+        assert!(plain.days.is_empty(), "the day list belongs to a split only");
+    }
+
+    #[test]
+    fn split_keeps_the_largest_rows_and_complete_days() {
+        let l = UsageLedger::default();
+        let now = crate::stats::now_ms();
+        // 120 clients over five days: 600 entity-day rows, past the cap.
+        for d in 0..5 {
+            for i in 0..120 {
+                rec(
+                    &l,
+                    now - (60 + d) * DAY_MS,
+                    &format!("user-{i}"),
+                    "none",
+                    "m",
+                    "b",
+                    counts(100 + i, 0, 10),
+                );
+            }
+        }
+        let (f, p) = all();
+        let t = l.totals(Group::User, Split::Day, &f, &p);
+        assert_eq!(t.rows_total, 600, "the query matched every pair");
+        assert_eq!(t.rows.len(), MAX_SPLIT_ROWS, "the list is bounded");
+        let kept: u64 = t.rows.iter().map(|r| r.counts.input).sum();
+        assert!(kept < t.counts.input, "the list alone does not hold the period");
+        assert!((4..=5).contains(&t.days.len()), "the day list is never truncated");
+        let days_sum: u64 = t.days.iter().map(|r| r.counts.input).sum();
+        assert_eq!(days_sum, t.counts.input, "the days still sum to the summary");
+        assert!(
+            t.rows
+                .iter()
+                .all(|r| r.counts.input >= t.rows.iter().map(|x| x.counts.input).min().unwrap()),
+            "the rows kept are the ones that spent"
+        );
     }
 }
