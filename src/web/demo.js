@@ -574,7 +574,7 @@
     // a clock anchored at its finish. The codex row that opens the demo
     // conversation takes the conversation's own measured times, so Details and
     // the viewer agree when a row jumps to it; its tools name the idle line.
-    recent.forEach((r, i) => {
+    recent.forEach((r) => {
       const pre = r.prefill_secs || 0;
       const gen = r.gen_secs || 0;
       const t0 = r.rid === 901 ? convs[0].turns[1].tl : null;
