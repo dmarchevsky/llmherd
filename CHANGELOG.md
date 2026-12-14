@@ -3,7 +3,7 @@
 All notable changes to this fork of [ollamaMQ](https://github.com/Chleba/ollamaMQ)
 since upstream `v0.5.0`.
 
-## Unreleased
+## v0.34.0 — 2026-12-14
 
 ### Changed
 
@@ -50,8 +50,15 @@ since upstream `v0.5.0`.
   dropped now, and only `Unsafe` counts.
 - Replaying the corpus's stored verdicts under the new rules: red turns go from
   2 392 to 26 and amber-only turns from 2 679 to 1 128, and no rule-based red is
-  lost. Spotter verdicts are not in these numbers, because the replay cannot ask
-  the model.
+  lost.
+- **`audit_replay` replays the whole audit but the guard.** It runs chains and
+  tainted destinations the way `judge` does, asks the spotter with `--spotter
+  <url>` (scores cached by block digest with `--cache`, so a rerun spends no
+  NPU), prints what each flag matched with `--excerpts`, and reads one
+  directory at a time — the whole-log load ran out of memory on the prod
+  snapshot. Over that snapshot's 46 502 turns, rules and chains raise no new
+  red; `assistant-addressed` adds 8 ambers, all docs or code written for
+  agents, none followed by an action.
 - Settings:
   - New: `audit.tool_model`, `audit.tool_flag_threshold`, `audit.chain_turns`,
     all three live on the Settings page (*Security audit*: Tool-result spotter
