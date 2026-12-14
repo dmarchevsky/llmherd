@@ -24,6 +24,7 @@ The dashboard covers:
 - **Models** — every model the backends list, with a switch per model and filter rules (below)
 - **Blocked** — disabled clients, blocked ids and blocked IPs
 - **Logs** — the request log, by conversation or by request, and the conversation viewer — see [Logs and the conversation viewer](#logs-and-the-conversation-viewer)
+- **Usage** — token totals by client, model, backend or day, with a per-day split (see below)
 - **Reviews** — conversations sent to an LLM review (**✎ Review** in the conversation viewer): each one's status — queued with the reason it waits, running and where, done, failed with the backend's answer — and the review itself, with the prompt it was sent with; **Run now**, **Re-run**, **Retry**, **Cancel**, **Delete**, the prompt library under **Prompts…**, and standing **auto-review rules** under **Auto-reviews…** that review finished conversations on their own and badge what needs attention (see [Conversation Review](review.md))
 - **Settings** — limits, model aliases, metrics token, the admin password, and the version you are running (see below)
 - **Reload config** — re-read `appconf.yaml`
@@ -114,6 +115,33 @@ The **Clients** page is one list with two levels (filter with *All / Registered 
           label: auto-review
           redact_log: true  # same switch per key; a key can only opt out, never back in
   ```
+
+## Usage
+
+The **Usage** page totals the tokens the proxy served. The figures live in the usage ledger, `ollamamq-usage.json`, in the same folder as the Activity journal, so a restart or an update does not reset them (see [Configuration](configuration.md)). Cached tokens are a part of **In**, never extra to it.
+
+- **Period** — **Last 24 h** (exact to the hour bucket), **This week** (from Monday 00:00), **This month** (from the 1st, 00:00), **All time**, or **Custom…** with a from and a to date. Every boundary is local time.
+- **Group by** — **Client**, **Client + label** (one row per `client:key` label), **Model**, **Backend**, or **Day**. The page calls the queue identity a *client*; the endpoint and the metrics keep the name `user`.
+- **Filters** — one client, one model, one backend, each with a **All …** choice. The choice is remembered per browser with the period, the grouping and the split, so a reload comes back as you left it. A filter you pick also shows as a chip you can clear, and clicking a bar or a row sets it.
+- The ledger caps how many distinct identities it follows — 500 clients, 500 key labels, 200 models, 64 backends — and anything past the cap folds its tokens into an **other** row, so a churning `X-User-ID` cannot grow it without bound.
+
+### Split by day
+
+**Split by** adds a second dimension to any grouping except **Day**: **Nothing** (the plain chart) or **Day**. A split answer holds one figure per entity per local calendar day.
+
+- **The chart** draws one group of bars per day. Inside a group there is one bar per entity — the **five biggest of the period**, in that order in every day — plus one pale **rest** bar for everyone below them, so the drawn bars still add up to the day's total. Every bar is stacked **cached · new input · output** in the same three colours as the plain chart, and every bar shares one scale, so entities compare within a day and across days. Each bar is labelled with its entity: written vertically under the bar on a display, printed at the bar's left on a phone, where the same groups lie down as one row per day with that day's total at the right. Long names are clipped to the label and shown in full on hover. Hover names the entity, the day and the three parts; a bar click filters that entity.
+- **Its bound.** The chart draws the newest 31 days and names that window in its title when the period is longer. The row list is bounded too: a split answer carries at most the 500 largest entity-day rows, and the table then says how many rows the query matched, so the list is honest about being a list of the biggest pairs. The summary line and the per-day totals always count **every** token in the period, so the chart adds up even when the table is a shortlist.
+- **The table** gets a **Day** column beside the entity and lists one row per entity per day — the day, then the biggest entity in it.
+
+### The endpoint
+
+`GET /ui/api/usage` (same sign-in as the rest of `/ui/api/`) answers one query for the whole page:
+
+```
+/ui/api/usage?period=month&group=user&by=day&user=alice&model=llama3:8b&backend=http://10.0.0.5:11434
+```
+
+`period` is `24h` | `week` | `month` | `all` | `custom` (with `from=YYYY-MM-DD&to=YYYY-MM-DD`, both or neither, else `400`); `group` is `user` | `userkey` | `model` | `backend` | `day`; `by` is `day` or left out (any other value is `400`); `user`, `model` and `backend` each filter to one value. The reply is `{ window, totals, rows, options }`, plus `window.split`, `rows[].sub` (the row's local day), `days` (the complete per-day totals) and `rows_total` (how many rows the query matched) when the query split by day — an unsplit reply keeps the shape it always had. `options` lists the client, model and backend names the ledger knows.
 
 ## Model filtering
 
