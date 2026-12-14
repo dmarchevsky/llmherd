@@ -13,7 +13,7 @@
 //! rolling 24 h stays near-exact); once an hour ages out of that window its
 //! rows fold into a bucket for its local calendar day, and day buckets
 //! simply accumulate — a year of them is still small. The whole store is
-//! rewritten atomically to `ollamamq-usage.json` next to the activity
+//! rewritten atomically to `llmherd-usage.json` next to the activity
 //! journal; a restart reloads it, so updates and restarts never reset the
 //! totals. A crash between rewrites loses at most the flush interval.
 //!
@@ -953,7 +953,7 @@ mod tests {
             crate::clients::random_hex(6)
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("ollamamq-usage.json").to_string_lossy().into_owned();
+        let path = dir.join("llmherd-usage.json").to_string_lossy().into_owned();
         let now = crate::stats::now_ms();
 
         let l = UsageLedger::default();

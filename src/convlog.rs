@@ -63,7 +63,12 @@ pub const SCHEMA_READS: [u64; 3] = [2, 3, SCHEMA_V];
 /// Default conversation-log file name: used when no path is configured, and
 /// again by [`ConvLogger::open_candidates`] when the configured one is
 /// unusable on this host.
-pub const DEFAULT_LOG_FILE: &str = "ollamamq-requests.jsonl";
+pub const DEFAULT_LOG_FILE: &str = "llmherd-requests.jsonl";
+
+/// The default name before the project was renamed from ollamaMQ. A read-only
+/// chain an older build left under it is still listed when the configured log
+/// is the default name and no chain exists under that.
+pub const LEGACY_LOG_FILE: &str = "ollamamq-requests.jsonl";
 
 /// Conversations kept in memory at once; the quietest are dropped past this.
 const MAX_CONVS: usize = 200;
@@ -865,7 +870,8 @@ pub struct ConvLogger {
     /// writable folder): notes are dropped and the API reports "no
     /// conversations".
     sessions: Option<Arc<sessions::SessionStore>>,
-    /// The shared chain an older build wrote (`ollamamq-requests.jsonl*`):
+    /// The shared chain an older build wrote (`llmherd-requests.jsonl*`, or
+    /// [`LEGACY_LOG_FILE`] from before the rename):
     /// read-only, listed and opened like the rest until retention removes it.
     legacy: Option<Arc<DiskIndex>>,
     /// The newest rid on disk when the log was opened, read synchronously so
@@ -906,7 +912,15 @@ impl ConvLogger {
             retention,
         )?);
         sessions.scan();
-        let legacy = DiskIndex::existing(&path, Arc::clone(&sessions.tombs)).map(Arc::new);
+        let legacy = DiskIndex::existing(&path, Arc::clone(&sessions.tombs))
+            .or_else(|| {
+                let named_default = Path::new(&path).file_name().is_some_and(|n| n == DEFAULT_LOG_FILE);
+                let old = dir.join(LEGACY_LOG_FILE);
+                named_default
+                    .then(|| DiskIndex::existing(&old.to_string_lossy(), Arc::clone(&sessions.tombs)))
+                    .flatten()
+            })
+            .map(Arc::new);
         let store = Arc::new(Mutex::new(ConvStore::new()));
         let boot_rid = sessions
             .max_rid()
@@ -934,7 +948,7 @@ impl ConvLogger {
     /// Paths worth trying, in order, when the configured one cannot be opened.
     /// First the configured path itself (its directories are created by
     /// [`Self::start`], so a plain missing directory already succeeded there),
-    /// then `<fallback_dir>/ollamamq-requests.jsonl` — the store directory next
+    /// then `<fallback_dir>/llmherd-requests.jsonl` — the store directory next
     /// to `appconf.yaml`, where every other state file lives. Without the
     /// second try a host whose config still names a container path (`/data/…`)
     /// runs with capture silently off, so nothing can be looked up later.
@@ -2392,14 +2406,14 @@ mod tests {
     /// path); returns the log path inside it.
     fn tmp(name: &str) -> String {
         let dir = std::env::temp_dir().join(format!(
-            "ollamamq_convlog_{}_{}_{}",
+            "llmherd_convlog_{}_{}_{}",
             std::process::id(),
             name.replace('.', "_"),
             crate::clients::random_hex(4)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.join("ollamamq-requests.jsonl").to_string_lossy().into_owned()
+        dir.join("llmherd-requests.jsonl").to_string_lossy().into_owned()
     }
 
     fn log_dir(path: &str) -> std::path::PathBuf {
@@ -2768,6 +2782,20 @@ mod tests {
         assert!(!Path::new(&format!("{base}.1.zst")).exists());
     }
 
+    /// A chain written under the pre-rename default name stays listed when
+    /// the log is opened under the new default name.
+    #[tokio::test]
+    async fn pre_rename_chain_is_read_under_the_default_name() {
+        let path = tmp("renamed");
+        assert!(path.ends_with(DEFAULT_LOG_FILE));
+        let old = Path::new(&path).with_file_name(LEGACY_LOG_FILE);
+        std::fs::write(&old, format!("{}\n", snapshot("old#o1", &[21], 5000, "x"))).unwrap();
+        let (log, h) =
+            ConvLogger::start(path.clone(), Retention::default(), Duration::from_secs(3600)).unwrap();
+        assert_eq!(log.max_rid(), 21, "the old-name chain's newest rid, read at open");
+        h.abort();
+    }
+
     /// The rid floor a new process needs must see everything retained,
     /// before any background scan.
     #[tokio::test]
@@ -2893,18 +2921,18 @@ mod tests {
     /// second try, in the store directory next to appconf.yaml.
     #[test]
     fn open_candidates_fall_back_to_the_store_dir() {
-        let store = Path::new("/etc/ollamamq");
+        let store = Path::new("/etc/llmherd");
         assert_eq!(
-            ConvLogger::open_candidates("/data/ollamamq-requests.jsonl", store),
+            ConvLogger::open_candidates("/data/llmherd-requests.jsonl", store),
             vec![
-                "/data/ollamamq-requests.jsonl".to_string(),
-                "/etc/ollamamq/ollamamq-requests.jsonl".to_string(),
+                "/data/llmherd-requests.jsonl".to_string(),
+                "/etc/llmherd/llmherd-requests.jsonl".to_string(),
             ]
         );
         // Already next to the config: no duplicate second try.
         assert_eq!(
-            ConvLogger::open_candidates("/etc/ollamamq/ollamamq-requests.jsonl", store),
-            vec!["/etc/ollamamq/ollamamq-requests.jsonl".to_string()]
+            ConvLogger::open_candidates("/etc/llmherd/llmherd-requests.jsonl", store),
+            vec!["/etc/llmherd/llmherd-requests.jsonl".to_string()]
         );
     }
 
@@ -3101,7 +3129,7 @@ mod tests {
     #[tokio::test]
     async fn start_fails_on_unwritable_path() {
         assert!(ConvLogger::start(
-            "/nonexistent-dir-ollamaMQ/conv.jsonl".into(),
+            "/nonexistent-dir-llmherd/conv.jsonl".into(),
             Retention::default(),
             Duration::from_secs(1)
         )

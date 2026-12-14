@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay an ollamaMQ activity log (ollamamq-activity.jsonl) through a model of
+"""Replay an llmherd activity log (llmherd-activity.jsonl) through a model of
 one multi-slot backend and compare scheduling policies for agent sessions:
 
   A  today   — work-conserving: a freed slot goes to whoever is queued at that

@@ -88,7 +88,7 @@ pub fn defaults() -> Settings {
         sticky_lag: Some(0),
         sticky_max_entries: Some(10_000),
         client_priority: Some(crate::config::ClientPriority::Global),
-        request_log_path: Some("ollamamq-requests.jsonl".into()),
+        request_log_path: Some("llmherd-requests.jsonl".into()),
         request_log_max_bytes: None,
         request_log_max_files: None,
         request_log_max_total_bytes: Some(1 << 30),
@@ -324,6 +324,52 @@ pub fn store_path(name: &str, config_dir: &Path, cwd: &Path) -> (PathBuf, bool) 
     }
 }
 
+/// An environment setting under its current `LLMHERD_*` name, or else under
+/// the name it had before the project was renamed from ollamaMQ
+/// (`OLLAMA_MQ_*`). Returns the value and the name it was found under, so the
+/// UI can say where a locked value comes from and the caller can warn that
+/// the old name is deprecated. Empty values count as unset. `lookup` is
+/// `std::env::var` in the daemon; tests pass a map.
+pub fn env_compat(
+    new: &'static str,
+    old: &'static str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Option<(String, &'static str)> {
+    let get = |k: &str| lookup(k).filter(|v| !v.is_empty());
+    get(new).map(|v| (v, new)).or_else(|| get(old).map(|v| (v, old)))
+}
+
+/// One-time rename of a state file written under the project's former name:
+/// when `<dir>/<new>` does not exist and `<dir>/<old>` does, the old file
+/// becomes the new one, and so do its rotated siblings (`<old>.1`, `<old>.2`,
+/// …). Returns a note per file moved, for the startup log. Nothing moves when
+/// the new file is already there: the old one is then left alone, not merged.
+pub fn adopt_legacy_file(dir: &Path, old: &str, new: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    if dir.join(new).exists() || !dir.join(old).exists() {
+        return notes;
+    }
+    let mut moves = vec![(dir.join(old), dir.join(new))];
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(suffix) = name.strip_prefix(old).filter(|s| s.starts_with('.')) {
+                moves.push((e.path(), dir.join(format!("{new}{suffix}"))));
+            }
+        }
+    }
+    for (from, to) in moves {
+        if to.exists() {
+            continue;
+        }
+        match std::fs::rename(&from, &to) {
+            Ok(()) => notes.push(format!("renamed {} to {} (project renamed from ollamaMQ)", from.display(), to.display())),
+            Err(e) => notes.push(format!("could not rename {} to {}: {e}", from.display(), to.display())),
+        }
+    }
+    notes
+}
+
 /// The folder of the config file; `.` for a bare file name.
 pub fn config_dir(config_file: &str) -> PathBuf {
     match Path::new(config_file).parent() {
@@ -478,6 +524,45 @@ fn set_disabled(b: &mut BackendStatus, disabled: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LLMHERD_*` wins; the pre-rename `OLLAMA_MQ_*` name is the fallback and
+    /// is reported as the source, so the caller can warn about it.
+    #[test]
+    fn env_compat_prefers_the_new_name_and_falls_back_to_the_old() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        };
+        let (new, old) = ("LLMHERD_X", "OLLAMA_MQ_X");
+        assert_eq!(env_compat(new, old, env(&[("LLMHERD_X", "a"), ("OLLAMA_MQ_X", "b")])), Some(("a".into(), new)));
+        assert_eq!(env_compat(new, old, env(&[("OLLAMA_MQ_X", "b")])), Some(("b".into(), old)));
+        assert_eq!(env_compat(new, old, env(&[("LLMHERD_X", ""), ("OLLAMA_MQ_X", "b")])), Some(("b".into(), old)));
+        assert_eq!(env_compat(new, old, env(&[])), None);
+    }
+
+    /// An old state file and its rotated siblings take the new name; a new
+    /// file already in place leaves the old one untouched.
+    #[test]
+    fn adopt_legacy_file_renames_once() {
+        let dir = std::env::temp_dir().join(format!("llmherd-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ollamamq-activity.jsonl"), "a").unwrap();
+        std::fs::write(dir.join("ollamamq-activity.jsonl.1"), "b").unwrap();
+        std::fs::write(dir.join("ollamamq-activity.jsonlx"), "c").unwrap();
+        let notes = adopt_legacy_file(&dir, "ollamamq-activity.jsonl", "llmherd-activity.jsonl");
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("llmherd-activity.jsonl")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(dir.join("llmherd-activity.jsonl.1")).unwrap(), "b");
+        assert!(dir.join("ollamamq-activity.jsonlx").exists(), "a look-alike name is not a sibling");
+        assert!(!dir.join("ollamamq-activity.jsonl").exists());
+
+        std::fs::write(dir.join("ollamamq-usage.json"), "old").unwrap();
+        std::fs::write(dir.join("llmherd-usage.json"), "new").unwrap();
+        assert!(adopt_legacy_file(&dir, "ollamamq-usage.json", "llmherd-usage.json").is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("ollamamq-usage.json")).unwrap(), "old");
+        assert!(adopt_legacy_file(&dir, "missing.json", "also-missing.json").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A crash should cost the last few seconds of a conversation, not the last
     /// minute — and the default has to stay inside `validate()`'s floor.
@@ -675,14 +760,14 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         // Fresh install: the default name lands next to the config.
         assert_eq!(
-            store_path("ollamamq-requests.jsonl", &cfg, &cwd),
-            (cfg.join("ollamamq-requests.jsonl"), false)
+            store_path("llmherd-requests.jsonl", &cfg, &cwd),
+            (cfg.join("llmherd-requests.jsonl"), false)
         );
         // Running install: the log in the old working directory keeps winning.
-        std::fs::write(cwd.join("ollamamq-requests.jsonl"), "{}").unwrap();
+        std::fs::write(cwd.join("llmherd-requests.jsonl"), "{}").unwrap();
         assert_eq!(
-            store_path("ollamamq-requests.jsonl", &cfg, &cwd),
-            (cwd.join("ollamamq-requests.jsonl"), true)
+            store_path("llmherd-requests.jsonl", &cfg, &cwd),
+            (cwd.join("llmherd-requests.jsonl"), true)
         );
         let _ = std::fs::remove_dir_all(&root);
     }

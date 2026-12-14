@@ -1,6 +1,8 @@
-# ollamaMQ
+<p align="center"><img src="docs/llmherd.png" width="160" alt="llmherd logo: a corgi in headphones herding a line of sheep"></p>
 
-**One endpoint for all your GPU boxes.** ollamaMQ is a queueing proxy for [Ollama](https://ollama.com/), [LM Studio](https://lmstudio.ai/) and OpenAI-compatible servers (llama.cpp, vLLM, …). It gives every user a fair turn, sends each request to the backend that already has the model loaded, keeps a conversation on its warm KV cache, and shows you what's happening while it does.
+# llmherd
+
+**One endpoint for all your GPU boxes.** llmherd is a queueing proxy for [Ollama](https://ollama.com/), [LM Studio](https://lmstudio.ai/) and OpenAI-compatible servers (llama.cpp, vLLM, …). It gives every user a fair turn, sends each request to the backend that already has the model loaded, keeps a conversation on its warm KV cache, and shows you what's happening while it does.
 
 ![Rust](https://img.shields.io/badge/rust-2024-orange.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
@@ -15,7 +17,7 @@
 
 ## Why
 
-A few machines with GPUs, several people and a handful of coding agents all pointing at them: without a traffic cop, one agent loop hogs a box, requests pile onto the server that has to load a model from disk, and a 60-turn conversation re-prefills its whole context every time it lands somewhere new. ollamaMQ sits in front, queues per user, routes with the model and the cache in mind, and puts it all on one live dashboard.
+A few machines with GPUs, several people and a handful of coding agents all pointing at them: without a traffic cop, one agent loop hogs a box, requests pile onto the server that has to load a model from disk, and a 60-turn conversation re-prefills its whole context every time it lands somewhere new. llmherd sits in front, queues per user, routes with the model and the cache in mind, and puts it all on one live dashboard.
 
 ## Highlights
 
@@ -27,24 +29,24 @@ A few machines with GPUs, several people and a handful of coding agents all poin
 - **Conversation log and review** — a compact per-conversation log, with optional redaction, one-click LLM review of any conversation that runs only when the hardware is idle, and standing auto-review rules that watch finished conversations and flag what needs attention.
 - **Security audit** — flags prompt injection, exfiltration and similar patterns in agent traffic. It only marks them and never blocks anything.
 - **Prometheus metrics** — requests, tokens, latency, queue depth and cache waste, per client and per model.
-- **Token usage statistics** — the Usage page totals input, cached and output tokens by client, model, backend or day, for the last 24 h, this week, this month, all time or a chosen date range, and any grouping can be split per day. The figures live in `ollamamq-usage.json`, in the same folder as the Activity journal, so restarts and updates do not reset them.
+- **Token usage statistics** — the Usage page totals input, cached and output tokens by client, model, backend or day, for the last 24 h, this week, this month, all time or a chosen date range, and any grouping can be split per day. The figures live in `llmherd-usage.json`, in the same folder as the Activity journal, so restarts and updates do not reset them.
 
 ## Quick start
 
 ### Docker Compose
 
 ```bash
-mkdir -p ollamamq/config ollamamq/logs && cd ollamamq
-curl -O https://raw.githubusercontent.com/dmarchevsky/ollamaMQ/master/docker-compose.yml
+mkdir -p llmherd/config llmherd/logs && cd llmherd
+curl -O https://raw.githubusercontent.com/dmarchevsky/llmherd/master/docker-compose.yml
 
 cat > config/appconf.yaml <<'EOF'
 backends:
   - http://host.docker.internal:11434   # your Ollama / LM Studio / llama.cpp servers
 settings:
   host: 0.0.0.0
-  request_log_path: ../logs/ollamamq-requests.jsonl
+  request_log_path: ../logs/llmherd-requests.jsonl
 EOF
-echo 'OLLAMA_MQ_UI_PASSWORD=change-me' > config/.env
+echo 'LLMHERD_UI_PASSWORD=change-me' > config/.env
 
 docker compose up -d
 ```
@@ -54,15 +56,15 @@ The proxy is now on **http://localhost:8081**, and the dashboard at **http://loc
 ### From source
 
 ```bash
-cargo install --git https://github.com/dmarchevsky/ollamaMQ
-OLLAMA_MQ_UI_PASSWORD=change-me ollamaMQ --backend-urls http://localhost:11434,http://gpu-box:11434
+cargo install --git https://github.com/dmarchevsky/llmherd
+LLMHERD_UI_PASSWORD=change-me llmherd --backend-urls http://localhost:11434,http://gpu-box:11434
 ```
 
 It listens on `127.0.0.1:11435` by default. See [Deployment](docs/deployment.md) for systemd and other setups.
 
 ## Point your clients at it
 
-Use ollamaMQ wherever you'd use the Ollama or OpenAI base URL. Tell it who is asking with an API key (create one under **Clients** in the web UI) or an `X-User-ID` header:
+Use llmherd wherever you'd use the Ollama or OpenAI base URL. Tell it who is asking with an API key (create one under **Clients** in the web UI) or an `X-User-ID` header:
 
 ```bash
 # Ollama API
@@ -92,6 +94,16 @@ Without a key or `X-User-ID`, requests queue per client IP address.
 | [Metrics](docs/metrics.md) | Prometheus metrics and example queries |
 
 The [changelog](CHANGELOG.md) lists what changed in each release.
+
+## Renamed from ollamaMQ
+
+llmherd was called **ollamaMQ** up to `0.34`. It began as a fork of [Chleba/ollamaMQ](https://github.com/Chleba/ollamaMQ). Existing installs keep working with three changes:
+
+- The image is now `ghcr.io/dmarchevsky/llmherd`, and the binary is `llmherd`.
+- Prometheus metrics are now `llmherd_*` instead of `ollamamq_*`.
+- The `OLLAMA_MQ_*` environment variables become `LLMHERD_*`. The old names still work for now and log a deprecation warning.
+
+Saved activity history, usage totals and the conversation log carry over automatically. [Deployment → Upgrading from ollamaMQ](docs/deployment.md#upgrading-from-ollamamq) has the details.
 
 ## Development
 

@@ -12,7 +12,7 @@ The operator's dashboard at `/ui`: how it is gated, what it edits live (settings
 
 ### Requirement: The dashboard is off until a credential exists
 
-The web UI SHALL be disabled unless a password or `password_hash` is configured (file or `OLLAMA_MQ_UI_PASSWORD`); sign-in at `/ui/login` sets an in-memory session cookie, HTTP basic with the same credentials is accepted by scripts under `/ui/api/*`, and more than 10 failed sign-ins within 10 minutes SHALL answer `429` until the window passes. A `password_hash` wins over any plaintext password.
+The web UI SHALL be disabled unless a password or `password_hash` is configured (file or `LLMHERD_UI_PASSWORD`); sign-in at `/ui/login` sets an in-memory session cookie, HTTP basic with the same credentials is accepted by scripts under `/ui/api/*`, and more than 10 failed sign-ins within 10 minutes SHALL answer `429` until the window passes. A `password_hash` wins over any plaintext password.
 
 #### Scenario: Anonymous API is refused, login page answers
 

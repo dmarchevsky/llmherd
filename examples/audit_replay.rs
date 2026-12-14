@@ -48,8 +48,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use ollamamq::audit::{self, Flag};
-use ollamamq::convlog;
+use llmherd::audit::{self, Flag};
+use llmherd::convlog;
 use regex::Regex;
 
 #[derive(Default)]

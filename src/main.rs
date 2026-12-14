@@ -12,11 +12,11 @@ use std::sync::Arc;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use ollamamq::{admin, audit, auth, clients, config, control, dispatcher, metrics, model_policy, settings, web};
+use llmherd::{admin, audit, auth, clients, config, control, dispatcher, metrics, model_policy, settings, web};
 
-use ollamamq::control::{admin_model_load, admin_model_unload, admin_models_state};
-use ollamamq::dispatcher::{AppState, proxy_handler, run_worker};
-use ollamamq::lock::LockExt;
+use llmherd::control::{admin_model_load, admin_model_unload, admin_models_state};
+use llmherd::dispatcher::{AppState, proxy_handler, run_worker};
+use llmherd::lock::LockExt;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -179,7 +179,18 @@ async fn main() {
 
     // Values given on the command line or in the environment win over both
     // files; the web UI shows them as locked.
-    let env_nonempty = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    // `LLMHERD_*` with the pre-rename `OLLAMA_MQ_*` names as a fallback; a hit
+    // on an old name is noted and logged once tracing is up.
+    let mut env_notes: Vec<String> = Vec::new();
+    let mut env_compat = |new: &'static str, old: &'static str| {
+        let hit = settings::env_compat(new, old, |k| std::env::var(k).ok());
+        if let Some((_, name)) = &hit
+            && *name == old
+        {
+            env_notes.push(format!("{old} is deprecated (project renamed from ollamaMQ); use {new}"));
+        }
+        hit
+    };
     let mut pinned = config::Settings::default();
     let mut pinned_by = std::collections::BTreeMap::new();
     if let Some(v) = args.port {
@@ -202,9 +213,9 @@ async fn main() {
         pinned.allow_all_routes = Some(true);
         pinned_by.insert("allow_all_routes", "--allow-all-routes".to_string());
     }
-    if let Some(v) = env_nonempty("OLLAMA_MQ_METRICS_TOKEN") {
+    if let Some((v, name)) = env_compat("LLMHERD_METRICS_TOKEN", "OLLAMA_MQ_METRICS_TOKEN") {
         pinned.metrics_token = Some(v);
-        pinned_by.insert("metrics_token", "OLLAMA_MQ_METRICS_TOKEN".to_string());
+        pinned_by.insert("metrics_token", name.to_string());
     }
 
     // Store files (clients, model rules) and the request log live next to
@@ -254,7 +265,7 @@ async fn main() {
             .max()
             .unwrap_or(1)
     });
-    let retention = ollamamq::convlog::Retention {
+    let retention = llmherd::convlog::Retention {
         max_total_bytes: eff.request_log_max_total_bytes.unwrap_or(1 << 30),
         max_days: eff.request_log_max_days.unwrap_or(30),
     };
@@ -290,7 +301,7 @@ async fn main() {
     let (log_path, log_legacy) = settings::store_path(
         eff.request_log_path
             .as_deref()
-            .unwrap_or(ollamamq::convlog::DEFAULT_LOG_FILE),
+            .unwrap_or(llmherd::convlog::DEFAULT_LOG_FILE),
         &config_dir,
         std::path::Path::new(""),
     );
@@ -308,13 +319,12 @@ async fn main() {
     // plaintext one. Nothing set at all = UI off.
     let web_cfg = file_cfg.settings.web_ui.clone().unwrap_or_default();
     let web_auth = web::WebAuth::resolve(
-        env_nonempty("OLLAMA_MQ_UI_USER").or(web_cfg.username.filter(|u| !u.is_empty())),
+        env_compat("LLMHERD_UI_USER", "OLLAMA_MQ_UI_USER").map(|(u, _)| u).or(web_cfg.username.filter(|u| !u.is_empty())),
         web_cfg
             .password_hash
             .filter(|h| !h.is_empty())
             .map(|h| (h, "appconf.yaml")),
-        env_nonempty("OLLAMA_MQ_UI_PASSWORD")
-            .map(|p| (p, "OLLAMA_MQ_UI_PASSWORD"))
+        env_compat("LLMHERD_UI_PASSWORD", "OLLAMA_MQ_UI_PASSWORD")
             .or(web_cfg.password.filter(|p| !p.is_empty()).map(|p| (p, "appconf.yaml"))),
     );
 
@@ -358,7 +368,7 @@ async fn main() {
 
     // Logs go to stderr, at `debug` by default — the stream the journal, Docker
     // and CI have always captured (`--no-tui` used to select it). The terminal
-    // dashboard swapped it for an `ollamamq.log` file to keep the screen clear;
+    // dashboard swapped it for an `llmherd.log` file to keep the screen clear;
     // with the dashboard gone there is no second sink. Set RUST_LOG=info for a
     // quieter console.
     tracing_subscriber::fmt()
@@ -382,8 +392,8 @@ async fn main() {
     // `_convlog_guard` below.
     let mut opened = None;
     let mut attempts = Vec::new();
-    for cand in ollamamq::convlog::ConvLogger::open_candidates(&request_log_path, &config_dir) {
-        match ollamamq::convlog::ConvLogger::start(
+    for cand in llmherd::convlog::ConvLogger::open_candidates(&request_log_path, &config_dir) {
+        match llmherd::convlog::ConvLogger::start(
             cand.clone(),
             retention,
             request_log_flush,
@@ -405,7 +415,7 @@ async fn main() {
         None => {
             tracing::error!("request log disabled — tried {}", attempts.join(", "));
             (
-                ollamamq::convlog::ConvLogger::disabled(),
+                llmherd::convlog::ConvLogger::disabled(),
                 tokio::task::spawn(async {}),
             )
         }
@@ -488,25 +498,37 @@ async fn main() {
             .path()
             .map(|p| std::path::Path::new(p).with_file_name("reviews"));
         let (prompts, _) = settings::store_path(
-            ollamamq::review::store::DEFAULT_PROMPTS_FILE,
+            llmherd::review::store::DEFAULT_PROMPTS_FILE,
             &config_dir,
             std::path::Path::new(""),
         );
         let (rules, _) = settings::store_path(
-            ollamamq::review::store::DEFAULT_RULES_FILE,
+            llmherd::review::store::DEFAULT_RULES_FILE,
             &config_dir,
             std::path::Path::new(""),
         );
         state.review.attach(reviews_dir, Some(prompts), Some(rules));
-        ollamamq::review::start(&state);
+        llmherd::review::start(&state);
     }
     // Activity journal: replay the records that survived the restart into the
     // Overview history and start appending new ones, next to the conversation
     // log (same folder decision, same fallback). Capture off means no journal:
     // without a writable log folder there is nowhere to be honest about.
     if let Some(log_path) = state.convlog.path() {
+        // State files written under the project's former name are adopted
+        // once (renamed in place), so history and usage totals carry over.
+        if let Some(dir) = std::path::Path::new(log_path).parent() {
+            for (old, new) in [
+                ("ollamamq-activity.jsonl", "llmherd-activity.jsonl"),
+                ("ollamamq-usage.json", "llmherd-usage.json"),
+            ] {
+                for note in settings::adopt_legacy_file(dir, old, new) {
+                    info!("{note}");
+                }
+            }
+        }
         let journal = std::path::Path::new(log_path)
-            .with_file_name("ollamamq-activity.jsonl")
+            .with_file_name("llmherd-activity.jsonl")
             .display()
             .to_string();
         match state.stats.attach_journal(journal.clone()) {
@@ -515,10 +537,10 @@ async fn main() {
                 "activity journal: {e}; Activity history stays in memory only"
             ),
         }
-        // Token usage ledger: same folder decision, so `ollamamq-usage.json`
+        // Token usage ledger: same folder decision, so `llmherd-usage.json`
         // sits beside the activity journal and outlives updates the same way.
         let usage = std::path::Path::new(log_path)
-            .with_file_name("ollamamq-usage.json")
+            .with_file_name("llmherd-usage.json")
             .display()
             .to_string();
         match state.usage.attach(usage.clone()) {
@@ -556,7 +578,7 @@ async fn main() {
         let hours = state.stats.history_hours();
         let by_age = retention.max_days > 0 && retention.max_days * 24 < hours;
         if by_age
-            || ollamamq::convlog::retention_shortfall(cap, used_bytes, oldest_ms, ollamamq::stats::now_ms(), hours)
+            || llmherd::convlog::retention_shortfall(cap, used_bytes, oldest_ms, llmherd::stats::now_ms(), hours)
         {
             let days = match retention.max_days {
                 0 => "no age limit".to_string(),
@@ -623,10 +645,11 @@ async fn main() {
         });
     }
 
-    // Optional API-key auth: enabled only when OLLAMA_MQ_API_KEY is set (non-empty).
-    let api_key = std::env::var("OLLAMA_MQ_API_KEY")
-        .ok()
-        .filter(|k| !k.is_empty());
+    // Optional API-key auth: enabled only when LLMHERD_API_KEY is set (non-empty).
+    let api_key = env_compat("LLMHERD_API_KEY", "OLLAMA_MQ_API_KEY").map(|(k, _)| k);
+    for note in env_notes.drain(..) {
+        tracing::warn!("{note}");
+    }
     // The dashboard's credentials and sessions, as a handle shared with the
     // admin gate: a password changed in the UI is a new credential for both.
     let web_state = web_auth.clone().map(web::auth_state);
@@ -732,7 +755,7 @@ async fn main() {
             );
             app = app.merge(web::router_with_state(auth));
         }
-        None => info!("Web UI disabled (set OLLAMA_MQ_UI_PASSWORD or settings.web_ui.password)"),
+        None => info!("Web UI disabled (set LLMHERD_UI_PASSWORD or settings.web_ui.password)"),
     }
     let app = app.with_state(state.clone());
 
@@ -761,7 +784,7 @@ mod tests {
             1,
             "appconf.yaml".into(),
             Vec::new(),
-            ollamamq::convlog::ConvLogger::disabled(),
+            llmherd::convlog::ConvLogger::disabled(),
             65_536,
             512 * 1024 * 1024,
         ))
@@ -772,7 +795,7 @@ mod tests {
         // Docker, systemd and CI command lines kept passing --no-tui when the
         // terminal dashboard was removed; clap must go on accepting it (and
         // ignoring it) or every existing deployment fails to start.
-        let args = Args::try_parse_from(["ollamaMQ", "--no-tui"]).expect("--no-tui must parse");
+        let args = Args::try_parse_from(["llmherd", "--no-tui"]).expect("--no-tui must parse");
         assert!(args.no_tui);
     }
 

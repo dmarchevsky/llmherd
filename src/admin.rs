@@ -1,6 +1,6 @@
 //! Argon2id hashing for the web UI password. The hash lives in
 //! `settings.web_ui.password_hash` inside `appconf.yaml` (written by the
-//! UI's "Change password"); a hash there wins over `OLLAMA_MQ_UI_PASSWORD`
+//! UI's "Change password"); a hash there wins over `LLMHERD_UI_PASSWORD`
 //! and `settings.web_ui.password`, which stay the first-run password and the
 //! way back in (delete the hash and restart).
 
@@ -43,7 +43,7 @@ pub fn verify(hash: &str, password: &str) -> bool {
 /// no implicit door: when nothing can identify a caller, `/admin/*` answers 403
 /// and the startup log says so. The doors, in the order they are tried:
 ///
-/// 1. the proxy's own key (`OLLAMA_MQ_API_KEY`), when one is set;
+/// 1. the proxy's own key (`LLMHERD_API_KEY`), when one is set;
 /// 2. the dashboard's credentials — a live session cookie, or the same username
 ///    and password as Basic auth — when a UI password exists; the credential is
 ///    what counts, not where the dashboard is bound, so an operator who keeps
@@ -69,7 +69,7 @@ impl AdminGate {
     pub fn describe(&self, clients: usize) -> String {
         let mut doors = Vec::new();
         if self.api_key.is_some() {
-            doors.push("the proxy key (OLLAMA_MQ_API_KEY)");
+            doors.push("the proxy key (LLMHERD_API_KEY)");
         }
         if self.web.is_some() {
             doors.push("the dashboard login (session cookie or Basic auth)");
@@ -80,7 +80,7 @@ impl AdminGate {
         if clients > 0 {
             return "open to any enabled client key from keys.toml — everyone who can send a chat can also reconfigure the proxy; a dashboard password is the credential meant for this".to_string();
         }
-        "CLOSED — answering 403 until a dashboard password exists (settings.web_ui.password or OLLAMA_MQ_UI_PASSWORD) or keys.toml has a client".to_string()
+        "CLOSED — answering 403 until a dashboard password exists (settings.web_ui.password or LLMHERD_UI_PASSWORD) or keys.toml has a client".to_string()
     }
 
     fn key_ok(&self, state: &crate::dispatcher::AppState, key: &str) -> bool {
@@ -146,7 +146,7 @@ impl AdminGate {
         } else if !state.clients.lock_or_recover().is_empty() {
             "enable a client key in keys.toml, or set a dashboard password".to_string()
         } else {
-            "set a dashboard password (settings.web_ui.password or OLLAMA_MQ_UI_PASSWORD) \
+            "set a dashboard password (settings.web_ui.password or LLMHERD_UI_PASSWORD) \
              or add an enabled client key to keys.toml"
                 .to_string()
         };
@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(gate.door(&state, &api), Some("proxy key"));
         let wrong = headers(&[("authorization", "Bearer other")]);
         assert_eq!(gate.door(&state, &wrong), None);
-        assert!(gate.describe(0).contains("OLLAMA_MQ_API_KEY"));
+        assert!(gate.describe(0).contains("LLMHERD_API_KEY"));
     }
 
     /// The dashboard's own credential — cookie or the same username and password

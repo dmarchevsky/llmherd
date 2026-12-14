@@ -1,4 +1,4 @@
-// ollamaMQ web UI — the dashboard: live proxy state plus client/API-key
+// llmherd web UI — the dashboard: live proxy state plus client/API-key
 // management. No framework, no build step: the server embeds this file.
 //
 // Every second the page polls `api/state` (plus logs/clients when the open
@@ -276,7 +276,7 @@ async function responseError(res, text) {
 
 async function api(method, path, body) {
   if (DEMO) return window.DemoApi.handle(method, path, body);
-  const opts = { method, headers: { 'X-OllamaMQ-UI': '1' } };
+  const opts = { method, headers: { 'X-Llmherd-UI': '1' } };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -305,7 +305,7 @@ async function fetchLogs() {
   const winMs_ = winMs(win);
   const since = Math.floor(nowish() - winMs_);
   if (DEMO) return window.DemoApi.handle('GET', `logs?since=${since}&win=${winMs_}`);
-  const headers = { 'X-OllamaMQ-UI': '1' };
+  const headers = { 'X-Llmherd-UI': '1' };
   // Keyed on the window, not on `since`: `since` slides forward every poll, and
   // a tag that has to be re-fetched because it was asked one second later is
   // worthless. The server's tag describes the window's content (rows in it and
@@ -415,7 +415,7 @@ function render() {
   const ver = st.version ? 'v' + st.version : '';
   $('#version').textContent = ver;
   // The sidebar brand is off-canvas on a phone, so Settings repeats the version.
-  $('#set-version').textContent = ver ? `Running ollamaMQ ${ver}` : '';
+  $('#set-version').textContent = ver ? `Running llmherd ${ver}` : '';
   renderStats(st);
   renderNav(st);
   renderFiltersBtn();
@@ -3388,7 +3388,7 @@ async function lvDownload() {
   if (!LV.conv) return;
   toast('preparing raw log…', true);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '').slice(0, 11);
-  const base = `ollamamq-${(LV.conv.user || 'client').replace(/[^\w.-]/g, '_')}-${(LV.conv.session || 'one-shot')}-${stamp}`;
+  const base = `llmherd-${(LV.conv.user || 'client').replace(/[^\w.-]/g, '_')}-${(LV.conv.session || 'one-shot')}-${stamp}`;
   let conv;
   if (LV.conv.key) conv = await api('GET', 'conv/export?key=' + encodeURIComponent(LV.conv.key));
   else {
@@ -4354,7 +4354,7 @@ const FIELD_META = {
   sticky_lag: { label: 'Slack before a conversation moves', unit: 'requests', min: 0, help: 'How many more requests its backend may run than the emptiest one before the conversation goes elsewhere instead of waiting.' },
   sticky_max_entries: { label: 'Conversations remembered', min: 1, help: 'The idlest are forgotten past this.' },
   client_priority: { label: 'How far a client’s own priority claim reaches', kind: 'select', options: [['off', 'Off — priority is set here only'], ['self', 'Within its own client (high)'], ['global', 'Anywhere (high and top)']], help: 'A client can ask for its session to jump the queue with an X-Session-Priority header. Off ignores it; “within its own client” caps the ask at first place among that client’s own sessions; “anywhere” also allows top, which goes first on the whole board. Keyless requests never get a say, and a pin set here always wins.' },
-  allow_all_routes: { label: 'Proxy unknown routes', kind: 'bool', help: 'Forward paths ollamaMQ does not know to the backends.' },
+  allow_all_routes: { label: 'Proxy unknown routes', kind: 'bool', help: 'Forward paths llmherd does not know to the backends.' },
   metrics_token: { label: 'Metrics token', kind: 'secret', help: 'Bearer token that <code>GET /metrics</code> requires.' },
   log_content_limit: { label: 'Captured text per log record', unit: 'KiB', scale: 1024, min: 1, help: 'Request and response text kept for the Logs page.' },
   audit_mode: { label: 'Audit mode', kind: 'seg', options: [['off', 'Off'], ['scanner', 'Scanner'], ['full', 'Full']], help: 'Scanner = local rules only. Full adds halogen-spotter (injection in tool results) and Qwen3Guard (unsafe content) on the audit backend. The audit marks suspicious activity after the request is served — it never blocks, holds or changes a reply.' },
@@ -4542,7 +4542,7 @@ function renderSettings() {
   api('GET', 'audit').then(a => { S.auditState = a; fillAuditState(); }).catch(() => {});
   const names = Object.fromEntries([...set.fields, ...set.startup].map(f => [f.key, FIELD_META[f.key]?.label ?? STARTUP_LABEL[f.key] ?? f.key]));
   setHTML($('#set-banner'), set.restart_pending.length
-    ? `<div class="note warn-note"><b>Restart needed.</b> ${set.restart_pending.map(k => esc(names[k])).join(', ')} take${set.restart_pending.length === 1 ? 's' : ''} effect after ollamaMQ restarts.</div>` : '');
+    ? `<div class="note warn-note"><b>Restart needed.</b> ${set.restart_pending.map(k => esc(names[k])).join(', ')} take${set.restart_pending.length === 1 ? 's' : ''} effect after llmherd restarts.</div>` : '');
 }
 
 /** Apply a settings response and redraw the form from it. */

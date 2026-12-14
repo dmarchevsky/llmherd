@@ -30,8 +30,8 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use ollamamq::audit;
-use ollamamq::convlog::{self, Conv};
+use llmherd::audit;
+use llmherd::convlog::{self, Conv};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

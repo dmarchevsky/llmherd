@@ -1,7 +1,39 @@
 # Changelog
 
-All notable changes to this fork of [ollamaMQ](https://github.com/Chleba/ollamaMQ)
-since upstream `v0.5.0`.
+All notable changes to llmherd (formerly ollamaMQ), a fork of
+[Chleba/ollamaMQ](https://github.com/Chleba/ollamaMQ), since upstream `v0.5.0`.
+Entries before the rename keep the names that were current at the time.
+
+## Unreleased
+
+### Changed
+
+- **ollamaMQ is now llmherd.** The project, crate, binary (`llmherd`), Docker
+  image (`ghcr.io/dmarchevsky/llmherd`), systemd unit (`llmherd.service`) and
+  web UI are renamed. The new logo is used in the README and as the dashboard's
+  favicon and touch icon. See [Upgrading from
+  ollamaMQ](docs/deployment.md#upgrading-from-ollamamq).
+
+### Breaking
+
+- **Prometheus metrics are `llmherd_*`** instead of `ollamamq_*`. Dashboards,
+  recording rules and alerts need a find-and-replace.
+- **The image and binary names changed.** `ghcr.io/dmarchevsky/ollamamq` gets no
+  new tags, and a compose file or unit that names `/app/ollamaMQ` or
+  `ollamaMQ` must name `llmherd` instead.
+
+### Compatibility
+
+- `OLLAMA_MQ_API_KEY`, `OLLAMA_MQ_UI_USER`, `OLLAMA_MQ_UI_PASSWORD` and
+  `OLLAMA_MQ_METRICS_TOKEN` are still read when the `LLMHERD_*` name is unset,
+  with a deprecation warning at startup.
+- `ollamamq-activity.jsonl` (with its rotated files) and `ollamamq-usage.json`
+  are renamed to `llmherd-*` on first start, so Activity history and Usage
+  totals carry over. A shared request-log chain left as
+  `ollamamq-requests.jsonl*` stays readable, and a `request_log_path` that
+  names it explicitly keeps working.
+- The web UI's CSRF header is now `X-Llmherd-UI`. `X-OllamaMQ-UI` is still
+  accepted, so a dashboard tab opened before the upgrade keeps working.
 
 ## v0.34.0 — 2026-12-14
 

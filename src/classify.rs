@@ -196,7 +196,7 @@ mod tests {
     use super::*;
 
     /// The head of a real captured pi compaction request
-    /// (`logs/ollamamq-requests.jsonl.2`, 285 694 B), marker at byte 73.
+    /// (`logs/llmherd-requests.jsonl.2`, 285 694 B), marker at byte 73.
     const PI_BODY: &str = r#"{"model":"Qwen3.8-Flash-Next","messages":[{"role":"developer","content":"You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.\n\nDo NOT continue the conversation."},{"role":"user","content":"<conversation>\n[User]: fix the auth\n"}]}"#;
 
     #[test]

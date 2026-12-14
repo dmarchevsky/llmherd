@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md)
 
-Everything about an ollamaMQ instance lives in one YAML file, `appconf.yaml`, plus a few environment variables and command-line flags.
+Everything about an llmherd instance lives in one YAML file, `appconf.yaml`, plus a few environment variables and command-line flags.
 
 **Precedence:** command-line flags and environment variables > `appconf.yaml` > built-in defaults.
 
@@ -10,7 +10,7 @@ The web UI's **Settings** and **Backends** pages edit this same file while the p
 
 ## appconf.yaml
 
-Everything about your `ollamaMQ` instance lives in one YAML file with three sections: **backends** (what to connect to), **settings** (runtime options) and **models** (which models to load where). The default path is `appconf.yaml` in the working directory; override it with `-c/--model-config`. A missing file is fine — defaults apply.
+Everything about your `llmherd` instance lives in one YAML file with three sections: **backends** (what to connect to), **settings** (runtime options) and **models** (which models to load where). The default path is `appconf.yaml` in the working directory; override it with `-c/--model-config`. A missing file is fine — defaults apply.
 
 ```yaml
 # --- Backends: every Ollama / LM Studio / OpenAI-compatible server you want to use
@@ -53,19 +53,19 @@ settings:
                                  # models without max_concurrent_requests may then use all of them (default true)
   max_queued_bytes: 536870912    # total bytes of request bodies waiting in all queues, 503 beyond it
                                  # (default 512 MiB); a request is always admitted when the queues are empty
-  request_log_path: ollamamq-requests.jsonl   # conversation JSONL log file (default shown; a relative path resolves from the appconf.yaml folder)
+  request_log_path: llmherd-requests.jsonl   # conversation JSONL log file (default shown; a relative path resolves from the appconf.yaml folder)
   request_log_max_total_bytes: 1073741824    # bytes on disk the conversation log may take (default 1 GiB)
   request_log_max_days: 30                    # days a conversation is kept after its last turn (default 30; 0 = off)
   request_log_flush_secs: 5                   # quiet time after which a conversation is written out (default 5)
   log_content_limit: 1048576                  # max body bytes captured per request, min 1024 (default 1 MiB)
   history_hours: 24                # how far the Activity (Overview) history reaches, and how long its
-                                     # journaled records survive a restart (default 24; journal: ollamamq-activity.jsonl
+                                     # journaled records survive a restart (default 24; journal: llmherd-activity.jsonl
                                      # next to the request log — size it for retention the same way)
   history_max_records: 50000       # finished requests kept in memory for the Overview, whatever their age (default)
   clients_file: clients.yaml   # clients and their API keys, managed from the web UI (default shown)
   models_file: models.yaml     # model filter rules, managed from the web UI (default shown)
   metrics_token: ""            # bearer token for GET /metrics; empty = open (default)
-  web_ui:                      # web UI at /ui; off unless a password or hash is set (here or in OLLAMA_MQ_UI_PASSWORD)
+  web_ui:                      # web UI at /ui; off unless a password or hash is set (here or in LLMHERD_UI_PASSWORD)
     username: admin            # sign-in user (default admin)
     password: change-me        # first-run sign-in password
     # password_hash: ""        # argon2id hash; the UI's "Change password" writes it here and it
@@ -117,11 +117,13 @@ Read by the binary itself (anywhere — shell, systemd, Docker):
 
 | Variable | Description | Default |
 | --- | --- | --- |
-| `OLLAMA_MQ_API_KEY` | Proxy API key; enables auth when set — see [API → Authentication](api.md#authentication) | *(unset — auth disabled)* |
-| `OLLAMA_MQ_UI_USER` | Web UI sign-in user (overrides `settings.web_ui.username`) | `admin` |
-| `OLLAMA_MQ_UI_PASSWORD` | Web UI sign-in password (overrides `settings.web_ui.password`); enables the web UI. A `settings.web_ui.password_hash` wins over it | *(unset — web UI off)* |
-| `OLLAMA_MQ_METRICS_TOKEN` | Bearer token required by `GET /metrics` (overrides `settings.metrics_token`) | *(unset — open)* |
+| `LLMHERD_API_KEY` | Proxy API key; enables auth when set — see [API → Authentication](api.md#authentication) | *(unset — auth disabled)* |
+| `LLMHERD_UI_USER` | Web UI sign-in user (overrides `settings.web_ui.username`) | `admin` |
+| `LLMHERD_UI_PASSWORD` | Web UI sign-in password (overrides `settings.web_ui.password`); enables the web UI. A `settings.web_ui.password_hash` wins over it | *(unset — web UI off)* |
+| `LLMHERD_METRICS_TOKEN` | Bearer token required by `GET /metrics` (overrides `settings.metrics_token`) | *(unset — open)* |
 | `RUST_LOG` | Log level — see [Deployment → Logging](deployment.md#logging) | `debug` |
+
+The names from before the rename (`OLLAMA_MQ_API_KEY`, `OLLAMA_MQ_UI_USER`, `OLLAMA_MQ_UI_PASSWORD`, `OLLAMA_MQ_METRICS_TOKEN`) are still read when the `LLMHERD_*` name is unset, with a deprecation warning at startup. They will be removed in a later release.
 
 Read only by the Docker image's entrypoint script, which turns them into command-line flags (the shipped `docker-compose.yml` bypasses the entrypoint and uses `appconf.yaml` instead):
 
@@ -143,10 +145,10 @@ A third backend family: "decision model" servers — `clm-serve` ([CLM](https://
 
 - **Detection** — a backend answering `GET /v1/models` with `{"models":[{"name":…}]}` (CLM, Kev) is identified as System One; a 2xx `GET /health` marks a backend online when nothing else identifies it. Laya exposes no listing endpoint and therefore cannot be positively detected — pin it with `kind: systemone` on the backend entry. Auth on all three is `Authorization: Bearer <key>`, which is exactly what the existing `token:` key already sends (`CLM_API_KEY` / `LAYA_API_KEY` / `KEV_API_KEY`).
 - **Model names** — CLM and Kev are listed by the probe automatically. A Laya server has nothing to list, so its checkpoints must be declared under `models:`: there, a `models:` entry makes a name **routable**, not merely pinned, and a `models:` entry with no `backends:` selector is admitted on *every* backend — use an explicit selector as soon as you run more than one backend.
-- **Listings** — decision-model names appear in the aggregated `GET /v1/models` **and** `GET /api/tags` even though only `/v1/systemone` can serve them. That is deliberate: ollamaMQ aggregates one namespace and routes by capability. `/v1/models` always answers in OpenAI's `data`/`id`, `/api/tags` always in Ollama's `models`/`name`; names for a backend that cannot list anything are synthesised from proxy state and appended after the live entries, so real metadata (`size`, `digest`, `description`) always wins.
+- **Listings** — decision-model names appear in the aggregated `GET /v1/models` **and** `GET /api/tags` even though only `/v1/systemone` can serve them. That is deliberate: llmherd aggregates one namespace and routes by capability. `/v1/models` always answers in OpenAI's `data`/`id`, `/api/tags` always in Ollama's `models`/`name`; names for a backend that cannot list anything are synthesised from proxy state and appended after the live entries, so real metadata (`size`, `digest`, `description`) always wins.
 - **Model control is not available** for this family — see [Model Control](api.md#model-control-admin-api).
 - ⚠️ **`laya-serve` binds `0.0.0.0:8000` and `clm-serve` binds `0.0.0.0:8700` open by default** — anyone on the LAN can run inference against them. Bind them to loopback or set their API key. `kev.serve` binds `127.0.0.1:8008`.
-- `clm-serve` needs a separate vLLM pooling encoder (default `http://127.0.0.1:8090/v1/embeddings`) and answers `502` while that is down. That is CLM replying, not ollamaMQ declaring the backend dead.
+- `clm-serve` needs a separate vLLM pooling encoder (default `http://127.0.0.1:8090/v1/embeddings`) and answers `502` while that is down. That is CLM replying, not llmherd declaring the backend dead.
 
 ```bash
 curl -X POST http://localhost:11435/v1/systemone \

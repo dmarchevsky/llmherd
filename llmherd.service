@@ -1,0 +1,23 @@
+[Unit]
+Description=llmherd - Ollama/LM Studio message queue dispatcher and load balancer
+Documentation=https://github.com/dmarchevsky/llmherd
+After=network.target
+
+[Service]
+Type=simple
+
+# Add Your User & Group that llmherd should be run
+User=root
+Group=root
+
+# Path to the llmherd binary — adjust to your install location (e.g. ~/.cargo/bin/llmherd)
+# Logs go to stderr at debug level by default, which systemd captures into the journal
+# WorkingDirectory=
+ExecStart=/usr/local/bin/llmherd -p 11436 -b http://localhost:1234
+
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+

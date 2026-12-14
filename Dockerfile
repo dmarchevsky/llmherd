@@ -29,7 +29,7 @@ WORKDIR /app
 RUN apk add --no-cache ca-certificates libgcc
 
 # Copy the binary from builder
-COPY --from=builder /build/target/release/ollamaMQ /app/ollamaMQ
+COPY --from=builder /build/target/release/llmherd /app/llmherd
 
 # Copy entrypoint script
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh

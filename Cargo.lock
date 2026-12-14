@@ -812,6 +812,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6373607a59f0be73a39b6fe456b8192fcc3585f602af20751600e974dd455e77"
 
 [[package]]
+name = "llmherd"
+version = "0.34.0"
+dependencies = [
+ "argon2",
+ "axum",
+ "base64",
+ "bytes",
+ "clap",
+ "futures-util",
+ "getrandom 0.3.4",
+ "libc",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "tracing-subscriber",
+ "zstd",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -877,30 +901,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ollamaMQ"
-version = "0.34.0"
-dependencies = [
- "argon2",
- "axum",
- "base64",
- "bytes",
- "clap",
- "futures-util",
- "getrandom 0.3.4",
- "libc",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "serde_yaml",
- "tokio",
- "tokio-stream",
- "tracing",
- "tracing-subscriber",
- "zstd",
 ]
 
 [[package]]

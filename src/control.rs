@@ -412,7 +412,7 @@ pub async fn probe_backend(
     // `crate::config::Backend::kind`).
     //
     // Probe-internal on purpose: `/health` is NOT added to the proxy route
-    // table, and ollamaMQ answers its own `/health` locally (main.rs).
+    // table, and llmherd answers its own `/health` locally (main.rs).
     if !is_online && !skip.contains("/health") {
         let check_url = format!("{}/health", url);
         match authed(client.get(&check_url).timeout(timeout)).send().await {
@@ -465,7 +465,7 @@ pub async fn probe_backend(
         detected_type
     };
 
-    // How many requests the server itself runs in parallel, so ollamaMQ can
+    // How many requests the server itself runs in parallel, so llmherd can
     // use all of its slots: llama.cpp reports `total_slots` in `/props`,
     // halogen `slots` in `/health`. A 404 is remembered like any rejected
     // endpoint, so servers without them (Ollama, LM Studio) are asked once.
@@ -771,7 +771,7 @@ pub fn resolve_model_name(b: &BackendStatus, requested: &str) -> Option<String> 
 /// True when `name` resolves to a model that is already resident on backend
 /// `b`, per its latest probe (`loaded_models`: Ollama `/api/ps`, LM Studio
 /// loaded instances). Used when applying the model config so models still
-/// loaded from an earlier ollamaMQ run (long keep_alive) are not loaded
+/// loaded from an earlier llmherd run (long keep_alive) are not loaded
 /// twice. Unresolvable names return false — `start_model_control` reports
 /// those as errors instead.
 fn is_already_loaded(b: &BackendStatus, name: &str) -> bool {
@@ -942,7 +942,7 @@ async fn wait_until_idle(state: &Arc<AppState>, idx: usize, deadline: Duration) 
 /// Apply the current `appconf.yaml` contents: start a load for every model
 /// entry on its target backends, except models that are already resident
 /// there — each endpoint is checked live first, so models still loaded from
-/// an earlier ollamaMQ run (long keep_alive) are skipped instead of being
+/// an earlier llmherd run (long keep_alive) are skipped instead of being
 /// loaded twice. A resident model whose context window differs from its
 /// configured `max_ctx` is unloaded and reloaded with the configured value.
 /// Loads for the same backend run sequentially (the backend
@@ -983,7 +983,7 @@ pub fn apply_model_config(state: &Arc<AppState>) -> usize {
                 // Check the endpoint live (the health loop only ticks every 10 s,
                 // and a just-finished op's re-probe may still be in flight): if
                 // the model is already resident — e.g. loaded by a previous
-                // ollamaMQ run with long keep_alive — skip it instead of loading
+                // llmherd run with long keep_alive — skip it instead of loading
                 // it twice.
                 let (url, token) = st
                     .backends
@@ -1019,7 +1019,7 @@ pub fn apply_model_config(state: &Arc<AppState>) -> usize {
                 };
 
                 // A resident model is only "done" when it also runs with the
-                // configured max_ctx. Models loaded by an earlier ollamaMQ
+                // configured max_ctx. Models loaded by an earlier llmherd
                 // run, the backend's own UI, a JIT auto-load or a model-control load
                 // (which sends no context) may have the wrong context window;
                 // in that case unload and reload with the configured value

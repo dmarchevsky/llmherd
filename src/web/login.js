@@ -23,7 +23,7 @@
   }
 
   // Already signed in (e.g. the login page was bookmarked): go straight on.
-  fetch('api/me', { headers: { 'X-OllamaMQ-UI': '1' } })
+  fetch('api/me', { headers: { 'X-Llmherd-UI': '1' } })
     .then(r => (r.ok ? r.json() : null))
     .then(d => { if (d && d.user) location.replace(target()); })
     .catch(() => {});
@@ -36,7 +36,7 @@
     try {
       const res = await fetch('api/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-OllamaMQ-UI': '1' },
+        headers: { 'Content-Type': 'application/json', 'X-Llmherd-UI': '1' },
         body: JSON.stringify({
           username: form.username.value.trim(),
           password: form.password.value,
@@ -51,7 +51,7 @@
       showError(msg);
       form.password.select();
     } catch {
-      showError('Cannot reach ollamaMQ');
+      showError('Cannot reach llmherd');
     }
     submit.disabled = false;
     submit.textContent = 'Sign in';

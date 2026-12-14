@@ -1,4 +1,4 @@
-# Publishes ghcr.io/dmarchevsky/ollamamq for every release tag (v*). The tag is
+# Publishes ghcr.io/dmarchevsky/llmherd for every release tag (v*). The tag is
 # created in the dev-flow release stage from the Cargo.toml version, so image
 # tags always match the release version.
 name: docker-release
@@ -26,7 +26,7 @@ jobs:
       - uses: docker/metadata-action@v5
         id: meta
         with:
-          images: ghcr.io/dmarchevsky/ollamamq
+          images: ghcr.io/dmarchevsky/llmherd
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
