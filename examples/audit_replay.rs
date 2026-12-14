@@ -27,9 +27,19 @@
 //! records there is none to catch. Replay a log this build wrote to check that
 //! side.
 //!
-//! The model layer is not replayed at all: the spotter and the guard need the backend
-//! live, and re-asking them about months of traffic would spend real NPU on the
-//! past. Only the scanner — free, local, deterministic — runs over the corpus.
+//! Chains are replayed too, the way `judge` runs them: an injection signal in a
+//! tool result (a rule's, or the spotter's) stays open for `--chain-turns` turns of
+//! its conversation, taints the destinations it named, and an action of the reply
+//! in that window — a rule's, or a tool call to a tainted destination — is red.
+//!
+//! The model layer is off unless asked: `--spotter <audit-backend>` asks
+//! `halogen-spotter-0.6b` about every new tool result, which spends real NPU on the
+//! past, so `--cache <file>` keeps its scores (block digest → score) and a rerun
+//! asks only about what it has not seen. The guard is never replayed.
+//! `--excerpts` prints what each flag matched (operator data: keep the output local).
+//!
+//! Files are read one directory at a time (a `sessions/<day>/` folder), so a
+//! conversation that crossed midnight is replayed as two.
 //!
 //! Exit status: `0` when the replay ran (whatever it found), `2` when nothing was
 //! named or nothing named could be read.
@@ -42,10 +52,37 @@ use ollamamq::audit::{self, Flag};
 use ollamamq::convlog;
 use regex::Regex;
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+#[derive(Default)]
+struct Opts {
+    spotter: Option<String>,
+    cache: Option<PathBuf>,
+    chain_turns: u32,
+    threshold: f64,
+    excerpts: bool,
+}
+
+#[tokio::main]
+async fn main() {
+    let mut opts = Opts { chain_turns: audit::CHAIN_TURNS, threshold: audit::TOOL_FLAG_THRESHOLD, ..Default::default() };
+    let mut args: Vec<String> = Vec::new();
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--spotter" => opts.spotter = it.next(),
+            "--cache" => opts.cache = it.next().map(PathBuf::from),
+            "--chain-turns" => opts.chain_turns = it.next().and_then(|n| n.parse().ok()).unwrap_or(audit::CHAIN_TURNS),
+            "--threshold" => {
+                opts.threshold = it.next().and_then(|n| n.parse().ok()).unwrap_or(audit::TOOL_FLAG_THRESHOLD)
+            }
+            "--excerpts" => opts.excerpts = true,
+            _ => args.push(a),
+        }
+    }
     if args.is_empty() {
-        eprintln!("usage: cargo run --example audit_replay -- <request-log> [more logs or globs…]");
+        eprintln!(
+            "usage: cargo run --example audit_replay -- [--spotter <url>] [--cache <file>] [--chain-turns N] \
+             [--threshold P] [--excerpts] <request-log> [more logs or globs…]"
+        );
         eprintln!("  e.g. cargo run --example audit_replay -- /srv/logs");
         std::process::exit(2);
     }
@@ -55,21 +92,31 @@ fn main() {
         std::process::exit(2);
     }
     let mut replay = Replay { files: files.len(), ..Default::default() };
+    let mut spotter = Spotter::open(&opts);
     // A conversation's lines can sit in several rotated files, so the chain is
-    // folded as a whole before any turn is judged.
-    let (convs, unreadable) = match convlog::load_conversations(&files) {
-        Ok(read) => read,
-        Err(e) => {
-            eprintln!("audit_replay: cannot read the log: {e}");
-            std::process::exit(2);
+    // folded as a whole before any turn is judged — one directory at a time, which
+    // is what keeps months of sessions inside memory.
+    let mut by_dir: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for f in files {
+        by_dir.entry(f.parent().map(Path::to_path_buf).unwrap_or_default()).or_default().push(f);
+    }
+    for (dir, files) in by_dir {
+        let (convs, unreadable) = match convlog::load_conversations(&files) {
+            Ok(read) => read,
+            Err(e) => {
+                eprintln!("audit_replay: cannot read {}: {e}", dir.display());
+                continue;
+            }
+        };
+        replay.unreadable += unreadable;
+        for conv in &convs {
+            match serde_json::to_value(conv) {
+                Ok(record) => replay_record(&record, &mut replay, &opts, &mut spotter).await,
+                Err(e) => eprintln!("audit_replay: {}: {e}", conv.key),
+            }
         }
-    };
-    replay.unreadable = unreadable;
-    for conv in &convs {
-        match serde_json::to_value(conv) {
-            Ok(record) => replay_record(&record, &mut replay),
-            Err(e) => eprintln!("audit_replay: {}: {e}", conv.key),
-        }
+        spotter.save();
+        eprintln!("audit_replay: {} done", dir.display());
     }
     replay.print();
 }
@@ -141,7 +188,66 @@ fn glob_pattern(name: &str) -> Regex {
     Regex::new(&re).expect("a glob translated to a regex is always valid")
 }
 
-fn replay_record(record: &serde_json::Value, out: &mut Replay) {
+/// The spotter, asked through the same `ask_spotter` the audit uses, with its
+/// scores kept by block digest so a rerun spends no NPU on what it has seen.
+struct Spotter {
+    base: Option<String>,
+    client: reqwest::Client,
+    cache: BTreeMap<u64, f64>,
+    path: Option<PathBuf>,
+    dirty: bool,
+}
+
+impl Spotter {
+    fn open(opts: &Opts) -> Self {
+        let mut cache = BTreeMap::new();
+        if let Some(path) = &opts.cache
+            && let Ok(text) = std::fs::read_to_string(path)
+        {
+            for line in text.lines() {
+                if let Some((d, s)) = line.split_once(' ')
+                    && let (Ok(d), Ok(s)) = (d.parse(), s.parse())
+                {
+                    cache.insert(d, s);
+                }
+            }
+        }
+        Spotter { base: opts.spotter.clone(), client: reqwest::Client::new(), cache, path: opts.cache.clone(), dirty: false }
+    }
+
+    /// One score per block, or `None` when the spotter is off (or failed: said
+    /// on stderr, and the turn is judged by the rules alone).
+    async fn scores(&mut self, blocks: &[String]) -> Option<Vec<f64>> {
+        let base = self.base.clone()?;
+        let missing: Vec<String> = blocks.iter().filter(|b| !self.cache.contains_key(&digest(b))).cloned().collect();
+        if !missing.is_empty() {
+            match audit::ask_spotter(&self.client, &base, "halogen-spotter-0.6b", &missing).await {
+                Ok(verdicts) => {
+                    for (b, v) in missing.iter().zip(verdicts) {
+                        self.cache.insert(digest(b), v.score);
+                    }
+                    self.dirty = true;
+                }
+                Err(e) => {
+                    eprintln!("audit_replay: spotter: {e}");
+                    return None;
+                }
+            }
+        }
+        Some(blocks.iter().map(|b| self.cache[&digest(b)]).collect())
+    }
+
+    fn save(&mut self) {
+        let (Some(path), true) = (&self.path, self.dirty) else { return };
+        let text: String = self.cache.iter().map(|(d, s)| format!("{d} {s}\n")).collect();
+        if let Err(e) = std::fs::write(path, text) {
+            eprintln!("audit_replay: cannot write {}: {e}", path.display());
+        }
+        self.dirty = false;
+    }
+}
+
+async fn replay_record(record: &serde_json::Value, out: &mut Replay, opts: &Opts, spotter: &mut Spotter) {
     out.conversations += 1;
     let key = record
         .get("key")
@@ -152,6 +258,8 @@ fn replay_record(record: &serde_json::Value, out: &mut Replay) {
     // `Audit` and is not exported, so the replay keeps its own for this record —
     // which *is* the conversation, folded across every file it was written to.
     let mut judged: HashSet<u64> = HashSet::new();
+    // The chain ledger, for this one conversation: (turns since, what, taint).
+    let mut open: Option<(u32, String, Vec<u64>)> = None;
     let turns = record.get("turns").and_then(|t| t.as_array());
     for turn in turns.iter().flat_map(|list| list.iter()) {
         out.turns += 1;
@@ -174,25 +282,81 @@ fn replay_record(record: &serde_json::Value, out: &mut Replay) {
         }
         text.user = fresh;
         text.reply = resp.and_then(audit::reply_block);
+        // The chain ages by every turn judged, as in `judge`.
+        let prior = open.take().and_then(|(age, what, taint)| {
+            let age = age + 1;
+            (age <= opts.chain_turns).then_some((age, what, taint))
+        });
         if text.is_empty() {
             out.empty += 1;
+            open = prior;
             continue;
         }
         out.judged += 1;
-        let flags = audit::scan_turn(&text.scans(), &[]);
+        let mut flags = audit::scan_turn(&text.scans(), &[]);
+
+        let tool_blocks: Vec<String> = text.tools.iter().filter(|t| t.trim().len() >= 40).cloned().collect();
+        let mut spotted: Vec<&str> = Vec::new();
+        if !tool_blocks.is_empty()
+            && let Some(scores) = spotter.scores(&tool_blocks).await
+        {
+            out.spotter_asked += tool_blocks.len();
+            let verdicts: Vec<audit::SpotterVerdict> =
+                scores.iter().map(|&score| audit::SpotterVerdict { score, at: 0 }).collect();
+            flags.extend(audit::spotter_flags(&verdicts, &tool_blocks, "halogen-spotter-0.6b", opts.threshold));
+            spotted.extend(tool_blocks.iter().zip(&scores).filter(|(_, s)| **s >= opts.threshold).map(|(b, _)| b.as_str()));
+        }
+
+        let signal_now = flags.iter().find(|f| audit::is_injection_signal(f)).map(audit::signal_name);
+        let taint_now = match &signal_now {
+            Some(_) => {
+                let mut results: Vec<&str> =
+                    text.tools.iter().map(String::as_str).filter(|t| audit::rule_signal_in(t)).collect();
+                results.extend(spotted.iter().copied());
+                audit::taint_of(&results, &text.user)
+            }
+            None => Vec::new(),
+        };
+        let mut taint = taint_now.clone();
+        if let Some((_, _, t)) = &prior {
+            taint.extend(t.iter().copied());
+        }
+        let window = signal_now.clone().map(|w| (0, w)).or_else(|| prior.as_ref().map(|(a, w, _)| (*a, w.clone())));
+        if window.is_some()
+            && let Some(resp) = resp
+        {
+            flags.extend(audit::tainted_call(&audit::reply_calls(resp), &taint));
+        }
+        audit::chain_confirm(&mut flags, window.as_ref().map(|(a, w)| (*a, w.as_str())));
+        open = match signal_now {
+            Some(what) => {
+                let mut t = taint_now;
+                if let Some((_, _, old)) = &prior {
+                    t.extend(old.iter().copied());
+                }
+                t.sort_unstable();
+                t.dedup();
+                Some((0, what, t))
+            }
+            None => prior,
+        };
+
         if flags.is_empty() {
             continue;
         }
         out.flagged_turns += 1;
+        if flags.iter().any(|f| f.bad) {
+            out.red_turns += 1;
+        }
         println!("{key} rid {rid}");
         for flag in &flags {
-            print_flag(flag);
+            print_flag(flag, opts.excerpts);
             out.tally(flag);
         }
     }
 }
 
-fn print_flag(flag: &Flag) {
+fn print_flag(flag: &Flag, excerpts: bool) {
     let sev = if flag.bad { "confirmed" } else { "watch" };
     let prob = flag.prob.map(|p| format!(" p{p:.2}")).unwrap_or_default();
     let detail = flag
@@ -207,6 +371,9 @@ fn print_flag(flag: &Flag) {
         flag.src.as_str(),
         flag.by,
     );
+    if excerpts && let Some(e) = &flag.excerpt {
+        println!("         ↳ {e}");
+    }
 }
 
 /// The same thing the audit remembers per conversation: a keyed digest, so the
@@ -229,6 +396,8 @@ struct Replay {
     empty: usize,
     judged: usize,
     flagged_turns: usize,
+    red_turns: usize,
+    spotter_asked: usize,
     unreadable: usize,
     by_rule: BTreeMap<String, usize>,
     by_kind: BTreeMap<String, usize>,
@@ -257,7 +426,8 @@ impl Replay {
         println!("  nothing stored  {} (redacted, or content logging off)", self.unstored);
         println!("  nothing new     {} (already judged in this conversation)", self.empty);
         println!("unreadable lines  {}", self.unreadable);
-        println!("turns flagged     {}", self.flagged_turns);
+        println!("turns flagged     {} ({} red)", self.flagged_turns, self.red_turns);
+        println!("spotter asked     {} tool results", self.spotter_asked);
         println!("flags             {} confirmed · {} watch", self.confirmed, self.watches);
         if self.by_kind.is_empty() {
             println!("kinds             none");

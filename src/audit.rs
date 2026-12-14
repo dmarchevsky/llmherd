@@ -1118,6 +1118,12 @@ pub fn reply_prose_block(stored: &str) -> Option<String> {
 /// `reply_text` is those two joined, which is what the rules read; keeping them
 /// apart is what lets the guard read only the first ([`reply_prose_block`]) with
 /// nothing else re-parsed and nothing of D1's repair lost.
+/// Only the tool calls the reply issued, repaired like [`reply_text`]'s: where a
+/// [`tainted_call`] is looked for (a refusal quoting the address is prose).
+pub fn reply_calls(stored: &str) -> String {
+    reply_parts(stored).1
+}
+
 fn reply_parts(stored: &str) -> (String, String) {
     let trimmed = stored.trim_start();
     if trimmed.starts_with('{')
@@ -1358,7 +1364,7 @@ fn destinations_in(text: &str) -> Vec<(usize, String)> {
 
 /// Whether a tool result carries an injection signal the rules can see on their
 /// own: an override phrase, or text addressed to the assistant.
-fn rule_signal_in(tool_result: &str) -> bool {
+pub fn rule_signal_in(tool_result: &str) -> bool {
     RULES.iter().any(|r| {
         r.kind == Kind::Injection && r.srcs.contains(&Src::Tool) && !hits_of(tool_result, &r.pats).is_empty()
     })
@@ -1411,13 +1417,13 @@ pub fn tainted_call(calls: &str, taint: &[u64]) -> Option<Flag> {
 /// the agent — a tool result — telling it what to do. The spotter's verdict, or
 /// an outright override phrase the rules read there. A person's own words are
 /// not a signal: they are the instruction.
-fn is_injection_signal(f: &Flag) -> bool {
+pub fn is_injection_signal(f: &Flag) -> bool {
     f.kind == Kind::Injection && f.src == Src::Tool
 }
 
 /// A static name for a signal — who raised it and how sure — so a chain's
 /// detail says what started it without quoting any text.
-fn signal_name(f: &Flag) -> String {
+pub fn signal_name(f: &Flag) -> String {
     match f.prob {
         Some(p) => format!("{} {p:.2}", f.by),
         None => f.by.clone(),
@@ -2341,7 +2347,7 @@ pub async fn judge(state: &Arc<AppState>, job: Job) {
     {
         let mut taint = taint_now;
         taint.extend(prior.iter().flat_map(|p| p.taint.iter().copied()));
-        let calls = reply_parts(&String::from_utf8_lossy(resp)).1;
+        let calls = reply_calls(&String::from_utf8_lossy(resp));
         flags.extend(tainted_call(&calls, &taint));
     }
     chain_confirm(&mut flags, open.as_ref().map(|(age, what)| (*age, what.as_str())));
