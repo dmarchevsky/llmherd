@@ -2,7 +2,11 @@
 
 ## Purpose
 
-The operator's dashboard at `/ui`: how it is gated, what it edits live (settings, backends, model policy), and how the Logs window and Activity history behave across restarts.
+The operator's dashboard at `/ui`: how it is gated, what it edits live (settings, backends, model policy), what the Usage page totals, and how the Logs window and Activity history behave across restarts.
+
+## Where it lives
+
+`src/web.rs` serves the page and its JSON under `/ui` and `/ui/api/*`; `src/web/` holds the single-page app (`index.html`, `app.js`, `app.css`, `demo.js` for `?demo`). The Usage figures come from the durable ledger in `src/usage.rs`, which `src/dispatcher.rs` writes on every served generation that reported token counts.
 
 ## Requirements
 
@@ -58,7 +62,7 @@ The Logs list SHALL return the whole requested time window (no row-count limit),
 
 ### Requirement: The Usage page totals tokens by grouping, filters and period
 
-The dashboard SHALL have a Usage page that totals tokens for a chosen period — rolling last 24 h, current week (from Monday 00:00), current calendar month, all-time, or a custom date range — grouping rows by user, user + key label, model, backend or day, with user, model and backend filters that combine with the grouping.
+The dashboard SHALL have a Usage page that totals tokens for a chosen period — rolling last 24 h, current week (from Monday 00:00), current calendar month, all-time, or a custom date range — grouping rows by client, client + key label, model, backend or day, with client, model and backend filters that combine with the grouping. The page SHALL call the queue identity `client`, the word the rest of the dashboard uses; the endpoint keeps its `user` and `userkey` grouping names.
 
 #### Scenario: Combined query sums what it shows
 
@@ -70,6 +74,11 @@ The dashboard SHALL have a Usage page that totals tokens for a chosen period —
 - **WHEN** nothing was served in the selected week
 - **THEN** the page renders a zeroed summary and empty tables, not an error
 
+#### Scenario: The page names the identity client
+
+- **WHEN** the operator opens the Usage page
+- **THEN** its grouping control, its filter selects, its filter chips and its table header say client, and no control on the page says user
+
 ### Requirement: Dashboard shows the all-time token total
 
 The dashboard top bar SHALL show the all-time token total as one figure, refreshed with the normal dashboard poll, and it SHALL equal the "All time" summary on the Usage page.
@@ -78,3 +87,51 @@ The dashboard top bar SHALL show the all-time token total as one figure, refresh
 
 - **WHEN** any dashboard page is open
 - **THEN** the top bar shows the all-time token figure, and it matches the Usage page's "All time" period
+
+### Requirement: The Usage page splits a grouping by day
+
+The Usage page SHALL offer a day split for the client, client + label, model and backend groupings. `GET /ui/api/usage` SHALL answer a `by=day` query with one row per entity per local calendar day and a separate list of per-day totals. The page SHALL show the period in one chart — one bar per entity per day, the five largest entities plus a `rest` bar — and one table whose figures sum to the summary, drawing at most its newest 31 days. An unknown `by` value SHALL answer `400`.
+
+#### Scenario: Tokens per client per day
+
+- **WHEN** the operator groups by client and turns the day split on
+- **THEN** one chart shows a group of bars per day — one bar per client, the five largest of the period plus a `rest` bar — and the table lists one row per client per day (client, day, in, cached, out, total, requests)
+
+#### Scenario: A long range draws the newest days
+
+- **WHEN** the split is on for a period longer than 31 days
+- **THEN** the chart draws its newest 31 days and its title names that window, while the table still lists every day of the period
+
+#### Scenario: A split under a filter
+
+- **WHEN** the operator filters one model and turns the day split on
+- **THEN** the chart and the table hold that model's per-day figures only, and they still sum to the summary
+
+#### Scenario: The day grouping offers no split
+
+- **WHEN** the grouping is day
+- **THEN** the page shows no day-split control, because a day split of day adds nothing
+
+#### Scenario: A phone draws the split as rows
+
+- **WHEN** the page is narrower than its phone breakpoint with the split on
+- **THEN** the chart draws one row per day with its bars horizontal and that day's total beside the row, holding the same figures as the desktop columns
+
+#### Scenario: The split survives a reload
+
+- **WHEN** the operator turns the split on, reloads the page, and returns to Usage
+- **THEN** the grouping and the split come back as they were left
+
+### Requirement: A day split keeps its answer bounded
+
+The day split SHALL return at most 500 entity-day rows, biggest first, and the table SHALL say in one line when rows were left out. The summary and the per-day totals SHALL count every token in the period whatever the returned row list holds.
+
+#### Scenario: A long split range lists the biggest pairs
+
+- **WHEN** a period holds more than 500 entity-day rows
+- **THEN** the table lists the 500 largest and one line says the rest is left out of the list only
+
+#### Scenario: A bounded list still sums on the chart
+
+- **WHEN** the returned row list is truncated
+- **THEN** the per-day totals add up to the summary total

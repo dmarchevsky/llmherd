@@ -85,13 +85,18 @@
       <div class="page-tools" id="us-tools">
         <span class="dim us-lab">Group by</span>
         <div class="seg" id="us-group" role="radiogroup" aria-label="Group by">
-          <label><input type="radio" name="us-group" value="user"><span>User</span></label>
-          <label><input type="radio" name="us-group" value="userkey"><span>User + label</span></label>
+          <label><input type="radio" name="us-group" value="user"><span>Client</span></label>
+          <label><input type="radio" name="us-group" value="userkey"><span>Client + label</span></label>
           <label><input type="radio" name="us-group" value="model"><span>Model</span></label>
           <label><input type="radio" name="us-group" value="backend"><span>Backend</span></label>
           <label><input type="radio" name="us-group" value="day"><span>Day</span></label>
         </div>
-        <select id="us-user" aria-label="User filter"></select>
+        <span class="dim us-lab" id="us-split-lab">Split by</span>
+        <div class="seg" id="us-split" role="radiogroup" aria-label="Split by">
+          <label><input type="radio" name="us-split" value=""><span>Nothing</span></label>
+          <label><input type="radio" name="us-split" value="day"><span>Day</span></label>
+        </div>
+        <select id="us-user" aria-label="Client filter"></select>
         <select id="us-model" aria-label="Model filter"></select>
         <select id="us-backend" aria-label="Backend filter"></select>
         <span class="us-chips" id="us-chips"></span>

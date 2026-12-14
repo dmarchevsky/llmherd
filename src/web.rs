@@ -1805,13 +1805,15 @@ async fn toggle_model(
 
 // ------------------------------------------------------------------ usage
 
-/// Query for `GET /ui/api/usage`: period + grouping + exact-match filters.
+/// Query for `GET /ui/api/usage`: period + grouping + optional day split +
+/// exact-match filters.
 #[derive(Deserialize)]
 struct UsageQuery {
     period: Option<String>,
     from: Option<String>,
     to: Option<String>,
     group: Option<String>,
+    by: Option<String>,
     user: Option<String>,
     model: Option<String>,
     backend: Option<String>,
@@ -1823,6 +1825,10 @@ struct UsageWindowView {
     kind: String,
     from_ms: u64,
     to_ms: u64,
+    /// The split as served (`day`), absent when there was none — so the page
+    /// mirrors what the endpoint actually answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split: Option<String>,
 }
 
 /// One total: the summary, or one row. `total` is input + output; `cached`
@@ -1839,11 +1845,27 @@ struct UsageTotalView {
 #[derive(Serialize)]
 struct UsageRowView {
     label: String,
+    /// The row's local day (`YYYY-MM-DD`) when the query split by day; absent
+    /// when it did not, so an unsplit answer keeps the shape it always had.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    sub: String,
     input: u64,
     cached: u64,
     output: u64,
     total: u64,
     requests: u64,
+}
+
+fn usage_row_view(r: crate::usage::Row) -> UsageRowView {
+    UsageRowView {
+        label: r.label,
+        sub: r.sub,
+        input: r.counts.input,
+        cached: r.counts.cached,
+        output: r.counts.output,
+        total: r.counts.total(),
+        requests: r.counts.requests,
+    }
 }
 
 /// The distinct filter values the ledger holds (for the page's selects).
@@ -1859,6 +1881,14 @@ struct UsageView {
     window: UsageWindowView,
     totals: UsageTotalView,
     rows: Vec<UsageRowView>,
+    /// Per-day totals for the period, oldest first — answered only to a split
+    /// query, and complete whatever `rows` holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    days: Option<Vec<UsageRowView>>,
+    /// How many entity-day rows the period holds, when a split answered: more
+    /// than `rows` holds means the list shows the biggest ones only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rows_total: Option<usize>,
     options: UsageOptionsView,
 }
 
@@ -1872,13 +1902,13 @@ fn usage_total_view(c: &crate::usage::Counts) -> UsageTotalView {
     }
 }
 
-/// The Usage page's one endpoint: totals for one (period, group, filters).
-/// Unknown period/group or a custom range without both dates is a `400`.
+/// The Usage page's one endpoint: totals for one (period, group, split, filters).
+/// Unknown period/group/split or a custom range without both dates is a `400`.
 async fn usage_api(
     State(state): State<Arc<AppState>>,
     Query(q): Query<UsageQuery>,
 ) -> Result<Json<UsageView>, ApiError> {
-    use crate::usage::{Filters, Group, Period, PeriodKind};
+    use crate::usage::{Filters, Group, Period, PeriodKind, Split};
     let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, m);
     let period_name = q.period.as_deref().unwrap_or("month");
     let kind = match period_name {
@@ -1901,32 +1931,32 @@ async fn usage_api(
     let period = Period::of(&kind, crate::stats::now_ms()).map_err(bad)?;
     let group = Group::parse(q.group.as_deref().unwrap_or("user"))
         .ok_or_else(|| bad("unknown group".into()))?;
+    let split = Split::parse(q.by.as_deref().unwrap_or(""))
+        .ok_or_else(|| bad(format!("unknown split {:?}", q.by.as_deref().unwrap_or(""))))?;
     let pick = |v: Option<String>| v.filter(|s| !s.is_empty());
     let filters = Filters {
         user: pick(q.user),
         model: pick(q.model),
         backend: pick(q.backend),
     };
-    let t = state.usage.totals(group, &filters, &period);
+    let t = state.usage.totals(group, split, &filters, &period);
+    // The day grouping has nothing to split, so `totals()` answers it plain.
+    // The window names a split only when the answer carries one.
+    let split_name = match (split, group) {
+        (Split::Day, Group::Day) | (Split::None, _) => None,
+        (Split::Day, _) => Some("day".to_string()),
+    };
     Ok(Json(UsageView {
         window: UsageWindowView {
             kind: period_name.to_string(),
             from_ms: period.hour_from_ms,
             to_ms: period.hour_to_ms,
+            split: split_name.clone(),
         },
         totals: usage_total_view(&t.counts),
-        rows: t
-            .rows
-            .into_iter()
-            .map(|r| UsageRowView {
-                label: r.label,
-                input: r.counts.input,
-                cached: r.counts.cached,
-                output: r.counts.output,
-                total: r.counts.total(),
-                requests: r.counts.requests,
-            })
-            .collect(),
+        rows: t.rows.into_iter().map(usage_row_view).collect(),
+        days: split_name.as_ref().map(|_| t.days.into_iter().map(usage_row_view).collect()),
+        rows_total: split_name.as_ref().map(|_| t.rows_total),
         options: UsageOptionsView {
             users: t.users,
             models: t.models,
@@ -2238,6 +2268,7 @@ mod tests {
         for q in [
             "period=nope",
             "group=nope",
+            "by=nope",
             "period=custom",
             "period=custom&from=2999-01-02&to=2999-01-01",
             "period=custom&from=yesterday&to=2999-01-01",
@@ -2246,6 +2277,100 @@ mod tests {
             assert_eq!(status, 400, "{q} must be refused: {body}");
             assert!(body["error"].is_string());
         }
+    }
+
+    /// `by=day` answers one row per entity per day, plus the per-day totals and
+    /// the split it served. An unsplit query keeps the shape it always had.
+    #[tokio::test]
+    async fn usage_api_answers_the_day_split() {
+        let state = test_state();
+        let now = crate::stats::now_ms();
+        let old = now - 60 * 86_400_000;
+        for (at, user, input) in [(now, "alice", 100u64), (now, "bob", 40), (old, "alice", 700)] {
+            state.usage.record(
+                at,
+                user,
+                "none",
+                "qwen",
+                "b:1",
+                crate::usage::Counts {
+                    input,
+                    cached: input / 2,
+                    output: input / 10,
+                    requests: 1,
+                },
+            );
+        }
+        let base = serve(state).await;
+        let c = http();
+        let get = |q: &'static str| {
+            let c = c.clone();
+            let base = base.clone();
+            async move {
+                let r = c
+                    .get(format!("{base}/ui/api/usage?{q}"))
+                    .basic_auth("admin", Some("pw"))
+                    .send()
+                    .await
+                    .unwrap();
+                let status = r.status();
+                let body: serde_json::Value = r.json().await.unwrap();
+                (status, body)
+            }
+        };
+
+        let (status, j) = get("period=all&group=user&by=day").await;
+        assert_eq!(status, 200);
+        assert_eq!(j["window"]["split"], "day");
+        assert_eq!(j["totals"]["input"], 840);
+        let rows = j["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3, "alice on two days plus bob on one");
+        assert_eq!(rows[0]["label"], "alice");
+        assert_eq!(rows[0]["total"], 770, "the older day first, as a timeline");
+        assert!(rows[0]["sub"].is_string(), "every split row names its day");
+        assert_eq!(rows[2]["label"], "bob");
+        assert_eq!(rows[2]["sub"], rows[1]["sub"], "one day per row keeps its order");
+
+        let days = j["days"].as_array().unwrap();
+        assert_eq!(days.len(), 2);
+        assert!(days[0].get("sub").is_none(), "a day row needs no second dimension");
+        let day_sum: u64 = days.iter().map(|d| d["total"].as_u64().unwrap()).sum();
+        let row_sum: u64 = rows.iter().map(|d| d["total"].as_u64().unwrap()).sum();
+        assert_eq!(day_sum, row_sum, "the days and the rows are the same money");
+        assert_eq!(
+            day_sum,
+            j["totals"]["total"].as_u64().unwrap(),
+            "and both sum to the summary"
+        );
+        assert_eq!(j["rows_total"], 3);
+
+        // Day grouping split by day is the same answer twice: the page hides the
+        // control, and a hand-made query is told no split was served.
+        let (status, j) = get("period=all&group=day&by=day").await;
+        assert_eq!(status, 200);
+        assert!(
+            j["window"].get("split").is_none(),
+            "the answer carries no second dimension to name"
+        );
+        assert!(j.get("days").is_none(), "a plain answer has no day list");
+        assert!(j.get("rows_total").is_none(), "nor a bound to report");
+        assert!(
+            j["rows"].as_array().unwrap().iter().all(|r| r.get("sub").is_none()),
+            "and no row names a day it did not ask for"
+        );
+
+        // A split under a filter answers the filtered money only.
+        let (_, j) = get("period=all&group=user&by=day&user=bob").await;
+        assert_eq!(j["totals"]["input"], 40);
+        assert_eq!(j["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(j["days"].as_array().unwrap().len(), 1);
+
+        // No split, no second dimension anywhere in the answer.
+        let (_, j) = get("period=all&group=user").await;
+        assert!(j["window"].get("split").is_none());
+        assert!(j["rows"][0].get("sub").is_none());
+        assert!(j.get("days").is_none());
+        assert!(j.get("rows_total").is_none());
     }
 
     #[tokio::test]

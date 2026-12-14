@@ -3,6 +3,32 @@
 All notable changes to this fork of [ollamaMQ](https://github.com/Chleba/ollamaMQ)
 since upstream `v0.5.0`.
 
+## v0.33.2 — 2026-12-13
+
+### Added
+
+- **The Usage page can split any grouping by day.** **Split by** adds the
+  second dimension to *Client*, *Client + label*, *Model* or *Backend*: one
+  figure per entity per local calendar day. One chart holds it — a group of
+  stacked bars per day, the five biggest entities of the period in that order
+  plus a pale **rest** bar for everyone below them, so the drawn bars add up to
+  the day. Every bar carries its entity's name: written under the bar on a
+  display, printed at its left on a phone, where the same groups lie down as
+  one row per day with that day's total at the right. Colour keeps its usual
+  meaning — cached · new input · output — and every bar shares one scale. The
+  table gains a **Day** column. The chart draws the newest 31 days, and a split
+  answer carries at most the 500 largest entity-day pairs and says how many the
+  query matched; the summary and the day totals always count every token.
+  `GET /ui/api/usage` takes `by=day` and answers `window.split`, `rows[].sub`,
+  `days` and `rows_total`; an answer without `by` is unchanged.
+
+### Changed
+
+- **The Usage page calls the queue identity a client.** The grouping reads
+  *Client* and *Client + label* and the filter reads *All clients*, the way the
+  Clients page and the metrics name it. The endpoint keeps `group=user|userkey`
+  and the `user` filter, so scripts are unaffected.
+
 ## v0.33.1 — 2026-12-13
 
 ### Fixed

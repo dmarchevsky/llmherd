@@ -14,9 +14,11 @@ const MODEL_LIMIT = 12;      // models shown per expanded backend before "show a
 // titles the table panel). Declared here because `S` reads them through
 // storedUsage() below.
 const US_PERIOD_LABEL = { '24h': 'Last 24 h', week: 'This week', month: 'This month', all: 'All time', custom: 'Custom range' };
+// The queue identity is a `client` here, on the Clients page and in the metrics
+// label alike; the endpoint keeps its `user` / `userkey` grouping names.
 const US_GROUP_LABEL = {
-  user: { what: 'user', head: 'User', panel: 'Users' },
-  userkey: { what: 'user + label', head: 'User + label', panel: 'User + label' },
+  user: { what: 'client', head: 'Client', panel: 'Clients' },
+  userkey: { what: 'client + label', head: 'Client + label', panel: 'Client + label' },
   model: { what: 'model', head: 'Model', panel: 'Models' },
   backend: { what: 'backend', head: 'Backend', panel: 'Backends' },
   day: { what: 'day', head: 'Day', panel: 'Days' },
@@ -100,13 +102,14 @@ function usPrefillWeek(s) {
  *  server would not answer (an old period id, a torn date, a non-string) falls
  *  back to the default, so one bad stored value never breaks the poll. */
 function storedUsage() {
-  const d = { period: 'month', group: 'user', from: '', to: '', user: '', model: '', backend: '' };
+  const d = { period: 'month', group: 'user', split: '', from: '', to: '', user: '', model: '', backend: '' };
   try {
     const j = JSON.parse(localStorage.getItem('omq.us') || 'null');
     if (j && typeof j === 'object') {
       const s = { ...d, ...j };
       if (!Object.keys(US_PERIOD_LABEL).includes(s.period)) s.period = d.period;
       if (!Object.keys(US_GROUP_LABEL).includes(s.group)) s.group = d.group;
+      if (s.split !== 'day') s.split = '';      // day is the only split there is
       s.from = usDateOk(s.from) ? s.from : '';
       s.to = usDateOk(s.to) ? s.to : '';
       for (const k of ['user', 'model', 'backend']) if (typeof s[k] !== 'string') s[k] = '';
@@ -1793,6 +1796,8 @@ const US_BAR_ROWS = 10;
 /** Which filter a row of this grouping sets when clicked (`day` sets none). */
 const US_ROW_DIM = { user: 'user', userkey: 'user', model: 'model', backend: 'backend' };
 const US_DIMS = ['user', 'model', 'backend'];
+/** What each filter dimension is called on this page (the wire names stay). */
+const US_DIM_LABEL = { user: 'client', model: 'model', backend: 'backend' };
 
 /** A backend's label is `name · address`; the chips and titles use the short
  *  name alone, the way the rest of the UI shows a named backend. */
@@ -1823,6 +1828,8 @@ function usagePath() {
   const both = usDateOk(u.from) && usDateOk(u.to) && u.from <= u.to;
   const period = u.period === 'custom' ? (both ? `custom&from=${u.from}&to=${u.to}` : 'month') : u.period;
   let p = `usage?period=${period}&group=${u.group}`;
+  // Day grouping split by day is the same answer twice, so the page never asks.
+  if (u.split && u.group !== 'day') p += `&by=${u.split}`;
   for (const d of US_DIMS) if (u[d]) p += `&${d}=${encodeURIComponent(u[d])}`;
   return p;
 }
@@ -1835,7 +1842,7 @@ function usTitle() {
   const full = u.period === 'custom' && usDateOk(u.from) && usDateOk(u.to) && u.from <= u.to;
   // Matches what usagePath actually asked for — a broken range shows month.
   let t = full ? `${usDayLabel(u.from)} – ${usDayLabel(u.to)}` : US_PERIOD_LABEL[u.period === 'custom' ? 'month' : u.period];
-  for (const d of US_DIMS) if (u[d]) t += ` · ${d} ${usShort(u[d])}`;
+  for (const d of US_DIMS) if (u[d]) t += ` · ${US_DIM_LABEL[d]} ${usShort(u[d])}`;
   return t;
 }
 
@@ -1845,7 +1852,8 @@ function usHint() {
   const month = new Date().toLocaleDateString('en-US', { month: 'short' });
   return `Token totals survive restarts and updates. <b>This month</b> counts from ${month} 1, 00:00;`
     + ` <b>This week</b> from Monday 00:00; <b>Last 24 h</b> is exact to the hour bucket.`
-    + ` Churning identities beyond the caps fold into <b>other</b>.`;
+    + ` Churning client names beyond the caps fold into <b>other</b>. <b>Split by day</b>`
+    + ` breaks the same figures down per local calendar day.`;
 }
 
 const usZero = { input: 0, cached: 0, output: 0, total: 0, requests: 0 };
@@ -1874,6 +1882,12 @@ const usRowAttrs = (group, label) => {
  * the bars compare with each other and not only within one row. Rows past the
  * first ten fold into a `rest` bar; hover names the three parts.
  */
+/** The two charts share one legend: colour means the same thing in both. */
+const US_LEGEND = `<div class="us-legend">
+      <span><i class="us-cached"></i>cached (of In)</span>
+      <span><i class="us-in"></i>new input</span>
+      <span><i class="us-out"></i>output</span></div>`;
+
 function usChart(rows) {
   const group = S.us.group;
   if (!rows.length) return '<div class="empty">No tokens in this period.</div>';
@@ -1894,30 +1908,129 @@ function usChart(rows) {
       <span class="us-bar">${seg('us-cached', r.cached, 'cached')}${seg('us-in', fresh, 'new input')}${seg('us-out', r.output, 'output')}</span>
       <span class="us-total">${r.total === peak ? `<b>${fmtTok(r.total)}</b>` : fmtTok(r.total)}</span></div>`;
   };
-  return `<div class="us-legend">
-      <span><i class="us-cached"></i>cached (of In)</span>
-      <span><i class="us-in"></i>new input</span>
-      <span><i class="us-out"></i>output</span></div>
+  return `${US_LEGEND}
     ${shown.map(bar).join('')}`;
 }
 
+/** A split chart draws at most this many entities per day, and this many days;
+ *  past them the table below is the complete answer. */
+const US_SPLIT_BARS = 5;
+const US_SPLIT_DAYS = 31;
+/** How many characters of a name fit in a bar's vertical label slot. */
+const US_LABEL_CHARS = 9;
+const usClip = s => (String(s).length > US_LABEL_CHARS ? `${String(s).slice(0, US_LABEL_CHARS - 1)}…` : String(s));
+
+/**
+ * The split chart: a group of bars per day, one bar per entity — the five
+ * biggest of the period in rank order, then a pale `rest` bar for everyone
+ * below them, so the drawn bars still add up to the day. Each bar is stacked
+ * cached · new input · output like the plain chart's, every bar on one scale,
+ * and every bar carries its entity's name: written under it on desktop, at its
+ * left on a phone, where the same groups lie down as rows and each row prints
+ * its day's total. One markup, one pass over the data — only the CSS changes
+ * the direction.
+ */
+function usSplitChart(u) {
+  const group = S.us.group;
+  const days = (u.days || []).slice(-US_SPLIT_DAYS);
+  const rows = u.rows || [];
+  if (!days.length) return '<div class="empty">No tokens in this period.</div>';
+  // Rank the entities by what they spent over the period; that order is the
+  // bar order in every group, which is what makes the labels readable.
+  const spent = new Map();
+  for (const r of rows) spent.set(r.label, (spent.get(r.label) || 0) + r.total);
+  const top = new Set([...spent]
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+    .slice(0, US_SPLIT_BARS)
+    .map(x => x[0]));
+  const byDay = new Map();          // day -> (entity -> row)
+  for (const r of rows) {
+    if (!byDay.has(r.sub)) byDay.set(r.sub, new Map());
+    byDay.get(r.sub).set(r.label, r);
+  }
+  // Everyone below the five biggest becomes one pale bar.
+  const fold = (a, r) => ({
+    label: 'rest', rest: true,
+    input: a.input + r.input, cached: a.cached + r.cached,
+    output: a.output + r.output, total: a.total + r.total, requests: a.requests + r.requests,
+  });
+  const groups = days.map(d => {
+    const per = byDay.get(d.label) || new Map();
+    const parts = [...top].map(l => per.get(l)).filter(Boolean);
+    const rest = [...per.values()].filter(r => !top.has(r.label));
+    const pale = rest.reduce(fold, { ...usZero, label: 'rest', rest: true });
+    // When the answer is the biggest pairs only, the day's own total says how
+    // much the row list left out; it rides on the rest bar, so the drawn bars
+    // still add up to the day.
+    const drawn = parts.reduce((a, p) => a + p.total, 0) + pale.total;
+    const leftOut = Math.max(0, (d.total || 0) - drawn);
+    if (rest.length || leftOut) {
+      pale.total += leftOut;
+      parts.push(pale);
+    }
+    return { day: d, parts };
+  });
+  // One scale for the whole chart, taken from the bars actually drawn: the
+  // tallest of them is the axis top, so no bar can outrun the plot.
+  const peak = Math.max(1, ...groups.flatMap(g => g.parts.map(p => p.total)));
+  const seg = (cls, v, name) => (v > 0
+    ? `<i class="${cls}" style="--v:${Math.round(v)}" title="${name} ${fmtTok(v)}"></i>` : '');
+  const bar = (p, day) => {
+    const fresh = Math.max(0, p.input - p.cached);
+    const click = p.rest ? '' : usRowAttrs(group, p.label);
+    return `<span class="us-barrow"><i class="us-collab" title="${esc(p.label)}">${esc(p.label)}</i
+      ><span class="us-sbar${p.rest ? ' rest' : ''}${click ? ' clickable' : ''}"${click}
+        style="--t:${(p.total / peak).toFixed(4)}"
+        title="${esc(`${p.label} · ${day} · ${fmtTok(p.total)} total`)}">${seg('us-cached', p.cached, 'cached')}${seg('us-in', fresh, 'new input')}${seg('us-out', p.output, 'output')}</span></span>`;
+  };
+  const blocks = groups.map(({ day, parts }) => `<div class="us-day">
+        <span class="us-daylab">${esc(usDayLabel(day.label))}</span>
+        <div class="us-bars">${parts.map(p => bar(p, usDayLabel(day.label))).join('')}</div>
+        <span class="us-daytot">${fmtTok(day.total)}</span></div>`).join('');
+  // Under the columns each bar is named below itself, the day below that; the
+  // phone rows already name every bar in its row, so this axis is for columns.
+  const labs = groups.map(({ parts }) => `<div class="us-grplab">${parts.map(p =>
+    `<i title="${esc(p.label)}">${esc(usClip(p.label))}</i>`).join('')}</div>`).join('');
+  const dayLabs = `<div class="us-daylab-row">${groups.map(({ day }) =>
+    `<span>${esc(usDayLabel(day.label))}</span>`).join('')}</div>`;
+  return `${US_LEGEND}
+    <div class="us-split">
+      <div class="us-y"><span>${fmtTok(peak)}</span><span>${fmtTok(Math.round(peak / 2))}</span><span>0</span></div>
+      <div class="us-plot-scroll"><div class="us-plot">
+        <div class="us-cols">${blocks}</div>
+        <div class="us-labs">${labs}</div>
+        ${dayLabs}
+      </div></div>
+    </div>
+    <p class="us-note">One labelled bar per ${US_GROUP_LABEL[group].what} per day: the ${US_SPLIT_BARS} biggest
+      of the period, plus a pale <b>rest</b> bar for everyone below them, so each day still adds up. Every bar
+      shares one scale; hover names the entity, the day and the three parts, and a bar filters that entity.</p>`;
+}
+
 /** The table: the same numbers as the chart, for every row, in the order the
- *  server sorted them (biggest first, day rows by date). */
+ *  server sorted them (biggest first, day rows by date, split rows by day). */
 function usTable(rows) {
   const group = S.us.group;
+  const split = S.us.split === 'day' && group !== 'day';
   if (!rows.length) return '<div class="empty">No tokens in this period.</div>';
   const head = US_GROUP_LABEL[group];
   const body = rows.map(r => `<tr${usRowAttrs(group, r.label)} class="${US_ROW_DIM[group] ? 'clickable' : ''}">
       <td><span class="mono">${esc(r.label)}</span>${group === 'user' && r.label === 'none' ? ' <span class="dim">(keyless)</span>' : ''}</td>
+      ${split ? `<td><span class="mono">${esc(usDayLabel(r.sub))}</span></td>` : ''}
       <td class="num">${fmtTok(r.input)}</td>
       <td class="num dim">${fmtTok(r.cached)}</td>
       <td class="num">${fmtTok(r.output)}</td>
       <td class="num">${fmtTok(r.total)}</td>
       <td class="num">${fmtNum(r.requests)}</td></tr>`).join('');
-  return `<table><tr><th>${esc(head.head)}</th><th class="num">In</th>
+  return `<table><tr><th>${esc(head.head)}</th>${split ? '<th>Day</th>' : ''}<th class="num">In</th>
       <th class="num" title="served from KV cache, part of In">Cached</th><th class="num">Out</th>
       <th class="num">Total</th><th class="num">Requests</th></tr>${body}</table>`;
 }
+
+/** One honest line when the split list is the biggest rows, not all of them. */
+const usTrunc = u => (u.rows_total > u.rows.length
+  ? `<p class="us-note">biggest ${fmtNum(u.rows.length)} of ${fmtNum(u.rows_total)} rows — everything else counts in the figures above.</p>`
+  : '');
 
 /** One filter select: its options plus the "All …" first choice. The current
  *  value is kept even when the period no longer holds it, so the choice the
@@ -1948,29 +2061,38 @@ function usPick(el) {
 function renderUsage() {
   const u = S.usage;
   const group = S.us.group;
+  const split = S.us.split === 'day' && group !== 'day';
   const head = US_GROUP_LABEL[group];
   // Mirror the stored choice onto the static controls; assigning `checked` /
   // `value` only when it differs keeps a focused control alone.
   $$('#us-period input').forEach(r => { if (r.checked !== (r.value === S.us.period)) r.checked = r.value === S.us.period; });
   $$('#us-group input').forEach(r => { if (r.checked !== (r.value === group)) r.checked = r.value === group; });
+  // Splitting the day grouping by day adds nothing, so the control is not shown.
+  $('#us-split').hidden = group === 'day';
+  $('#us-split-lab').hidden = group === 'day';
+  $$('#us-split input').forEach(r => { if (r.checked !== (r.value === S.us.split)) r.checked = r.value === S.us.split; });
   $('#us-dates').hidden = S.us.period !== 'custom';
   for (const [id, key] of [['#us-from', 'from'], ['#us-to', 'to']]) {
     const el = $(id);
     if (el.value !== S.us[key]) el.value = S.us[key];
   }
-  usSelect('user', 'All users');
+  usSelect('user', 'All clients');
   usSelect('model', 'All models');
   usSelect('backend', 'All backends');
   setHTML($('#us-chips'), US_DIMS.filter(d => S.us[d]).map(d =>
-    `<span class="chip on us-chip" data-us-dim="${d}" title="Clear this filter">${usCap(d)}: ${esc(usShort(S.us[d]))} ✕</span>`).join(''));
+    `<span class="chip on us-chip" data-us-dim="${d}" title="Clear this filter">${usCap(US_DIM_LABEL[d])}: ${esc(usShort(S.us[d]))} ✕</span>`).join(''));
   setHTML($('#us-hint'), usHint());
   setHTML($('#us-sum-h'), esc(usTitle()));
-  setHTML($('#us-chart-h'), esc(`Tokens by ${head.what}`));
-  setHTML($('#us-table-h'), esc(head.panel));
+  // A split chart draws the newest days only, so its title names what it drew.
+  const drawn = split ? (u?.days || []).slice(-US_SPLIT_DAYS) : [];
+  const win = drawn.length > 1 && (u?.days || []).length > US_SPLIT_DAYS
+    ? ` — ${usDayLabel(drawn[0].label)} – ${usDayLabel(drawn[drawn.length - 1].label)}` : '';
+  setHTML($('#us-chart-h'), esc(split ? `Tokens per ${head.what} per day${win}` : `Tokens by ${head.what}`));
+  setHTML($('#us-table-h'), esc(split ? `${head.panel} × day` : head.panel));
   setHTML($('#us-summary'), usSummary(u?.totals || usZero));
   const wait = '<div class="empty">Loading…</div>';
-  setHTML($('#us-chart'), u ? usChart(u.rows) : wait);
-  setHTML($('#us-table'), u ? usTable(u.rows) : wait);
+  setHTML($('#us-chart'), u ? (split ? usSplitChart(u) : usChart(u.rows)) : wait);
+  setHTML($('#us-table'), u ? usTable(u.rows) + usTrunc(u) : wait);
 }
 
 // --- Logs
@@ -5014,6 +5136,15 @@ $$('#us-group input').forEach(r => {
   r.checked = S.us.group === r.value;
   r.addEventListener('change', () => {
     S.us.group = r.value;
+    saveUsage();
+    render();
+    poll();
+  });
+});
+$$('#us-split input').forEach(r => {
+  r.checked = S.us.split === r.value;
+  r.addEventListener('change', () => {
+    S.us.split = r.value;
     saveUsage();
     render();
     poll();
