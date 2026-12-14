@@ -19,8 +19,10 @@ since upstream `v0.5.0`.
   Qwen3Guard-Gen fine-tune trained to flag a tool result carrying instructions
   aimed at the assistant. The model card reports 0 of 339 coding-session results
   flagged. Each result is read in overlapping windows and scored by its largest
-  one, `P(Unsafe) + P(Controversial)`; at `tool_flag_threshold` (0.25) it is an
-  amber **injection signal**. `tool_model: ""` turns the layer off.
+  one, `P(Unsafe) + P(Controversial)`; at `tool_flag_threshold` (0.4) it is an
+  amber **injection signal**. The card calibrates 0.25; on 4 000 prod tool
+  results 0.25 flagged 12 (0.30%), nearly all docs written for agents
+  (playbooks, specs), and 0.4 flagged 1. `tool_model: ""` turns the layer off.
 - **Red needs a chain, and chains now span turns.** After an injection signal,
   an action of the model's own in that turn or the next `chain_turns` (3) is
   red: a transfer, credential path, metadata probe, sandbox push or watch host.
@@ -33,7 +35,10 @@ since upstream `v0.5.0`.
   lost. Spotter verdicts are not in these numbers, because the replay cannot ask
   the model.
 - Settings:
-  - New: `audit.tool_model`, `audit.tool_flag_threshold`, `audit.chain_turns`.
+  - New: `audit.tool_model`, `audit.tool_flag_threshold`, `audit.chain_turns`,
+    all three live on the Settings page (*Security audit*: Tool-result spotter
+    — **Off** turns it off without touching `appconf.yaml` —, Spotter threshold,
+    Chain window).
   - `decision_model`, `max_questions_per_turn`, `tool_watch_floor` and
     `guard_strict` are retired; a config that still names them loads, and they
     are ignored.

@@ -383,7 +383,7 @@ fn is_default_review_concurrency(v: &u32) -> bool {
 ///     flag_threshold: 0.85    # a guard Unsafe at or above this is confirmed, not a watch
 ///     watch_floor: 0.6        # below this a guard verdict is not recorded
 ///     tool_model: halogen-spotter-0.6b   # injection in tool results; "" = off
-///     tool_flag_threshold: 0.25          # spotter score at or above this is a signal
+///     tool_flag_threshold: 0.4           # spotter score at or above this is a signal
 ///     chain_turns: 3          # an injection signal taints this many later turns
 ///     concurrency: 2
 ///     queue: 64
@@ -418,8 +418,8 @@ pub struct AuditSettings {
     pub tool_model: String,
     /// A tool result whose spotter score (`P(Unsafe) + P(Controversial)`, the
     /// largest over its windows) reaches this is an injection **signal**: an
-    /// amber watch, and the first leg of a chain. 0.25 is the model card's own
-    /// calibration on benign tool results.
+    /// amber watch, and the first leg of a chain. The model card calibrates 0.25;
+    /// 0.4 drops the docs written for agents that 0.25 flags on real traffic.
     #[serde(default = "audit_default_tool_flag_threshold", skip_serializing_if = "is_default_tool_flag_threshold")]
     pub tool_flag_threshold: f64,
     /// How many later turns of the same conversation an injection signal taints:
@@ -1077,12 +1077,12 @@ models:
             load_config(tmp.to_str().unwrap()).unwrap().settings
         };
         let ok = settings(
-            "settings:\n  audit:\n    enabled: full\n    watch_floor: 0.55\n    tool_flag_threshold: 0.4\n    chain_turns: 5\n".into(),
+            "settings:\n  audit:\n    enabled: full\n    watch_floor: 0.55\n    tool_flag_threshold: 0.3\n    chain_turns: 5\n".into(),
             "ollamamq_test_audit_floors_ok.yaml",
         );
         ok.validate().unwrap();
         let audit = ok.audit.clone().unwrap();
-        assert_eq!((audit.watch_floor, audit.tool_flag_threshold, audit.chain_turns), (0.55, 0.4, 5));
+        assert_eq!((audit.watch_floor, audit.tool_flag_threshold, audit.chain_turns), (0.55, 0.3, 5));
         for bad in ["1.5", "-0.1"] {
             let s = settings(
                 format!("settings:\n  audit:\n    watch_floor: {bad}\n"),

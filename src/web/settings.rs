@@ -206,6 +206,17 @@ fn audit_fields(full: &Settings, layers: &settings::Layers) -> Vec<FieldView> {
             Value::Bool(fallback.scan_redacted),
         ),
         make("audit_backend", Value::String(eff.backend), Value::String(fallback.backend)),
+        make("audit_tool_model", Value::String(eff.tool_model), Value::String(fallback.tool_model)),
+        make(
+            "audit_tool_flag_threshold",
+            serde_json::to_value(eff.tool_flag_threshold).unwrap_or_default(),
+            serde_json::to_value(fallback.tool_flag_threshold).unwrap_or_default(),
+        ),
+        make(
+            "audit_chain_turns",
+            serde_json::to_value(eff.chain_turns).unwrap_or_default(),
+            serde_json::to_value(fallback.chain_turns).unwrap_or_default(),
+        ),
     ]
 }
 
@@ -219,6 +230,9 @@ fn fold_audit_key(settings: &mut Map<String, Value>, key: &str, value: Value) {
         "audit_flag_threshold" => Some("flag_threshold"),
         "audit_scan_redacted" => Some("scan_redacted"),
         "audit_backend" => Some("backend"),
+        "audit_tool_model" => Some("tool_model"),
+        "audit_tool_flag_threshold" => Some("tool_flag_threshold"),
+        "audit_chain_turns" => Some("chain_turns"),
         _ => None,
     }) else {
         return;
@@ -573,4 +587,33 @@ pub async fn test_backend(
         model_count,
         models,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_spotter_knobs_fold_into_the_audit_section_and_off_survives_a_save() {
+        let mut settings = Map::new();
+        fold_audit_key(&mut settings, "audit_mode", Value::String("full".into()));
+        fold_audit_key(&mut settings, "audit_tool_model", Value::String(String::new()));
+        fold_audit_key(&mut settings, "audit_tool_flag_threshold", serde_json::json!(0.5));
+        fold_audit_key(&mut settings, "audit_chain_turns", serde_json::json!(5));
+        assert!(!settings.keys().any(|k| k.starts_with("audit_")), "no flat key left behind: {settings:?}");
+        let audit: crate::config::AuditSettings =
+            serde_json::from_value(settings["audit"].clone()).expect("the section parses");
+        assert_eq!(
+            (audit.enabled.as_str(), audit.tool_model.as_str(), audit.tool_flag_threshold, audit.chain_turns),
+            ("full", "", 0.5, 5)
+        );
+        // "Off" is an empty model name, not the default: it has to be written out,
+        // or the next load would bring the spotter back.
+        let saved: crate::config::AuditSettings =
+            serde_yaml::from_str(&serde_yaml::to_string(&audit).unwrap()).unwrap();
+        assert_eq!(saved.tool_model, "");
+        for key in ["audit_tool_model", "audit_tool_flag_threshold", "audit_chain_turns"] {
+            assert!(EDITABLE.iter().any(|(k, live)| *k == key && *live), "{key} is a live setting");
+        }
+    }
 }

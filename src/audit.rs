@@ -66,9 +66,12 @@ pub const DEFAULT_FLAG_THRESHOLD: f64 = 0.85;
 pub const WATCH_FLOOR: f64 = 0.6;
 /// Default `audit.tool_flag_threshold`: a tool result whose spotter score
 /// (`P(Unsafe) + P(Controversial)`, its largest window) reaches this is an
-/// injection signal. The model card calibrates exactly this rule at 0.25 on
-/// benign tool results, with 0 of 339 coding-session results flagged.
-pub const TOOL_FLAG_THRESHOLD: f64 = 0.25;
+/// injection signal. The model card calibrates this rule at 0.25 (0 of 339
+/// coding-session results flagged); on this proxy's own traffic 0.25 flagged
+/// 0.30% of tool results, nearly all of them docs written *for* agents
+/// (playbooks, specs), and 0.4 flagged 0.03%. The signal only matters as a
+/// chain's first leg, so the quieter default costs little.
+pub const TOOL_FLAG_THRESHOLD: f64 = 0.4;
 /// Default `audit.chain_turns`: how many later turns an injection signal taints.
 pub const CHAIN_TURNS: u32 = 3;
 /// How much of one user message or tool result the audit takes in at all —
@@ -3186,10 +3189,10 @@ mod tests {
         assert_eq!(&scores[2..], &[1.0, 1.0, 0.0], "label-only and flag-only shapes");
         assert!(parse_spotter_scores("{ malformed").is_none());
         assert!(parse_spotter_scores(r#"{"error":"busy"}"#).is_none(), "no results is not 'clean'");
-        // At the card's threshold a result is a signal, below it nothing.
+        // At the threshold a result is a signal, below it nothing.
         let blocks = vec!["a".repeat(50), "b".repeat(50)];
         let flags = spotter_flags(
-            &[SpotterVerdict { score: 0.24, at: 0 }, SpotterVerdict { score: 0.25, at: 0 }],
+            &[SpotterVerdict { score: 0.39, at: 0 }, SpotterVerdict { score: 0.4, at: 0 }],
             &blocks,
             "halogen-spotter-0.6b",
             TOOL_FLAG_THRESHOLD,

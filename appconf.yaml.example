@@ -137,7 +137,7 @@ settings:
   #                             # reads tool results for instructions aimed at
   #                             # the assistant (indirect injection); "" = off.
   #                             # It must be in the backend's HALOGEN_NPU_MODELS
-  #   tool_flag_threshold: 0.25 # spotter score (P(Unsafe)+P(Controversial),
+  #   tool_flag_threshold: 0.4  # spotter score (P(Unsafe)+P(Controversial),
   #                             # largest window) at or above which a tool
   #                             # result is an injection signal — always amber
   #   chain_turns: 3            # an action of the model's own (transfer,
