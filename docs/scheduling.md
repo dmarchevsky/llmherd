@@ -2,14 +2,14 @@
 
 [← Back to README](../README.md)
 
-How ollamaMQ decides which request runs next, and where.
+How llmherd decides which request runs next, and where.
 
 ## At a glance
 
 - **Multi-Backend Load Balancing**: Distribute requests across multiple Ollama or LM Studio instances using a **Least Connections + Round Robin** strategy. Automatically detects backend API type (Ollama `/api/*` vs OpenAI `/v1/*`) and routes each request only to a compatible backend — even when a specific model is requested, so an Ollama-family call never reaches an LM Studio server that merely lists the same model.
 - **Model-Aware Routing**: Automatically identifies the requested model from the request body and routes it only to backends that list that model. Among those, selection is load-aware: first to backends where the model is already loaded and ready (Ollama `/api/ps`, LM Studio loaded instances; vLLM-style backends that don't report loaded state count as ready when they list the model), then to cold backends with nothing loaded, and only as a last resort to a backend that would have to evict a different loaded model — so a request for `qwen3.8-27b` goes to the server that has it in GPU memory instead of making a busy server with another model load it. Name matching is deterministic and bounded — exact, `:tag`/case-insensitive, or publisher-/quant-suffixed variants of the same id (`qwen3.8-27b` reaches `unsloth/qwen3.8-27b@q8_0`) — but never arbitrary substrings (so it will not be routed to an unrelated `...-abliterated` build).
 - **Smart Model Matching**: Robust matching that handles common variations like `:latest` tags and case-insensitivity. For example, a request for `llama3` will correctly match `llama3:latest` on the backend.
-- **Parallel Processing**: Unlike basic proxies, `ollamaMQ` runs requests on every backend at once (up to each backend's slot count), significantly increasing throughput for multiple users.
+- **Parallel Processing**: Unlike basic proxies, `llmherd` runs requests on every backend at once (up to each backend's slot count), significantly increasing throughput for multiple users.
 - **Backend Health Checks**: Automatically monitors backend status every 10 seconds. All backends are probed **concurrently**, each request bounded by its own 5-second timeout, so one unresponsive backend can't hold up everyone else's status. Probes cover both API type (Ollama vs OpenAI) and the list of currently available models (via `/api/tags` and `/v1/models`). Endpoints a backend rejects are remembered and skipped until re-checked, so incompatible backends don't spam warnings. Offline instances are temporarily skipped and marked in the dashboard.
 - **Fail-Fast for Unsatisfiable Requests**: If no online backend can ever serve a queued request (wrong API family or model absent everywhere), it is answered with `503` after `stuck_timeout` seconds instead of hanging forever. Requests merely waiting for a busy or loading backend are unaffected.
 - **Per-Model Concurrency Limits**: Each model entry's `max_concurrent_requests` caps how many in-flight requests one backend may serve for that model, bounded globally by `settings.max_concurrent_per_backend` (default 1 — the historical one-request-per-backend behavior; raise it to let a single backend handle several requests at once). The limit is keyed on the model's base name, so it applies no matter how the client spells it — `qwen3.8-27b`, `qwen/qwen3.8-27b` and `unsloth/qwen3.8-27b@q8_0` all draw on the same budget as the configured entry.
@@ -43,15 +43,15 @@ What counts as "the same conversation", by `settings.sticky_routing`:
 
 A different model is a different conversation (different cache). Only completion routes are
 keyed (`/api/chat`, `/api/generate`, `/v1/chat/completions`, `/v1/completions`), and the
-fingerprint needs the request body — so TLS must terminate at ollamaMQ, not in front of it.
+fingerprint needs the request body — so TLS must terminate at llmherd, not in front of it.
 
 Remembered conversations expire after `settings.sticky_ttl` idle seconds (raise it towards
 `load_keep_alive` when contexts stay resident for hours), are capped at
 `settings.sticky_max_entries`, and are all forgotten when the backend list changes.
 
-**Tuning and checking it.** `ollamamq_affinity_decisions_total{result="hit|moved"}` counts
+**Tuning and checking it.** `llmherd_affinity_decisions_total{result="hit|moved"}` counts
 the outcomes; the payoff shows up as a drop in
-`rate(ollamamq_prompt_eval_tokens_total[5m])` per client once conversations are warm. If
+`rate(llmherd_prompt_eval_tokens_total[5m])` per client once conversations are warm. If
 `moved` dominates while backends are idle, raise `sticky_lag`. If prompt-eval stays high even
 when conversations are hitting their own backend, the problem is not routing: the backend
 cannot hold that many contexts in its cache at once (`OLLAMA_NUM_PARALLEL`, `num_ctx`,
@@ -131,7 +131,7 @@ When a backend's KV cache cannot hold every active conversation, plain per-reque
 round-robin is the worst ordering for it: every turn hands the GPU to a conversation whose
 context the previous turn just evicted, and each switch is billed as a full re-prefill.
 Where the backend exposes the two signals — llama.cpp/halogen do (`kv_cache_usage` with
-`--metrics`, per-request `prompt_n` timings) — ollamaMQ reads them: a conversation whose
+`--metrics`, per-request `prompt_n` timings) — llmherd reads them: a conversation whose
 last prefill on a backend hit below 50%, and whose estimated next-turn increment (what the
 backend evaluated and decoded last turn) does not fit the free KV the backend reports,
 queues behind the conversations that backend served most recently (the two whose contexts
@@ -150,7 +150,7 @@ quiet, letting a whole agent cycle run on one warm cache. A session wins at most
 reserved dispatches in a row before it stands one ordinary fair round, so a never-quiet
 agent cannot monopolise the queue.
 
-`ollamamq_cache_scheduling_total` counts both mechanisms: `held_back` = a cold
+`llmherd_cache_scheduling_total` counts both mechanisms: `held_back` = a cold
 conversation gave way to a hot one, `reserved_first` = a session's follow-up went ahead of
 other waiting users; `kv % free` on the backend card is the pressure signal itself.
 Replays of a saturated Brainiac hour: see `tests/sim/`.

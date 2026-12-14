@@ -62,7 +62,7 @@ pub struct Finished {
     pub model: String,
     /// Metrics label of the backend; `None` when it was never dispatched.
     pub backend: Option<String>,
-    /// The `outcome` label of `ollamamq_requests_total`.
+    /// The `outcome` label of `llmherd_requests_total`.
     pub outcome: &'static str,
     /// Short tag of the conversation this request belongs to (see
     /// [`crate::dispatcher::SessionKey::tag`]); `None` for non-chat requests
@@ -904,7 +904,7 @@ mod tests {
     }
 
     fn tmpj(name: &str) -> String {
-        let dir = std::env::temp_dir().join(format!("ollamamq_journal_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("llmherd_journal_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         for i in 0..=JOURNAL_MAX_FILES {

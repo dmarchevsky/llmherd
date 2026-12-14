@@ -1,4 +1,4 @@
-# ollamaMQ — dev-flow playbook
+# llmherd — dev-flow playbook
 
 <!-- Operator-owned and tracked: a change rides a docs flow and a PR. -->
 
@@ -76,7 +76,7 @@ healthWait = 0
 ```flow-check health
 cargo build --release -q || exit 1
 cfg="$(git rev-parse --path-format=absolute --git-common-dir)/../config/appconf.yaml"
-target/release/ollamaMQ --no-tui -c "$cfg" --port 8099 >/tmp/devflow-health.log 2>&1 & pid=$!
+target/release/llmherd --no-tui -c "$cfg" --port 8099 >/tmp/devflow-health.log 2>&1 & pid=$!
 for i in $(seq 1 15); do curl -fs http://127.0.0.1:8099/health >/dev/null && break; sleep 1; done
 curl -fs http://127.0.0.1:8099/health; rc=$?
 kill $pid 2>/dev/null; for i in 1 2 3 4 5; do kill -0 $pid 2>/dev/null || break; sleep 1; done
@@ -95,7 +95,7 @@ hand-format new code to the surrounding style and never run a `cargo fmt` sweep 
 
 - [ ] (ui) visual pass in light **and** dark at 390px and 1280px: no overflows, no stray scrollbars, legible contrast
 - [ ] app runs locally against real backends (not `?demo`); primary views walked with live data
-- [ ] test instance on :8081 killed before `flow finish` — `pgrep -a ollamaMQ` is empty
+- [ ] test instance on :8081 killed before `flow finish` — `pgrep -a llmherd` is empty
 
 Visual-pass recipe (headless shell): screenshotting the *served* app crashes the shell
 (zygote socket errors) — render the static bundle instead: `file://<worktree>/src/web/index.html?demo`.
@@ -133,9 +133,9 @@ Live-walk recipe (test instance): `8081` is the test-instance port — the dev b
 verified must be the one answering there (`--port 8081 --host 0.0.0.0`); `8099` is only the
 `flow-check health` probe's ephemeral port. `docker-compose.yml` also maps `8081:11435`, so the
 production container and a dev walk contend for the same port: before starting, check
-`ss -ltnp | grep :8081` / `pgrep -a ollamaMQ`, and re-check if the UI shows stale behaviour —
+`ss -ltnp | grep :8081` / `pgrep -a llmherd`, and re-check if the UI shows stale behaviour —
 a proxy left running pins the port after its worktree is rebuilt or deleted
-(`exe -> …/ollamaMQ (deleted)`) and silently serves the wrong build. With two flows live in parallel,
+(`exe -> …/llmherd (deleted)`) and silently serves the wrong build. With two flows live in parallel,
 :8081 may be held by the *other* flow's worktree binary — then walk on another free port
 (`--port 8092`) and kill yours before finish. Start it only after
 implementation completes, kill it before `flow finish`. Run the worktree binary against the
@@ -146,15 +146,15 @@ carry no config of their own — the `flow-check health` probe resolves it the s
 
 **Log placement (since v0.23.1):** `request_log_path` resolves from the folder holding
 appconf.yaml, so a local run starts from anywhere — including the main folder, as plain
-`ollamaMQ -c config/appconf.yaml`; the old `cd logs && …` launch convention is retired. The
+`llmherd -c config/appconf.yaml`; the old `cd logs && …` launch convention is retired. The
 ONE log folder is repo-root `logs/` for both worlds, reached by construction: appconf.yaml
 (gitignored — set it once on this machine and on the production deploy) carries
-`request_log_path: ../logs/ollamamq-requests.jsonl`, and the container maps the same folder
+`request_log_path: ../logs/llmherd-requests.jsonl`, and the container maps the same folder
 via `./logs:/logs`. An install whose log still lives in an old cwd keeps using that file via
 the legacy fallback (startup says `request log: writing … in the working directory`) until it
 is moved. Confirm with `GET /ui/api/capture` that capture runs and where it writes.
 Gotchas: never run container and native simultaneously (shared rotation chain; port 11435
-collides anyway); `config/`, `logs/`, `logs*/` and `ollamamq-requests.jsonl` are gitignored —
+collides anyway); `config/`, `logs/`, `logs*/` and `llmherd-requests.jsonl` are gitignored —
 never commit runtime log state.
 
 Persist as you go: draft findings, calibration constants and mid-stage decisions into
@@ -177,8 +177,8 @@ needs that heading added first.
 
 ```flow
 merge = squash
-artifact = docker buildx imagetools inspect ghcr.io/dmarchevsky/ollamamq:{version}
-preflight = docker build -q -t ollamamq:preflight .
+artifact = docker buildx imagetools inspect ghcr.io/dmarchevsky/llmherd:{version}
+preflight = docker build -q -t llmherd:preflight .
 ```
 
 `preflight` builds the release image from the worktree before anything ships: the tag-triggered
@@ -196,8 +196,8 @@ A red or missing run means fix-forward with a new PR (or abort the tag), never t
 
 - [ ] `test` workflow green on the merge commit before the tag (`gh run list --workflow=test --branch master --commit <merge-sha>`)
 
-Release images are published to GHCR (`ghcr.io/dmarchevsky/ollamamq`) by the tag-triggered
+Release images are published to GHCR (`ghcr.io/dmarchevsky/llmherd`) by the tag-triggered
 workflow; `release-done`'s artifact probe is the proof — never claim "published" before it
 passes. Production runs from the deploy
 checkout: `docker compose pull && docker compose up -d`, because compose tracks
-`ghcr.io/dmarchevsky/ollamamq:latest`, which CI publishes from the release tag.
+`ghcr.io/dmarchevsky/llmherd:latest`, which CI publishes from the release tag.

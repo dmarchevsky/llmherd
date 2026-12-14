@@ -34,114 +34,114 @@ pub struct HistogramDef {
 }
 
 pub const REQUESTS: CounterDef = CounterDef {
-    name: "ollamamq_requests_total",
+    name: "llmherd_requests_total",
     help: "Requests by final outcome: ok, client_gone, backend_error, timeout, blocked, hidden_model, queue_full, overloaded.",
     labels: &["client", "model", "endpoint", "outcome"],
 };
 pub const BACKEND_RESPONSES: CounterDef = CounterDef {
-    name: "ollamamq_backend_responses_total",
+    name: "llmherd_backend_responses_total",
     help: "HTTP status codes returned by backends.",
     labels: &["client", "model", "backend", "code"],
 };
 pub const TOKENS: CounterDef = CounterDef {
-    name: "ollamamq_tokens_total",
+    name: "llmherd_tokens_total",
     help: "Tokens reported by backends in response usage (prompt / completion).",
     labels: &["client", "model", "backend", "kind"],
 };
 pub const REQUEST_BYTES: CounterDef = CounterDef {
-    name: "ollamamq_request_bytes_total",
+    name: "llmherd_request_bytes_total",
     help: "Request body bytes accepted into the queues.",
     labels: &["client", "model"],
 };
 pub const RESPONSE_BYTES: CounterDef = CounterDef {
-    name: "ollamamq_response_bytes_total",
+    name: "llmherd_response_bytes_total",
     help: "Response body bytes streamed back to clients.",
     labels: &["client", "model", "backend"],
 };
 pub const KEY_REQUESTS: CounterDef = CounterDef {
-    name: "ollamamq_client_key_requests_total",
+    name: "llmherd_client_key_requests_total",
     help: "Requests authenticated by each client API key (id and label, never the key).",
     labels: &["client", "key_id", "key_label"],
 };
 pub const KEY_TOKENS: CounterDef = CounterDef {
-    name: "ollamamq_client_key_tokens_total",
+    name: "llmherd_client_key_tokens_total",
     help: "Tokens used through each client API key (key label, or id when unlabelled).",
     labels: &["client", "key", "kind"],
 };
 pub const GEN_SECONDS: CounterDef = CounterDef {
-    name: "ollamamq_generation_seconds_total",
+    name: "llmherd_generation_seconds_total",
     help: "Time spent generating (decoding), from backend timings or first token to end. Per-stream speed = rate(generation_tokens_total) / rate(this).",
     labels: &["client", "model", "backend"],
 };
 pub const GEN_TOKENS: CounterDef = CounterDef {
-    name: "ollamamq_generation_tokens_total",
+    name: "llmherd_generation_tokens_total",
     help: "Generated tokens of requests whose generation time was measured (pairs with generation_seconds_total).",
     labels: &["client", "model", "backend"],
 };
 pub const PROMPT_SECONDS: CounterDef = CounterDef {
-    name: "ollamamq_prompt_seconds_total",
+    name: "llmherd_prompt_seconds_total",
     help: "Prompt evaluation (prefill) time reported by backends.",
     labels: &["client", "model", "backend"],
 };
 pub const PROMPT_EVAL_TOKENS: CounterDef = CounterDef {
-    name: "ollamamq_prompt_eval_tokens_total",
+    name: "llmherd_prompt_eval_tokens_total",
     help: "Prompt tokens evaluated (not served from cache), pairs with prompt_seconds_total.",
     labels: &["client", "model", "backend"],
 };
 pub const CACHE_WASTE_SECONDS: CounterDef = CounterDef {
-    name: "ollamamq_cache_waste_seconds_total",
-    help: "Prefill time lost re-evaluating context a backend already had before it was evicted (estimated; only backends reporting per-request prefill telemetry contribute). Waste share = rate(this) / rate(ollamamq_prompt_seconds_total).",
+    name: "llmherd_cache_waste_seconds_total",
+    help: "Prefill time lost re-evaluating context a backend already had before it was evicted (estimated; only backends reporting per-request prefill telemetry contribute). Waste share = rate(this) / rate(llmherd_prompt_seconds_total).",
     labels: &["client", "model", "backend"],
 };
 pub const CACHE_WASTE_EVENTS: CounterDef = CounterDef {
-    name: "ollamamq_cache_waste_events_total",
+    name: "llmherd_cache_waste_events_total",
     help: "Turns that lost time to a cache eviction (cache_waste_seconds_total > 0).",
     labels: &["backend"],
 };
 pub const AFFINITY_DECISIONS: CounterDef = CounterDef {
-    name: "ollamamq_affinity_decisions_total",
+    name: "llmherd_affinity_decisions_total",
     help: "Sticky routing outcomes: hit = the conversation stayed on its backend, moved = it went elsewhere (no memory, busy, or off).",
     labels: &["result"],
 };
 pub const CONTROL_OPS: CounterDef = CounterDef {
-    name: "ollamamq_model_control_operations_total",
+    name: "llmherd_model_control_operations_total",
     help: "Model load/unload operations by result.",
     labels: &["backend", "model", "action", "result"],
 };
 pub const AUDIT_SCANNED: CounterDef = CounterDef {
-    name: "ollamamq_audit_scanned_total",
+    name: "llmherd_audit_scanned_total",
     help: "Turns the security audit judged (all modes: scanner-only and full both count).",
     labels: &[],
 };
 pub const AUDIT_FLAGS: CounterDef = CounterDef {
-    name: "ollamamq_audit_flags_total",
+    name: "llmherd_audit_flags_total",
     help: "Suspicious-activity flags raised, by kind (injection, exfil, recon, privesc, harm). Mark-only: a flag records what the audit saw, it never blocked anything.",
     labels: &["kind"],
 };
 pub const AUDIT_DROPPED: CounterDef = CounterDef {
-    name: "ollamamq_audit_dropped_total",
+    name: "llmherd_audit_dropped_total",
     help: "Audit jobs the queue had no room for — the audit fell behind and gave up on them rather than hold serving.",
     labels: &[],
 };
 pub const AUDIT_BACKEND_DOWN_SECONDS: CounterDef = CounterDef {
-    name: "ollamamq_audit_backend_down_seconds_total",
+    name: "llmherd_audit_backend_down_seconds_total",
     help: "Seconds the audit backend was not answering; during those the audit ran scanner-only.",
     labels: &[],
 };
 pub const CACHE_SCHEDULING: CounterDef = CounterDef {
-    name: "ollamamq_cache_scheduling_total",
+    name: "llmherd_cache_scheduling_total",
     help: "Cache-aware dispatch decisions: held_back = a conversation that recently missed the KV prefix cache gave way to a cache-hot one (bounded by a per-request yield budget); reserved_first = a session's own follow-up went ahead of other waiting users inside its slot-reservation window; slot_held = a finished turn kept its backend slot free for the session's follow-up; hold_used = the follow-up arrived and took its held slot; hold_expired = the hold ran out before the follow-up came; new_deferred = a large first prompt gave way to a cache-hot turn.",
     labels: &["action"],
 };
 
 pub const LOW_SESSIONS: CounterDef = CounterDef {
-    name: "ollamamq_low_sessions_total",
+    name: "llmherd_low_sessions_total",
     help: "Low-priority session gate: admitted = a low session got the backend (it was quiet enough); denied = a low request was parked because the backend was too busy or the session was evicted recently; evicted = a waiting normal-or-above request evicted a running low session (it finishes its current answer, then waits).",
     labels: &["action"],
 };
 
 pub const QUEUE_WAIT: HistogramDef = HistogramDef {
-    name: "ollamamq_queue_wait_seconds",
+    name: "llmherd_queue_wait_seconds",
     help: "Time requests waited in the queue before dispatch.",
     labels: &["client", "model"],
     buckets: &[
@@ -149,13 +149,13 @@ pub const QUEUE_WAIT: HistogramDef = HistogramDef {
     ],
 };
 pub const TTFB: HistogramDef = HistogramDef {
-    name: "ollamamq_time_to_first_byte_seconds",
+    name: "llmherd_time_to_first_byte_seconds",
     help: "Time from dispatch to the first response byte from the backend.",
     labels: &["model", "backend"],
     buckets: &[0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0],
 };
 pub const DURATION: HistogramDef = HistogramDef {
-    name: "ollamamq_request_duration_seconds",
+    name: "llmherd_request_duration_seconds",
     help: "Time from dispatch to the end of the response.",
     labels: &["model", "backend"],
     buckets: &[
@@ -164,13 +164,13 @@ pub const DURATION: HistogramDef = HistogramDef {
 };
 
 pub const TTFT: HistogramDef = HistogramDef {
-    name: "ollamamq_time_to_first_token_seconds",
+    name: "llmherd_time_to_first_token_seconds",
     help: "Time from dispatch to the first generated token (streams), or the backend's prompt time (non-streamed responses that report it).",
     labels: &["client", "model", "backend"],
     buckets: &[0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 60.0, 120.0],
 };
 pub const GEN_SPEED: HistogramDef = HistogramDef {
-    name: "ollamamq_generation_speed_tokens_per_second",
+    name: "llmherd_generation_speed_tokens_per_second",
     help: "Generation speed of each finished request.",
     labels: &["model", "backend"],
     buckets: &[2.0, 5.0, 10.0, 20.0, 30.0, 50.0, 75.0, 100.0, 150.0, 250.0],
@@ -502,21 +502,21 @@ pub fn render(state: &Arc<AppState>) -> String {
     }
     gauge(
         &mut out,
-        "ollamamq_queue_depth",
+        "llmherd_queue_depth",
         "Requests waiting in the queue, by client and model.",
         &["client", "model"],
         queued.iter().map(|(k, v)| (k.clone(), v.0)).collect(),
     );
     gauge(
         &mut out,
-        "ollamamq_queue_oldest_seconds",
+        "llmherd_queue_oldest_seconds",
         "How long the oldest waiting request has been queued, by client and model.",
         &["client", "model"],
         queued.iter().map(|(k, v)| (k.clone(), v.1)).collect(),
     );
     gauge(
         &mut out,
-        "ollamamq_requests_in_flight",
+        "llmherd_requests_in_flight",
         "Requests being served for each client.",
         &["client"],
         snap.users
@@ -549,42 +549,42 @@ pub fn render(state: &Arc<AppState>) -> String {
     let labels = ["client", "key", "model", "backend"];
     gauge(
         &mut out,
-        "ollamamq_active_requests",
+        "llmherd_active_requests",
         "Requests being served right now.",
         &labels,
         active.iter().map(|(k, v)| (k.clone(), v.n)).collect(),
     );
     gauge(
         &mut out,
-        "ollamamq_active_oldest_seconds",
+        "llmherd_active_oldest_seconds",
         "How long the oldest request in progress has been running.",
         &labels,
         active.iter().map(|(k, v)| (k.clone(), v.oldest)).collect(),
     );
     gauge(
         &mut out,
-        "ollamamq_active_generated_tokens",
+        "llmherd_active_generated_tokens",
         "Tokens generated so far by requests in progress (estimated from the stream).",
         &labels,
         active.iter().map(|(k, v)| (k.clone(), v.tokens)).collect(),
     );
     gauge(
         &mut out,
-        "ollamamq_active_prefilling",
+        "llmherd_active_prefilling",
         "Requests in progress still waiting for their first token.",
         &labels,
         active.iter().map(|(k, v)| (k.clone(), v.prefilling)).collect(),
     );
     gauge(
         &mut out,
-        "ollamamq_active_generation_seconds",
+        "llmherd_active_generation_seconds",
         "Time since the first token, summed over requests in progress. Live speed = active_generated_tokens / this.",
         &labels,
         active.iter().map(|(k, v)| (k.clone(), v.gen_secs)).collect(),
     );
     gauge(
         &mut out,
-        "ollamamq_queued_bytes",
+        "llmherd_queued_bytes",
         "Request body bytes waiting in all queues.",
         &[],
         vec![(
@@ -650,7 +650,7 @@ pub fn render(state: &Arc<AppState>) -> String {
     }
     gauge(
         &mut out,
-        "ollamamq_backend_info",
+        "llmherd_backend_info",
         "1 per backend, with the display name set in the settings (empty when none). Join on backend.",
         &["backend", "name"],
         snap.backends
@@ -660,21 +660,21 @@ pub fn render(state: &Arc<AppState>) -> String {
     );
     gauge(
         &mut out,
-        "ollamamq_backend_up",
+        "llmherd_backend_up",
         "1 when the backend answered its last health probe.",
         &["backend", "api_type"],
         up,
     );
     gauge(
         &mut out,
-        "ollamamq_backend_requests_in_flight",
+        "llmherd_backend_requests_in_flight",
         "Requests a backend is serving now.",
         &["backend"],
         in_flight,
     );
     gauge(
         &mut out,
-        "ollamamq_backend_free_slots",
+        "llmherd_backend_free_slots",
         "Requests a backend could start now: capacity minus in-flight, 0 while offline or loading/unloading a model.",
         &["backend"],
         free,
@@ -688,35 +688,35 @@ pub fn render(state: &Arc<AppState>) -> String {
     limits.sort_by(|a, b| a.0.cmp(&b.0));
     gauge(
         &mut out,
-        "ollamamq_model_max_concurrency",
+        "llmherd_model_max_concurrency",
         "Per-model in-flight cap per backend (models[].max_concurrent_requests).",
         &["model"],
         limits,
     );
     gauge(
         &mut out,
-        "ollamamq_backend_max_concurrency",
+        "llmherd_backend_max_concurrency",
         "In-flight request cap per backend; source = detected (slots the backend reports) or config (max_concurrent_per_backend).",
         &["backend", "source"],
         max_conc,
     );
     gauge(
         &mut out,
-        "ollamamq_backend_model_requests_in_flight",
+        "llmherd_backend_model_requests_in_flight",
         "In-flight requests per backend and model.",
         &["backend", "model"],
         per_model,
     );
     gauge(
         &mut out,
-        "ollamamq_backend_models",
+        "llmherd_backend_models",
         "Models per backend: available, loaded (resident), hidden (by the model policy).",
         &["backend", "state"],
         model_counts,
     );
     gauge(
         &mut out,
-        "ollamamq_model_loaded",
+        "llmherd_model_loaded",
         "1 for each model resident on a backend.",
         &["backend", "model"],
         loaded,
@@ -758,7 +758,7 @@ pub fn render(state: &Arc<AppState>) -> String {
     }
     gauge(
         &mut out,
-        "ollamamq_client_info",
+        "llmherd_client_info",
         "Always 1; labels describe each client (join on client).",
         &["client", "registered", "disabled", "vip", "boost"],
         info,
@@ -767,7 +767,7 @@ pub fn render(state: &Arc<AppState>) -> String {
     fair.sort_by(|a, b| a.0.cmp(&b.0));
     gauge(
         &mut out,
-        "ollamamq_client_fair_share_score",
+        "llmherd_client_fair_share_score",
         "Scheduler fair-share score (recent dispatched load, half-life 5 min).",
         &["client"],
         fair.into_iter().map(|(u, v)| (vec![u], v)).collect(),
@@ -775,7 +775,7 @@ pub fn render(state: &Arc<AppState>) -> String {
     let disabled = clients.iter().filter(|c| c.disabled).count();
     gauge(
         &mut out,
-        "ollamamq_clients",
+        "llmherd_clients",
         "Clients by state.",
         &["state"],
         vec![
@@ -793,7 +793,7 @@ pub fn render(state: &Arc<AppState>) -> String {
         .count();
     gauge(
         &mut out,
-        "ollamamq_blocked",
+        "llmherd_blocked",
         "Blocked IP addresses and ids.",
         &["kind"],
         vec![
@@ -804,7 +804,7 @@ pub fn render(state: &Arc<AppState>) -> String {
     let count_rules = |a| policy.rules.iter().filter(|r| r.action == a).count() as f64;
     gauge(
         &mut out,
-        "ollamamq_model_policy_rules",
+        "llmherd_model_policy_rules",
         "Model filter rules by action.",
         &["action"],
         vec![
@@ -821,7 +821,7 @@ pub fn render(state: &Arc<AppState>) -> String {
     let allow = policy.mode == crate::model_policy::Mode::Allow;
     gauge(
         &mut out,
-        "ollamamq_model_policy_mode",
+        "llmherd_model_policy_mode",
         "1 for the active model policy mode.",
         &["mode"],
         vec![
@@ -832,13 +832,13 @@ pub fn render(state: &Arc<AppState>) -> String {
 
     header(
         &mut out,
-        "ollamamq_request_log_dropped_total",
+        "llmherd_request_log_dropped_total",
         "Request-log records dropped because the log writer fell behind.",
         "counter",
     );
     sample(
         &mut out,
-        "ollamamq_request_log_dropped_total",
+        "llmherd_request_log_dropped_total",
         &[],
         &[],
         &[],
@@ -846,14 +846,14 @@ pub fn render(state: &Arc<AppState>) -> String {
     );
     gauge(
         &mut out,
-        "ollamamq_build_info",
+        "llmherd_build_info",
         "Always 1; the version label is the running build.",
         &["version"],
         vec![(vec![env!("CARGO_PKG_VERSION").to_string()], 1.0)],
     );
     gauge(
         &mut out,
-        "ollamamq_start_time_seconds",
+        "llmherd_start_time_seconds",
         "Process start time, Unix seconds.",
         &[],
         vec![(vec![], state.metrics.start_time)],
@@ -1210,21 +1210,21 @@ mod tests {
         m.observe(&TTFB, &["llama3", "a:1"], 99.0);
         let mut out = String::new();
         m.render_recorded(&mut out);
-        assert!(out.contains("# TYPE ollamamq_requests_total counter"));
+        assert!(out.contains("# TYPE llmherd_requests_total counter"));
         assert!(out.contains(
-            "ollamamq_requests_total{client=\"alice\",model=\"llama3\",endpoint=\"/api/chat\",outcome=\"ok\"} 3"
+            "llmherd_requests_total{client=\"alice\",model=\"llama3\",endpoint=\"/api/chat\",outcome=\"ok\"} 3"
         ));
-        assert!(out.contains("ollamamq_time_to_first_byte_seconds_bucket{model=\"llama3\",backend=\"a:1\",le=\"0.05\"} 0"));
-        assert!(out.contains("ollamamq_time_to_first_byte_seconds_bucket{model=\"llama3\",backend=\"a:1\",le=\"0.1\"} 1"));
-        assert!(out.contains("ollamamq_time_to_first_byte_seconds_bucket{model=\"llama3\",backend=\"a:1\",le=\"+Inf\"} 2"));
+        assert!(out.contains("llmherd_time_to_first_byte_seconds_bucket{model=\"llama3\",backend=\"a:1\",le=\"0.05\"} 0"));
+        assert!(out.contains("llmherd_time_to_first_byte_seconds_bucket{model=\"llama3\",backend=\"a:1\",le=\"0.1\"} 1"));
+        assert!(out.contains("llmherd_time_to_first_byte_seconds_bucket{model=\"llama3\",backend=\"a:1\",le=\"+Inf\"} 2"));
         assert!(out.contains(
-            "ollamamq_time_to_first_byte_seconds_sum{model=\"llama3\",backend=\"a:1\"} 99.07"
+            "llmherd_time_to_first_byte_seconds_sum{model=\"llama3\",backend=\"a:1\"} 99.07"
         ));
         assert!(out.contains(
-            "ollamamq_time_to_first_byte_seconds_count{model=\"llama3\",backend=\"a:1\"} 2"
+            "llmherd_time_to_first_byte_seconds_count{model=\"llama3\",backend=\"a:1\"} 2"
         ));
         // Families with no data still declare themselves.
-        assert!(out.contains("# TYPE ollamamq_tokens_total counter"));
+        assert!(out.contains("# TYPE llmherd_tokens_total counter"));
     }
 
     #[test]
@@ -1235,15 +1235,15 @@ mod tests {
         let mut out = String::new();
         m.render_recorded(&mut out);
         assert!(out.contains(
-            r#"ollamamq_tokens_total{client="dm",model="qwen",backend="b:1",kind="completion"} 0"#
+            r#"llmherd_tokens_total{client="dm",model="qwen",backend="b:1",kind="completion"} 0"#
         ));
         assert!(
             out.contains(
-                r#"ollamamq_request_duration_seconds_count{model="qwen",backend="b:1"} 0"#
+                r#"llmherd_request_duration_seconds_count{model="qwen",backend="b:1"} 0"#
             )
         );
         assert!(out.contains(
-            r#"ollamamq_request_duration_seconds_bucket{model="qwen",backend="b:1",le="+Inf"} 0"#
+            r#"llmherd_request_duration_seconds_bucket{model="qwen",backend="b:1",le="+Inf"} 0"#
         ));
     }
 
@@ -1294,12 +1294,12 @@ mod tests {
         }
         let mut out = String::new();
         m.render_recorded(&mut out);
-        assert!(out.contains("ollamamq_request_bytes_total{client=\"other\",model=\"m\"} 5"));
+        assert!(out.contains("llmherd_request_bytes_total{client=\"other\",model=\"m\"} 5"));
         // A value seen before the cap keeps its own series.
         m.inc(&REQUEST_BYTES, &["c0", "m"], 1.0);
         let mut out = String::new();
         m.render_recorded(&mut out);
-        assert!(out.contains("ollamamq_request_bytes_total{client=\"c0\",model=\"m\"} 2"));
+        assert!(out.contains("llmherd_request_bytes_total{client=\"c0\",model=\"m\"} 2"));
     }
 
     #[test]
@@ -1356,9 +1356,9 @@ mod tests {
         let mut out = String::new();
         m.render_recorded(&mut out);
         assert!(out.contains(
-            "ollamamq_cache_waste_seconds_total{client=\"alice\",model=\"llama3\",backend=\"b:1\"} 42.5"
+            "llmherd_cache_waste_seconds_total{client=\"alice\",model=\"llama3\",backend=\"b:1\"} 42.5"
         ));
-        assert!(out.contains("ollamamq_cache_waste_events_total{backend=\"b:1\"} 1"));
+        assert!(out.contains("llmherd_cache_waste_events_total{backend=\"b:1\"} 1"));
     }
 
     #[test]

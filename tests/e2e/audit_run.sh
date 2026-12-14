@@ -31,7 +31,7 @@ if ss -tln 2>/dev/null | grep -qE ":(11993|11994)\b"; then
   echo "ERROR: test ports still in use:"; ss -tln | grep -E ":(11993|11994)\b"; exit 1
 fi
 
-SCRATCH="$(mktemp -d /tmp/ollamamq-audit-e2e.XXXXXX)"
+SCRATCH="$(mktemp -d /tmp/llmherd-audit-e2e.XXXXXX)"
 # Kill what we started, then take the scratch dir with us. Every exit is covered:
 # a failed assertion, a refused port, a Ctrl-C or a kill — an interrupted run used
 # to leave its config, its request log and two logs behind in /tmp (eleven had
@@ -72,7 +72,7 @@ settings:
     enabled: scanner
 YAML
 
-./target/debug/ollamaMQ --port 11994 --model-config "$SCRATCH/appconf.yaml" > "$SCRATCH/proxy.log" 2>&1 &
+./target/debug/llmherd --port 11994 --model-config "$SCRATCH/appconf.yaml" > "$SCRATCH/proxy.log" 2>&1 &
 PROXY_PID=$!
 
 P=http://127.0.0.1:11994
@@ -142,7 +142,7 @@ def scanned():
     try:
         with urllib.request.urlopen(metrics_url, timeout=5) as r:
             for line in r.read().decode().splitlines():
-                if line.startswith("ollamamq_audit_scanned_total "):
+                if line.startswith("llmherd_audit_scanned_total "):
                     return int(float(line.split()[-1]))
     except Exception:
         pass

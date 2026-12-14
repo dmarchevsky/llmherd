@@ -13,7 +13,7 @@ if ss -tln 2>/dev/null | grep -qE ":(11990|11991|11999)\b"; then
   echo "ERROR: test ports still in use:"; ss -tln | grep -E ":(11990|11991|11999)\b"; exit 1
 fi
 
-SCRATCH="$(mktemp -d /tmp/ollamamq-e2e.XXXXXX)"
+SCRATCH="$(mktemp -d /tmp/llmherd-e2e.XXXXXX)"
 trap 'pkill -f "mock_backends.py" 2>/dev/null; pkill -f -- "--port 11999" 2>/dev/null' EXIT
 PASS=0; FAIL=0
 check() { # name, expected, actual
@@ -46,7 +46,7 @@ clients:
       - key: e2e-redact-key
 YAML
 
-./target/debug/ollamaMQ --port 11999 --model-config "$SCRATCH/appconf.yaml" --backend-urls http://127.0.0.1:11990,http://127.0.0.1:11991 > "$SCRATCH/proxy.log" 2>&1 &
+./target/debug/llmherd --port 11999 --model-config "$SCRATCH/appconf.yaml" --backend-urls http://127.0.0.1:11990,http://127.0.0.1:11991 > "$SCRATCH/proxy.log" 2>&1 &
 PROXY_PID=$!
 sleep 2.5
 

@@ -1,9 +1,15 @@
 /target
+llmherd.log
 ollamamq.log
 blocked_items.json
 appconf.yaml
+llmherd-requests.jsonl
+llmherd-activity.jsonl
+llmherd-usage.json
+# pre-rename names (ollamaMQ)
 ollamamq-requests.jsonl
 ollamamq-activity.jsonl
+ollamamq-usage.json
 # docker-compose.yml run in the checkout
 /config/
 /logs/
@@ -18,6 +24,7 @@ logs*/
 *.tar.gz
 *.tgz
 config-backup*/
+llmherd-config-*/
 ollamamq-config-*/
 # OpenSpec changes live in .dev-flow/<slug>/plan/ (dev-flow stages them here only to run the CLI)
 openspec/changes/

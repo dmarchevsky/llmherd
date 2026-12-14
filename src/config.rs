@@ -1,7 +1,7 @@
 //! Central configuration file (`appconf.yaml`, override with
 //! `-c/--model-config`). Three sections:
 //!
-//! * `backends` — backend URLs ollamaMQ connects to (same as
+//! * `backends` — backend URLs llmherd connects to (same as
 //!   `--backend-urls`; CLI wins when given).
 //! * `settings` — runtime settings; see [`Settings`] for the full list and
 //!   the default each one falls back to. CLI flags win when given.
@@ -169,7 +169,7 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_priority: Option<ClientPriority>,
     /// Path of the size-rotated request log file. Relative paths (and the
-    /// default "ollamamq-requests.jsonl") resolve from the folder holding
+    /// default "llmherd-requests.jsonl") resolve from the folder holding
     /// `appconf.yaml`, like every other state file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_log_path: Option<String>,
@@ -237,11 +237,11 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models_file: Option<String>,
     /// Bearer token required by `GET /metrics`. Unset (the default) leaves
-    /// the endpoint open, like `/health`. `OLLAMA_MQ_METRICS_TOKEN` overrides.
+    /// the endpoint open, like `/health`. `LLMHERD_METRICS_TOKEN` overrides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics_token: Option<String>,
     /// Web UI at `/ui`, behind HTTP basic auth. Disabled unless a password is
-    /// set here or in `OLLAMA_MQ_UI_PASSWORD`.
+    /// set here or in `LLMHERD_UI_PASSWORD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_ui: Option<WebUiSettings>,
     /// Suspicious-activity audit (see [`crate::audit`]). Mark-only: it records
@@ -543,8 +543,8 @@ fn is_default_guard_model(v: &String) -> bool {
     *v == audit_default_guard_model()
 }
 
-/// `settings.web_ui`. The environment variables `OLLAMA_MQ_UI_USER` and
-/// `OLLAMA_MQ_UI_PASSWORD` override these values.
+/// `settings.web_ui`. The environment variables `LLMHERD_UI_USER` and
+/// `LLMHERD_UI_PASSWORD` override these values.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WebUiSettings {
     /// Basic-auth user name (default "admin").
@@ -556,7 +556,7 @@ pub struct WebUiSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     /// argon2id PHC string (`$argon2id$v=19$...`). Wins over `password` and
-    /// over `OLLAMA_MQ_UI_PASSWORD`; recovery: delete it and restart.
+    /// over `LLMHERD_UI_PASSWORD`; recovery: delete it and restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_hash: Option<String>,
 }
@@ -925,7 +925,7 @@ models:
     backends:
       - http://10.137.1.1:11434
 "#;
-        let tmp = std::env::temp_dir().join("ollamamq_test_full.yaml");
+        let tmp = std::env::temp_dir().join("llmherd_test_full.yaml");
         std::fs::write(&tmp, yaml).unwrap();
         let cfg = load_config(tmp.to_str().unwrap()).unwrap();
         assert_eq!(cfg.backends.len(), 2);
@@ -952,7 +952,7 @@ backends:
     token: "sekrit"
   - url: http://10.137.1.5:1234
 "#;
-        let tmp = std::env::temp_dir().join("ollamamq_test_backends.yaml");
+        let tmp = std::env::temp_dir().join("llmherd_test_backends.yaml");
         std::fs::write(&tmp, yaml).unwrap();
         let cfg = load_config(tmp.to_str().unwrap()).unwrap();
         assert_eq!(cfg.backends.len(), 3);
@@ -981,7 +981,7 @@ backends:
   - url: http://127.0.0.1:8700
     kind: "who-knows"
 "#;
-        let tmp = std::env::temp_dir().join("ollamamq_test_kind.yaml");
+        let tmp = std::env::temp_dir().join("llmherd_test_kind.yaml");
         std::fs::write(&tmp, yaml).unwrap();
         let cfg = load_config(tmp.to_str().unwrap()).unwrap();
         assert_eq!(cfg.backends.len(), 3);
@@ -1008,7 +1008,7 @@ backends:
   - url: http://127.0.0.1:8000
     redact_log: true
 "#;
-        let tmp = std::env::temp_dir().join("ollamamq_test_redact.yaml");
+        let tmp = std::env::temp_dir().join("llmherd_test_redact.yaml");
         std::fs::write(&tmp, yaml).unwrap();
         let cfg = load_config(tmp.to_str().unwrap()).unwrap();
         assert!(!cfg.backends[0].redact_log);
@@ -1020,7 +1020,7 @@ backends:
     #[test]
     fn backend_object_without_url_is_rejected() {
         let yaml = "backends:\n  - token: \"sekrit\"\n";
-        let tmp = std::env::temp_dir().join("ollamamq_test_backend_bad.yaml");
+        let tmp = std::env::temp_dir().join("llmherd_test_backend_bad.yaml");
         std::fs::write(&tmp, yaml).unwrap();
         assert!(load_config(tmp.to_str().unwrap()).is_err());
     }
@@ -1028,7 +1028,7 @@ backends:
     #[test]
     fn parse_minimal_config_defaults() {
         let yaml = "models:\n  - name: llama3\n";
-        let tmp = std::env::temp_dir().join("ollamamq_test_min.yaml");
+        let tmp = std::env::temp_dir().join("llmherd_test_min.yaml");
         std::fs::write(&tmp, yaml).unwrap();
         let cfg = load_config(tmp.to_str().unwrap()).unwrap();
         assert!(cfg.backends.is_empty());
@@ -1043,7 +1043,7 @@ backends:
 
     #[test]
     fn empty_file_is_valid() {
-        let tmp = std::env::temp_dir().join("ollamamq_test_empty.yaml");
+        let tmp = std::env::temp_dir().join("llmherd_test_empty.yaml");
         std::fs::write(&tmp, "").unwrap();
         let cfg = load_config(tmp.to_str().unwrap()).unwrap();
         assert!(cfg.backends.is_empty());
@@ -1059,7 +1059,7 @@ models:
   - name: llama3
     keep_alive: -1
 "#;
-        let tmp = std::env::temp_dir().join("ollamamq_test_ka_neg.yaml");
+        let tmp = std::env::temp_dir().join("llmherd_test_ka_neg.yaml");
         std::fs::write(&tmp, yaml).unwrap();
         let cfg = load_config(tmp.to_str().unwrap()).unwrap();
         assert_eq!(cfg.settings.load_keep_alive, Some(-1));
@@ -1078,7 +1078,7 @@ models:
         };
         let ok = settings(
             "settings:\n  audit:\n    enabled: full\n    watch_floor: 0.55\n    tool_flag_threshold: 0.3\n    chain_turns: 5\n".into(),
-            "ollamamq_test_audit_floors_ok.yaml",
+            "llmherd_test_audit_floors_ok.yaml",
         );
         ok.validate().unwrap();
         let audit = ok.audit.clone().unwrap();
@@ -1086,20 +1086,20 @@ models:
         for bad in ["1.5", "-0.1"] {
             let s = settings(
                 format!("settings:\n  audit:\n    watch_floor: {bad}\n"),
-                "ollamamq_test_audit_floors_bad.yaml",
+                "llmherd_test_audit_floors_bad.yaml",
             );
             let err = s.validate().err().unwrap_or_else(|| panic!("{bad} must not validate: {s:?}"));
             assert!(err.contains("audit.watch_floor"), "{bad}: {err}");
         }
         let s = settings(
             "settings:\n  audit:\n    tool_flag_threshold: 2\n".into(),
-            "ollamamq_test_audit_tft_bad.yaml",
+            "llmherd_test_audit_tft_bad.yaml",
         );
         assert!(s.validate().err().unwrap_or_else(|| panic!("2 is no threshold: {s:?}")).contains("audit.tool_flag_threshold"));
         // An audit section that names none of them keeps the shipped values.
         let s = settings(
             "settings:\n  audit:\n    enabled: full\n".into(),
-            "ollamamq_test_audit_floors_default.yaml",
+            "llmherd_test_audit_floors_default.yaml",
         );
         s.validate().unwrap();
         let audit = s.audit.clone().unwrap();
@@ -1114,7 +1114,7 @@ models:
     /// read are gone, and a file naming them is not a broken file.
     #[test]
     fn retired_audit_keys_still_load() {
-        let tmp = std::env::temp_dir().join("ollamamq_test_audit_retired_keys.yaml");
+        let tmp = std::env::temp_dir().join("llmherd_test_audit_retired_keys.yaml");
         std::fs::write(
             &tmp,
             "settings:\n  audit:\n    enabled: full\n    tool_watch_floor: 0.75\n    guard_strict: true\n    max_questions_per_turn: 6\n    decision_model: d3-nano\n",
@@ -1128,7 +1128,7 @@ models:
     #[test]
     fn keep_alive_below_minus_one_is_rejected() {
         let yaml = "models:\n  - name: llama3\n    keep_alive: -5\n";
-        let tmp = std::env::temp_dir().join("ollamamq_test_ka_bad.yaml");
+        let tmp = std::env::temp_dir().join("llmherd_test_ka_bad.yaml");
         std::fs::write(&tmp, yaml).unwrap();
         assert!(load_config(tmp.to_str().unwrap())
             .err()

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The client-visible API surface: every route ollamaMQ answers on its single proxy port, how callers authenticate, which reads the proxy itself answers, and the admin model-control endpoints.
+The client-visible API surface: every route llmherd answers on its single proxy port, how callers authenticate, which reads the proxy itself answers, and the admin model-control endpoints.
 
 ## Requirements
 
@@ -45,11 +45,11 @@ The proxy SHALL not make metadata routes wait for a free backend slot or occupy 
 
 ### Requirement: Proxy key authentication is opt-in
 
-Auth SHALL be disabled while `OLLAMA_MQ_API_KEY` is unset or empty. When set, every request except `/health` SHALL present the proxy key (or an enabled client key) via `Authorization: Bearer <key>` or `X-API-Key`, and a missing or wrong key SHALL get `401` with body `{"error":"unauthorized"}`. `/health` SHALL always stay unauthenticated.
+Auth SHALL be disabled while `LLMHERD_API_KEY` is unset or empty. When set, every request except `/health` SHALL present the proxy key (or an enabled client key) via `Authorization: Bearer <key>` or `X-API-Key`, and a missing or wrong key SHALL get `401` with body `{"error":"unauthorized"}`. `/health` SHALL always stay unauthenticated.
 
 #### Scenario: Keyed request accepted, keyless refused
 
-- **WHEN** the proxy runs with `OLLAMA_MQ_API_KEY` set and a caller hits `/api/tags` without a key, then with the key, while `/health` is also probed keyless
+- **WHEN** the proxy runs with `LLMHERD_API_KEY` set and a caller hits `/api/tags` without a key, then with the key, while `/health` is also probed keyless
 - **THEN** the keyless API call answers `401`, the keyed call answers `200`, and keyless `/health` answers `200`
 
 ### Requirement: Admin model control fails closed

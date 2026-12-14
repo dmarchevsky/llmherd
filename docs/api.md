@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md)
 
-ollamaMQ speaks both the Ollama and the OpenAI-compatible API on one port (default `11435`). Point your clients at it instead of at a backend.
+llmherd speaks both the Ollama and the OpenAI-compatible API on one port (default `11435`). Point your clients at it instead of at a backend.
 
 ## Endpoints
 
@@ -65,7 +65,7 @@ Every other header is forwarded to the backend untouched (a client key is stripp
 
 ## Authentication
 
-By default, `ollamaMQ` only listens on loopback (`127.0.0.1`), so it is only reachable from the local machine. If you expose it to the network with `--host 0.0.0.0`, set the `OLLAMA_MQ_API_KEY` environment variable to a secret key to protect the proxy. Auth is **opt-in**: if the variable is unset or empty, behavior is unchanged and no key is required.
+By default, `llmherd` only listens on loopback (`127.0.0.1`), so it is only reachable from the local machine. If you expose it to the network with `--host 0.0.0.0`, set the `LLMHERD_API_KEY` environment variable to a secret key to protect the proxy. Auth is **opt-in**: if the variable is unset or empty, behavior is unchanged and no key is required.
 
 When a key is set, every request **except `/health`** must present it via one of two headers:
 
@@ -78,7 +78,7 @@ The key of any enabled client (see [Clients and API keys](web-ui.md#clients-and-
 
 ```bash
 # Enable auth
-OLLAMA_MQ_API_KEY=supersecret ollamaMQ
+LLMHERD_API_KEY=supersecret llmherd
 
 # Call the API with the key (either header works)
 curl -X POST http://localhost:11435/api/chat \
@@ -96,9 +96,9 @@ curl http://localhost:11435/health
 In Docker, just pass the variable through — the binary reads it directly from the environment:
 
 ```bash
-docker run -d --name ollamamq -p 11435:11435 \
-  -e OLLAMA_MQ_API_KEY=supersecret \
-  ghcr.io/dmarchevsky/ollamamq
+docker run -d --name llmherd -p 11435:11435 \
+  -e LLMHERD_API_KEY=supersecret \
+  ghcr.io/dmarchevsky/llmherd
 ```
 
 ## Model Control (Admin API)
@@ -112,7 +112,7 @@ Models can be loaded and unloaded on connected backends without touching the bac
 
 All three endpoints are served by the proxy itself (they are never proxied to a backend). They are **not** open by default: an admin call is accepted from
 
-1. the proxy key, when `OLLAMA_MQ_API_KEY` is set (`Authorization: Bearer <key>` or `X-API-Key`),
+1. the proxy key, when `LLMHERD_API_KEY` is set (`Authorization: Bearer <key>` or `X-API-Key`),
 2. otherwise the dashboard's own credential — a live session cookie, or the same user and password as HTTP basic auth (`curl -u admin:…`). The cookie is set with `Path=/ui`, so a browser will not offer it to `/admin/*` on its own; pass it yourself (`curl -b omq_session=…`). This works whether or not the dashboard is listening on this interface: the credential is what counts, so an operator can keep `settings.web_ui.listen` on `127.0.0.1` and still administer over the network,
 3. otherwise — and only when neither of the above exists — any **enabled** client key (see [Clients and API keys](web-ui.md#clients-and-api-keys)).
 

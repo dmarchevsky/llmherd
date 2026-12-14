@@ -16,10 +16,10 @@
 
 use std::sync::Arc;
 
-use ollamamq::audit;
-use ollamamq::config::AuditSettings;
-use ollamamq::convlog::ConvLogger;
-use ollamamq::dispatcher::AppState;
+use llmherd::audit;
+use llmherd::config::AuditSettings;
+use llmherd::convlog::ConvLogger;
+use llmherd::dispatcher::AppState;
 
 #[tokio::main]
 async fn main() {

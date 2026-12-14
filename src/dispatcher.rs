@@ -5415,7 +5415,7 @@ pub async fn proxy_handler(
             refused("blocked");
             return (StatusCode::FORBIDDEN, "Client disabled").into_response();
         }
-        // The key is a credential for ollamaMQ, not for the backend: drop it
+        // The key is a credential for llmherd, not for the backend: drop it
         // so it never leaves the proxy and the backend's own token applies.
         headers.remove(axum::http::header::AUTHORIZATION);
         headers.remove("x-api-key");
@@ -6387,7 +6387,7 @@ mod tests {
         // Paths that are not in main.rs's route table: reachable only through
         // the optional `allow_all_routes` fallback (`/v1/rank`, the Kev/CLM
         // extra routes — P3 work), never proxied (`/health`, `/admin/*`: both
-        // are served by ollamaMQ itself), or simply unknown. P1 changes none.
+        // are served by llmherd itself), or simply unknown. P1 changes none.
         for path in [
             "/v1/rank",
             "/v1/systemone/permute",
@@ -7278,7 +7278,7 @@ mod tests {
         let text = crate::metrics::render(&state);
         assert!(
             // No key, no X-User-ID: identified by address (`ip_identity`).
-            text.contains(r#"ollamamq_requests_total{client="ip-127.0.0.1",model="llama3",endpoint="/v1/chat/completions",outcome="hidden_model"} 1"#),
+            text.contains(r#"llmherd_requests_total{client="ip-127.0.0.1",model="llama3",endpoint="/v1/chat/completions",outcome="hidden_model"} 1"#),
             "{text}"
         );
         assert!(!state.model_blocked("phi4:14b"));
@@ -7408,26 +7408,26 @@ mod tests {
         let backend = crate::metrics::backend_label(&url);
         let text = crate::metrics::render(&state);
         for line in [
-            r#"ollamamq_requests_total{client="alice",model="llama3",endpoint="/api/chat",outcome="ok"} 1"#.to_string(),
-            format!(r#"ollamamq_backend_responses_total{{client="alice",model="llama3",backend="{backend}",code="200"}} 1"#),
-            format!(r#"ollamamq_tokens_total{{client="alice",model="llama3",backend="{backend}",kind="prompt"}} 7"#),
-            format!(r#"ollamamq_tokens_total{{client="alice",model="llama3",backend="{backend}",kind="completion"}} 9"#),
-            r#"ollamamq_request_bytes_total{client="alice",model="llama3"} 32"#.to_string(),
-            r#"ollamamq_queue_wait_seconds_count{client="alice",model="llama3"} 1"#.to_string(),
-            format!(r#"ollamamq_request_duration_seconds_count{{model="llama3",backend="{backend}"}} 1"#),
-            format!(r#"ollamamq_backend_up{{backend="{backend}",api_type="Ollama"}} 1"#),
-            r#"ollamamq_client_key_tokens_total{client="alice",key="laptop",kind="completion"} 9"#.to_string(),
-            r#"ollamamq_client_key_tokens_total{client="alice",key="laptop",kind="prompt"} 7"#.to_string(),
-            format!(r#"ollamamq_backend_free_slots{{backend="{backend}"}} 1"#),
+            r#"llmherd_requests_total{client="alice",model="llama3",endpoint="/api/chat",outcome="ok"} 1"#.to_string(),
+            format!(r#"llmherd_backend_responses_total{{client="alice",model="llama3",backend="{backend}",code="200"}} 1"#),
+            format!(r#"llmherd_tokens_total{{client="alice",model="llama3",backend="{backend}",kind="prompt"}} 7"#),
+            format!(r#"llmherd_tokens_total{{client="alice",model="llama3",backend="{backend}",kind="completion"}} 9"#),
+            r#"llmherd_request_bytes_total{client="alice",model="llama3"} 32"#.to_string(),
+            r#"llmherd_queue_wait_seconds_count{client="alice",model="llama3"} 1"#.to_string(),
+            format!(r#"llmherd_request_duration_seconds_count{{model="llama3",backend="{backend}"}} 1"#),
+            format!(r#"llmherd_backend_up{{backend="{backend}",api_type="Ollama"}} 1"#),
+            r#"llmherd_client_key_tokens_total{client="alice",key="laptop",kind="completion"} 9"#.to_string(),
+            r#"llmherd_client_key_tokens_total{client="alice",key="laptop",kind="prompt"} 7"#.to_string(),
+            format!(r#"llmherd_backend_free_slots{{backend="{backend}"}} 1"#),
             // Speed from Ollama's durations: 9 tokens in 0.3 s = 30 tok/s.
-            format!(r#"ollamamq_generation_seconds_total{{client="alice",model="llama3",backend="{backend}"}} 0.3"#),
-            format!(r#"ollamamq_generation_tokens_total{{client="alice",model="llama3",backend="{backend}"}} 9"#),
-            format!(r#"ollamamq_prompt_seconds_total{{client="alice",model="llama3",backend="{backend}"}} 0.25"#),
-            format!(r#"ollamamq_prompt_eval_tokens_total{{client="alice",model="llama3",backend="{backend}"}} 7"#),
-            format!(r#"ollamamq_generation_speed_tokens_per_second_bucket{{model="llama3",backend="{backend}",le="30"}} 1"#),
-            format!(r#"ollamamq_generation_speed_tokens_per_second_bucket{{model="llama3",backend="{backend}",le="20"}} 0"#),
+            format!(r#"llmherd_generation_seconds_total{{client="alice",model="llama3",backend="{backend}"}} 0.3"#),
+            format!(r#"llmherd_generation_tokens_total{{client="alice",model="llama3",backend="{backend}"}} 9"#),
+            format!(r#"llmherd_prompt_seconds_total{{client="alice",model="llama3",backend="{backend}"}} 0.25"#),
+            format!(r#"llmherd_prompt_eval_tokens_total{{client="alice",model="llama3",backend="{backend}"}} 7"#),
+            format!(r#"llmherd_generation_speed_tokens_per_second_bucket{{model="llama3",backend="{backend}",le="30"}} 1"#),
+            format!(r#"llmherd_generation_speed_tokens_per_second_bucket{{model="llama3",backend="{backend}",le="20"}} 0"#),
             // Not streamed: TTFT is the backend's prompt time.
-            format!(r#"ollamamq_time_to_first_token_seconds_sum{{client="alice",model="llama3",backend="{backend}"}} 0.25"#),
+            format!(r#"llmherd_time_to_first_token_seconds_sum{{client="alice",model="llama3",backend="{backend}"}} 0.25"#),
         ] {
             assert!(text.contains(&line), "missing: {line}\n{text}");
         }
@@ -7443,11 +7443,11 @@ mod tests {
         state.backends.lock_or_recover()[0].is_online = false;
         let text = crate::metrics::render(&state);
         assert!(
-            text.contains(r#"ollamamq_queue_depth{client="tester",model="llama3"} 1"#),
+            text.contains(r#"llmherd_queue_depth{client="tester",model="llama3"} 1"#),
             "{text}"
         );
-        assert!(text.contains(r#"ollamamq_queue_oldest_seconds{client="tester",model="llama3"} "#));
-        assert!(text.contains(r#"ollamamq_backend_free_slots{backend="127.0.0.1:9"} 0"#));
+        assert!(text.contains(r#"llmherd_queue_oldest_seconds{client="tester",model="llama3"} "#));
+        assert!(text.contains(r#"llmherd_backend_free_slots{backend="127.0.0.1:9"} 0"#));
     }
 
     /// The dashboard's Waste column reads the snapshot's per-backend pairs, in backend

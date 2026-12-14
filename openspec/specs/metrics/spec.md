@@ -8,7 +8,7 @@ The Prometheus surface: how it is exposed and guarded, how labels are bounded, w
 
 ### Requirement: Prometheus endpoint with optional token
 
-`GET /metrics` SHALL serve Prometheus text format and stay outside the proxy-key auth rule; `settings.metrics_token` (or `OLLAMA_MQ_METRICS_TOKEN`) SHALL make it require `Authorization: Bearer <token>`, empty meaning open.
+`GET /metrics` SHALL serve Prometheus text format and stay outside the proxy-key auth rule; `settings.metrics_token` (or `LLMHERD_METRICS_TOKEN`) SHALL make it require `Authorization: Bearer <token>`, empty meaning open.
 
 #### Scenario: Token guard bites
 
@@ -39,7 +39,7 @@ The metrics SHALL expose the scheduler's own signals: affinity outcomes (`hit`/`
 
 #### Scenario: Sticky routing can be tuned from the numbers
 
-- **WHEN** operators read `ollamamq_affinity_decisions_total`
+- **WHEN** operators read `llmherd_affinity_decisions_total`
 - **THEN** hit-vs-moved ratios are available per outcome to guide `sticky_lag`
 
 ### Requirement: Cache waste is reported where it can be attributed

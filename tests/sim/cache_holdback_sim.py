@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay a Brainiac request log through a model of the ollamaMQ scheduler and
+"""Replay a Brainiac request log through a model of the llmherd scheduler and
 measure KV-cache waste before (plain fair-share) vs after (cache-aware
 hold-back, feat/cache-aware-dispatch).
 
@@ -262,7 +262,7 @@ def synthetic(n=4, tok=145000, grow=700, turns=15, gap=0.5):
 
 
 def main():
-    pat = sys.argv[1] if len(sys.argv) > 1 else 'logs-remote/logs/ollamamq-requests.jsonl*'
+    pat = sys.argv[1] if len(sys.argv) > 1 else 'logs-remote/logs/llmherd-requests.jsonl*'
     if pat == 'synthetic':
         conns = synthetic()
         real = [1.0]

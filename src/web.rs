@@ -5,7 +5,7 @@
 //! [`crate::session`]); scripts may instead send the same user and password
 //! as HTTP basic auth. The page is static (embedded from `src/web/`) and
 //! talks to the JSON API under `/ui/api/`. Every mutating call must carry
-//! `X-OllamaMQ-UI: 1`: a custom header forces a CORS preflight, so another
+//! `X-Llmherd-UI: 1`: a custom header forces a CORS preflight, so another
 //! site cannot ride the browser's credentials to change anything (the
 //! cookie is also `SameSite=Strict`).
 
@@ -42,7 +42,7 @@ const APP_CSS: &str = include_str!("web/app.css");
 const DEMO_JS: &str = include_str!("web/demo.js");
 const LOGIN_HTML: &str = include_str!("web/login.html");
 const LOGIN_JS: &str = include_str!("web/login.js");
-const FAVICON_SVG: &str = include_str!("web/favicon.svg");
+const FAVICON_PNG: &[u8] = include_bytes!("web/favicon.png");
 const APPLE_TOUCH_ICON: &[u8] = include_bytes!("web/apple-touch-icon.png");
 
 /// Reachable without signing in: the login page and what it needs.
@@ -51,7 +51,7 @@ const PUBLIC_PATHS: &[&str] = &[
     "/ui/login",
     "/ui/login.js",
     "/ui/app.css",
-    "/ui/favicon.svg",
+    "/ui/favicon.png",
     "/ui/apple-touch-icon.png",
     "/ui/api/login",
     "/ui/api/logout",
@@ -67,14 +67,17 @@ const MAX_LOG_LIMIT: usize = 1000;
 const MAX_LOG_ROWS: usize = 200_000;
 
 /// Header every mutating API call must carry (see the module docs).
-const CSRF_HEADER: &str = "x-ollamamq-ui";
+const CSRF_HEADER: &str = "x-llmherd-ui";
+/// The header's name before the rename from ollamaMQ, still accepted so a
+/// dashboard tab opened on an older build keeps working across the upgrade.
+const CSRF_HEADER_LEGACY: &str = "x-ollamamq-ui";
 
 const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
                    img-src 'self' data:; frame-ancestors 'none'";
 
 #[derive(Clone)]
 enum Secret {
-    /// From `OLLAMA_MQ_UI_PASSWORD` or `settings.web_ui.password`.
+    /// From `LLMHERD_UI_PASSWORD` or `settings.web_ui.password`.
     Plain(String),
     /// argon2id hash from `settings.web_ui.password_hash` (written by the UI).
     Hash(String),
@@ -85,7 +88,7 @@ enum Secret {
 pub struct WebAuth {
     pub username: String,
     secret: Secret,
-    /// Where the password comes from: `appconf.yaml` or `OLLAMA_MQ_UI_PASSWORD`.
+    /// Where the password comes from: `appconf.yaml` or `LLMHERD_UI_PASSWORD`.
     pub source: String,
     changed_at_ms: Option<u64>,
 }
@@ -283,8 +286,8 @@ pub fn router_with_state(auth: Arc<AuthState>) -> Router<Arc<AppState>> {
             get(|| async { asset(LOGIN_HTML, "text/html; charset=utf-8") }),
         )
         .route(
-            "/ui/favicon.svg",
-            get(|| async { icon(FAVICON_SVG.as_bytes(), "image/svg+xml") }),
+            "/ui/favicon.png",
+            get(|| async { icon(FAVICON_PNG, "image/png") }),
         )
         .route(
             "/ui/apple-touch-icon.png",
@@ -394,8 +397,11 @@ async fn security_headers(request: Request, next: Next) -> Response {
 
 async fn csrf_guard(request: Request, next: Next) -> Response {
     let safe = matches!(*request.method(), Method::GET | Method::HEAD);
-    if !safe && request.headers().get(CSRF_HEADER).is_none_or(|v| v != "1") {
-        return ApiError::new(StatusCode::FORBIDDEN, "missing X-OllamaMQ-UI header")
+    let marked = [CSRF_HEADER, CSRF_HEADER_LEGACY]
+        .iter()
+        .any(|h| request.headers().get(*h).is_some_and(|v| v == "1"));
+    if !safe && !marked {
+        return ApiError::new(StatusCode::FORBIDDEN, "missing X-Llmherd-UI header")
             .into_response();
     }
     let mut res = next.run(request).await;
@@ -1171,7 +1177,7 @@ async fn export_conv(
 }
 
 /// Delete one conversation from the log, everywhere it is kept. The
-/// `X-OllamaMQ-UI` header is required like on every other change.
+/// `X-Llmherd-UI` header is required like on every other change.
 async fn delete_conv(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ConvQuery>,
@@ -3013,7 +3019,7 @@ mod tests {
         let res = c
             .delete(url("conv"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .send()
             .await
             .unwrap();
@@ -3025,7 +3031,7 @@ mod tests {
         let res = c
             .delete(url("conv"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .send()
             .await
             .unwrap();
@@ -3039,7 +3045,7 @@ mod tests {
         let base = serve(state.clone()).await;
         let c = http();
         let api = |p: &str| format!("{base}/ui/api/{p}");
-        let send = |req: reqwest::RequestBuilder| req.basic_auth("admin", Some("pw")).header("X-OllamaMQ-UI", "1");
+        let send = |req: reqwest::RequestBuilder| req.basic_auth("admin", Some("pw")).header("X-Llmherd-UI", "1");
 
         // No model anywhere: refused with the reason, nothing queued.
         let res = send(c.post(api("reviews")).json(&json!({ "key": "alice#a3f19c" }))).send().await.unwrap();
@@ -3126,7 +3132,7 @@ mod tests {
         let base = serve(state.clone()).await;
         let c = http();
         let api = |p: &str| format!("{base}/ui/api/{p}");
-        let send = |req: reqwest::RequestBuilder| req.basic_auth("admin", Some("pw")).header("X-OllamaMQ-UI", "1");
+        let send = |req: reqwest::RequestBuilder| req.basic_auth("admin", Some("pw")).header("X-Llmherd-UI", "1");
 
         let res = send(c.get(api("review-rules"))).send().await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
@@ -3245,7 +3251,7 @@ mod tests {
         let res = c
             .post(format!("{base}/ui/api/reviews/777-1/retry"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .send()
             .await
             .unwrap();
@@ -3369,7 +3375,7 @@ mod tests {
         let base = serve(state).await;
         let c = http();
         let api = |p: &str| format!("{base}/ui/api/{p}");
-        let send = |req: reqwest::RequestBuilder| req.basic_auth("admin", Some("pw")).header("X-OllamaMQ-UI", "1");
+        let send = |req: reqwest::RequestBuilder| req.basic_auth("admin", Some("pw")).header("X-Llmherd-UI", "1");
 
         let lib: serde_json::Value =
             c.get(api("review-prompts")).basic_auth("admin", Some("pw")).send().await.unwrap().json().await.unwrap();
@@ -3426,7 +3432,7 @@ mod tests {
         let post_json = |path: &str, body: serde_json::Value, cookie: Option<&str>| {
             let mut r = c
                 .post(format!("{base}/ui/api/{path}"))
-                .header("X-OllamaMQ-UI", "1")
+                .header("X-Llmherd-UI", "1")
                 .json(&body);
             if let Some(ck) = cookie {
                 r = r.header(header::COOKIE, ck);
@@ -3448,7 +3454,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert!(res.headers().get(header::CONTENT_SECURITY_POLICY).is_some());
         assert!(res.text().await.unwrap().contains("Sign in"));
-        for asset in ["login.js", "app.css", "favicon.svg", "apple-touch-icon.png"] {
+        for asset in ["login.js", "app.css", "favicon.png", "apple-touch-icon.png"] {
             let res = c.get(format!("{base}/ui/{asset}")).send().await.unwrap();
             assert_eq!(res.status(), StatusCode::OK, "{asset}");
         }
@@ -3506,6 +3512,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        // The pre-rename header name still counts (a tab opened before the upgrade).
+        let res = c
+            .post(format!("{base}/ui/api/login"))
+            .header("X-OllamaMQ-UI", "1")
+            .json(&json!({"username": "admin", "password": "pw"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
 
         // Signing out ends the session.
         let res = post_json("logout", json!({}), Some(&cookie)).await.unwrap();
@@ -3536,7 +3551,7 @@ mod tests {
         let c = http();
         let try_login = |pw: &'static str| {
             c.post(format!("{base}/ui/api/login"))
-                .header("X-OllamaMQ-UI", "1")
+                .header("X-Llmherd-UI", "1")
                 .json(&json!({"username": "admin", "password": pw}))
                 .send()
         };
@@ -3564,7 +3579,7 @@ mod tests {
                 .basic_auth("admin", Some("pw"))
                 .json(&body);
             if csrf {
-                req = req.header("X-OllamaMQ-UI", "1");
+                req = req.header("X-Llmherd-UI", "1");
             }
             req.send()
         };
@@ -3608,7 +3623,7 @@ mod tests {
         let res = c
             .patch(format!("{base}/ui/api/keys/{kid}"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .json(&json!({"label": "work laptop"}))
             .send()
             .await
@@ -3629,7 +3644,7 @@ mod tests {
         let res = c
             .patch(format!("{base}/ui/api/keys/{kid}"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .json(&json!({ "redact_log": true }))
             .send()
             .await
@@ -3640,7 +3655,7 @@ mod tests {
         let res = c
             .patch(format!("{base}/ui/api/keys/{kid}"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .json(&json!({ "client": "bob" }))
             .send()
             .await
@@ -3649,7 +3664,7 @@ mod tests {
         let res = c
             .patch(format!("{base}/ui/api/keys/{kid}"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .json(&json!({}))
             .send()
             .await
@@ -3669,7 +3684,7 @@ mod tests {
         let res = c
             .patch(format!("{base}/ui/api/clients/alice"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .json(&json!({ "redact_log": true }))
             .send()
             .await
@@ -3687,7 +3702,7 @@ mod tests {
         let res = c
             .patch(format!("{base}/ui/api/clients/alice"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .json(&json!({ "redact_log": false }))
             .send()
             .await
@@ -3705,7 +3720,7 @@ mod tests {
         let res = c
             .delete(format!("{base}/ui/api/keys/{id}"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .send()
             .await
             .unwrap();
@@ -3760,7 +3775,7 @@ mod tests {
         let res = c
             .patch(format!("{base}/ui/api/clients/alice"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
             .json(&json!({"name": "alice2"}))
             .send()
             .await
@@ -3783,7 +3798,7 @@ mod tests {
         let send = |m: reqwest::Method, path: &str, body: serde_json::Value| {
             c.request(m, format!("{base}/ui/api/{path}"))
                 .basic_auth("admin", Some("pw"))
-                .header("X-OllamaMQ-UI", "1")
+                .header("X-Llmherd-UI", "1")
                 .json(&body)
                 .send()
         };
@@ -3957,7 +3972,7 @@ mod tests {
     fn api(c: &reqwest::Client, method: reqwest::Method, base: &str, path: &str) -> reqwest::RequestBuilder {
         c.request(method, format!("{base}/ui/api/{path}"))
             .basic_auth("admin", Some("pw"))
-            .header("X-OllamaMQ-UI", "1")
+            .header("X-Llmherd-UI", "1")
     }
 
     #[tokio::test]
@@ -4057,14 +4072,14 @@ mod tests {
         let base = serve(test_state()).await;
         let c = http();
         let login = || async {
-            let res = c.post(format!("{base}/ui/api/login")).header("X-OllamaMQ-UI", "1")
+            let res = c.post(format!("{base}/ui/api/login")).header("X-Llmherd-UI", "1")
                 .json(&json!({"username": "admin", "password": "pw"})).send().await.unwrap();
             res.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string()
         };
         let (mine, other) = (login().await, login().await);
         let change = |current: &str, new: &str| {
             c.post(format!("{base}/ui/api/account/password"))
-                .header("X-OllamaMQ-UI", "1")
+                .header("X-Llmherd-UI", "1")
                 .header(header::COOKIE, &mine)
                 .json(&json!({"current": current, "new": new}))
                 .send()
@@ -4092,7 +4107,7 @@ mod tests {
         let a = WebAuth::resolve(
             None,
             Some((h.clone(), "appconf.yaml")),
-            Some(("plain-secret".to_string(), "OLLAMA_MQ_UI_PASSWORD")),
+            Some(("plain-secret".to_string(), "LLMHERD_UI_PASSWORD")),
         )
         .unwrap();
         assert_eq!(a.username, "admin");
@@ -4102,7 +4117,7 @@ mod tests {
         let b = WebAuth::resolve(
             Some("operator".into()),
             None,
-            Some(("plain-secret".to_string(), "OLLAMA_MQ_UI_PASSWORD")),
+            Some(("plain-secret".to_string(), "LLMHERD_UI_PASSWORD")),
         )
         .unwrap();
         assert!(b.check("operator", "plain-secret") && !b.check("admin", "plain-secret"));

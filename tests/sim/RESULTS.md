@@ -68,7 +68,7 @@ reservation are what the numbers forced.
 
 ```
 python3 cache_holdback_sim.py synthetic 1300 1750          # screenshot case (4 agents)
-python3 cache_holdback_sim.py '<path>/ollamamq-requests.jsonl*' 800 40000
+python3 cache_holdback_sim.py '<path>/llmherd-requests.jsonl*' 800 40000
 ```
 
 ## Limits
@@ -85,7 +85,7 @@ python3 cache_holdback_sim.py '<path>/ollamamq-requests.jsonl*' 800 40000
 ## Slot hold + low gate — 2026-12-10 incident (`slot_hold_sim.py`)
 
 This replays one 4-slot backend from 07:10 to 07:50 PST on 2026-12-10, using the
-activity log (`srv/logs/ollamamq-activity.jsonl`). The window has 11 sessions and
+activity log (`srv/logs/llmherd-activity.jsonl`). The window has 11 sessions and
 97 turns.
 - **Agents are closed-loop:** turn k+1 arrives the session's own logged gap after
   turn k ends.
@@ -132,7 +132,7 @@ Limits: this is a coarse model with 97 turns. Read the direction of each change
 from it, not the exact seconds.
 
 ```
-python3 slot_hold_sim.py <ollamamq-activity.jsonl> 2026-12-10T07:10:00-08:00 \
+python3 slot_hold_sim.py <llmherd-activity.jsonl> 2026-12-10T07:10:00-08:00 \
     2026-12-10T07:50:00-08:00 --kv 600000 800000 [--policies ABCDE] \
     [--max-holds N] [--starve S]
 ```

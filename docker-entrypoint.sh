@@ -9,6 +9,6 @@ PORT="${PORT:-11435}"
 TIMEOUT="${TIMEOUT:-300}"
 HOST="${HOST:-0.0.0.0}"
 
-echo "Starting ollamaMQ with backends: $FINAL_BACKENDS"
+echo "Starting llmherd with backends: $FINAL_BACKENDS"
 
-exec /app/ollamaMQ --port "$PORT" --host "$HOST" --backend-urls "$FINAL_BACKENDS" --timeout "$TIMEOUT" "$@"
+exec /app/llmherd --port "$PORT" --host "$HOST" --backend-urls "$FINAL_BACKENDS" --timeout "$TIMEOUT" "$@"

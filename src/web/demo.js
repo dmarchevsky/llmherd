@@ -785,7 +785,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
     ],
     startup: [
       F('host', '0.0.0.0', 'file', false), F('port', 11435, 'file', false),
-      F('request_log_path', '/data/ollamamq-requests.jsonl', 'file', false), F('request_log_max_total_bytes', 1024 * MiB, 'default', false),
+      F('request_log_path', '/data/llmherd-requests.jsonl', 'file', false), F('request_log_max_total_bytes', 1024 * MiB, 'default', false),
       F('request_log_max_days', 30, 'default', false), F('clients_file', '/config/clients.yaml', 'default', false),
       F('models_file', '/config/models.yaml', 'default', false),
     ],
@@ -821,7 +821,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
   const checkName = (name, url) => {
     if (name && backends.some(b => b.url !== url && (b.name || '').toLowerCase() === name.toLowerCase())) err(`two backends are named '${name}'`);
   };
-  let me = { user: 'admin', password_source: 'OLLAMA_MQ_UI_PASSWORD', password_changed_at_ms: null };
+  let me = { user: 'admin', password_source: 'LLMHERD_UI_PASSWORD', password_changed_at_ms: null };
 
   function genKey() {
     const b = new Uint8Array(16);

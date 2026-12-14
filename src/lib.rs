@@ -1,4 +1,4 @@
-//! ollamaMQ as a library: the same modules the daemon runs, so a second binary
+//! llmherd as a library: the same modules the daemon runs, so a second binary
 //! can use them.
 //!
 //! The proxy itself is `src/main.rs` — a CLI, some wiring, and the router. The
