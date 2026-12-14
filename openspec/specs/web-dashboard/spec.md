@@ -2,11 +2,11 @@
 
 ## Purpose
 
-The operator's dashboard at `/ui`: how it is gated, what it edits live (settings, backends, model policy), what the Usage page totals, and how the Logs window and Activity history behave across restarts.
+The operator's dashboard at `/ui`: how it is gated, what it edits live (settings, backends, model policy), what the Usage page totals, how the Overview shows a conversation, and how the Logs window and Activity history behave across restarts.
 
 ## Where it lives
 
-`src/web.rs` serves the page and its JSON under `/ui` and `/ui/api/*`; `src/web/` holds the single-page app (`index.html`, `app.js`, `app.css`, `demo.js` for `?demo`). The Usage figures come from the durable ledger in `src/usage.rs`, which `src/dispatcher.rs` writes on every served generation that reported token counts.
+`src/web.rs` serves the page and its JSON under `/ui` and `/ui/api/*`; `src/web/overview.rs` builds the Overview payload and `src/web/` holds the single-page app (`index.html`, `app.js`, `app.css`, `demo.js` for `?demo`). The queue level a mark shows is decided in `src/dispatcher.rs` and pinned through the operator endpoint in `src/web.rs`.
 
 ## Requirements
 
@@ -135,3 +135,41 @@ The day split SHALL return at most 500 entity-day rows, biggest first, and the t
 
 - **WHEN** the returned row list is truncated
 - **THEN** the per-day totals add up to the summary total
+
+### Requirement: The Overview marks a conversation's priority beside its name
+
+The Overview SHALL show a conversation's priority mark before its name — after the client swatch in a Requests lane label, and immediately before the session name in a Now conversation header — so a long name clips on the right instead of pushing the mark out of the column. A mark that is a control keeps its click action where it moves. A request that belongs to no session carries no mark.
+
+#### Scenario: A long name keeps its mark
+
+- **WHEN** a lane's client or session name is too long for the label column
+- **THEN** the mark still shows at the left of the name and the name is the thing clipped at the right edge
+
+#### Scenario: The header mark still cycles
+
+- **WHEN** the operator clicks the mark in a conversation header
+- **THEN** the level advances normal -> high -> top -> low as before, and the mark shown is the new level
+
+#### Scenario: A session-less request carries nothing
+
+- **WHEN** a row on the Overview belongs to no session
+- **THEN** its name shows no priority mark
+
+### Requirement: Priority levels read without colour
+
+Each priority level SHALL carry its own shape as well as its own colour: `low` a chevron pointing down, `normal` a flat bar, `high` one chevron pointing up, `top` two stacked chevrons. The mark SHALL be drawn rather than taken from a font, so no viewer's font is required, and it SHALL keep at least 3:1 against the panel it stands on in both themes. The Filters list SHALL show a level the same shape the Overview shows for it.
+
+#### Scenario: Four levels, four shapes
+
+- **WHEN** the Overview shows conversations at all four levels side by side
+- **THEN** each level's mark is a different shape, and the level is told without reading its colour
+
+#### Scenario: The default level is visible
+
+- **WHEN** a session has no priority yet and the page is open in either theme
+- **THEN** its mark is drawn in the muted token and stays legible against the panel, in the lane and in the header alike
+
+#### Scenario: The filter list agrees with the board
+
+- **WHEN** the operator opens Filters and looks at the priority list
+- **THEN** each level there carries the same shape the Overview draws for it
