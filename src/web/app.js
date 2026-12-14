@@ -521,34 +521,44 @@ const logBits = () => {
   if (f.win === '15m' && !f.clients.length && !f.models.length && !f.backends.length) return [];
   return filterBits().filter(b => b !== 'client+label' && !/\bpriority\b/.test(b));
 };
-/** Priority in the tight places (graph lane, phone card): a glyph in the one
- *  hue that already means "priority", so no new status colour is invented. */
-/** The priority mark: one glyph whose colour carries the level, and the thing
- *  you click to change it (`tag` given). The grey `○` — "no priority yet" — is
- *  shown everywhere a control is, because a control that only appears once a
- *  session already has priority is not a control. It is a span with a click
- *  action rather than a button: a Details header is itself a button and cannot
- *  hold one. */
+/** The priority mark: one drawn shape per level, placed before the name it
+ *  belongs to, and the thing you click to change it (`tag` given). A shape, not
+ *  a font glyph: a thin Unicode arrow is one stroke whatever size the panel
+ *  allows, and drawn shapes depend on no viewer's font. Chevron down queues at
+ *  the back, a flat bar runs as queued, one chevron up is first inside its own
+ *  client, two are first on the whole board — so a level is told by its shape and
+ *  its colour only reinforces it. Every live session wears one, because a control
+ *  that only appears once a session already has priority is not a control. Where
+ *  it is a control it is a span with a click action, since a Details header is
+ *  itself a button and cannot hold one. */
+const priSvg = body => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" '
+  + 'width="11" height="11" aria-hidden="true">' + body + '</svg>';
+const PRI_CHEV = '<path d="M6 2.4 L11 7.4 H8.6 L6 4.8 L3.4 7.4 H1 Z"/>';
 const PRI = {
-  low: { g: '▽', tip: 'low — scheduled work, takes free capacity only — click to clear' },
-  normal: { g: '○', tip: 'no priority — click to make it high' },
-  high: { g: '△', tip: 'high — first inside its own client — click for top' },
-  top: { g: '▲', tip: 'top — first on the whole board — click for low' },
+  low: { m: priSvg('<g transform="rotate(180 6 6)">' + PRI_CHEV + '</g>'),
+    tip: 'low — scheduled work, takes free capacity only — click to clear' },
+  normal: { m: priSvg('<rect x="1.6" y="4.9" width="8.8" height="2.3" rx="1.15"/>'),
+    tip: 'no priority — click to make it high' },
+  high: { m: priSvg(PRI_CHEV),
+    tip: 'high — first inside its own client — click for top' },
+  top: { m: priSvg('<path d="M6 1.8 L11 6.8 H8.6 L6 4.2 L3.4 6.8 H1 Z"/>'
+      + '<path d="M6 5.4 L11 10.4 H8.6 L6 7.8 L3.4 10.4 H1 Z"/>'),
+    tip: 'top — first on the whole board — click for low' },
 };
 const priLevel = p => (p === 'low' || p === 'high' || p === 'top') ? p : 'normal';
 /** The level a conversation runs at next: the operator's pin if it has one,
  *  otherwise the level the request being shown carried. */
 const priOf = o => (o.session && S.pins[o.session]) || priLevel(o.priority);
-/** Read-only glyph, for places with no room or no click target (graph lanes). */
+/** The read-only mark, for places with no room or no click target (graph lanes). */
 const priMark = o => { const l = priOf(o); const d = PRI[l];
-  return `<span class="pri ${l}" title="${l} priority${S.pins[o.session] ? ' — pinned by you' : ''}">${d.g}</span>`; };
-/** The same glyph as the control that cycles normal → high → top → low → normal. */
+  return `<span class="pri ${l}" title="${l} priority${S.pins[o.session] ? ' — pinned by you' : ''}">${d.m}</span>`; };
+/** The same mark as the control that cycles normal → high → top → low → normal. */
 const priCtl = (o, tag) => {
   const l = priOf(o), d = PRI[l], pinned = !!S.pins[tag];
   return tag
     ? `<span class="pri ${l}" data-action="session-pri" data-tag="${esc(tag)}" data-pri="${l}"
         title="${d.tip}${pinned ? ' — pinned by you, applies to the next turn' : ''}"
-        aria-label="${l} priority, click to change">${d.g}</span>`
+        aria-label="${l} priority, click to change">${d.m}</span>`
     : priMark(o);
 };
 
@@ -604,7 +614,7 @@ function drawFilters() {
     <div class="flist" id="f-md-list">${md.map(m => fchk(f.models, m, esc(m))).join('')}</div>`);
   const pr = ['normal', 'low', 'high', 'top'];
   setHTML($('#f-priority'), `${flhead('Priority', 'f-pr-list', f.priority, pr.length)}
-    <div class="flist" id="f-pr-list">${pr.map(p => fchk(f.priority, p, `${p === 'normal' ? '' : `<span class="pri ${p}">${PRI[p].g}</span>`}${p}`)).join('')}</div>`);
+    <div class="flist" id="f-pr-list">${pr.map(p => fchk(f.priority, p, `<span class="pri ${p}">${PRI[p].m}</span>${p}`)).join('')}</div>`);
 }
 
 /** Which clients (or client+key pairs) the modal offers in each mode. */
@@ -979,7 +989,7 @@ function tlRow(rows, pctOf, span) {
       + `width:${Math.max(0, e.dur * 1000 / span * 100).toFixed(3)}%" title="${esc(stageTip(e))}"></i>`);
   }).join('');
   return `<div class="tl-row" data-key="${esc(head.key)}" style="--c:var(--${cvar(colorClass(fmtWho(head.o)))})">`
-    + `<div class="tl-lab" title="${esc(fmtWho(head.o))}${head.s ? ` · session ${esc(head.s)}` : ''} · ${esc(priOf(head.o))} priority">${swatch(fmtWho(head.o))}<b>${mark}${name}</b>${head.o.session_label || head.s ? priMark(head.o) : ''}</div>`
+    + `<div class="tl-lab" title="${esc(fmtWho(head.o))}${head.s ? ` · session ${esc(head.s)}` : ''} · ${esc(priOf(head.o))} priority">${swatch(fmtWho(head.o))}${head.o.session_label || head.s ? priMark(head.o) : '<span class="pri-slot" aria-hidden="true"></span>'}<b>${mark}${name}</b></div>`
     + `<div class="tl-track">${cut}${segs}<span class="now"></span></div></div>`;
 }
 
@@ -1214,7 +1224,7 @@ function renderDetails(rows) {
     out.push(`<button class="det-h" style="--c:var(--${c})" data-key="${esc(head.key)}" aria-expanded="${!shut}"
       title="${shut ? 'expand' : 'collapse'} this conversation">
       <span class="chev">${shut ? '▸' : '▾'}</span><span class="who">${esc(fmtWho(head.o))}</span>
-      ${head.s || head.o.session_label ? `<span class="who">#${esc(sessName(head.o))}</span>${priCtl(head.o, head.s || head.o.session)}` : ''}
+      ${head.s || head.o.session_label ? `${priCtl(head.o, head.s || head.o.session)}<span class="who">#${esc(sessName(head.o))}</span>` : ''}
       <span class="sub" title="${esc(head.o.model)}${bk}">${esc(head.o.model)}${bk}</span>${chip}
       ${cmpN ? `<span class="badge cmp" title="${cmpN} summarization request${cmpN > 1 ? 's' : ''} attached to this conversation">⤓ ${cmpN}</span>` : ''}
       ${unitFlags.length ? flagBadges(unitFlags) : ''}

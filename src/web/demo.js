@@ -7,6 +7,12 @@
   const now = Date.now();
   const min = 60_000, hour = 60 * min, day = 24 * hour;
 
+  // Priority pins the operator sets from the board (sessions/<tag>/priority),
+  // keyed and stored the way the server keys and stores them: a pin of `normal`
+  // stays a pin, so it holds the conversation down instead of handing the level
+  // back to whatever the request asked for.
+  const demoPins = new Map([['a3f19c', 'top'], ['7e04d2', 'high'], ['b7c2d9', 'top']]);
+
   const backends = [
     {
       url: 'http://192.168.6.11:8731', online: true, api_type: 'OpenAI', active: 1, max: 1, processed: 1873,
@@ -656,7 +662,7 @@
         // One per conversation that compacted, not one per summarization request.
         compactions: new Set(recent.filter(r => r.kind === 'compaction')
           .map(r => r.session ?? `rid:${r.rid}`)).size,
-        pins: [['a3f19c', 'top'], ['7e04d2', 'high'], ['b7c2d9', 'top']],
+        pins: [...demoPins],
         priority_sessions: new Set([...demoRuns, ...demoQueue].filter(r => ['high', 'top'].includes(r.prio || 'normal')).map(r => r.session || r.client)).size,
       },
       backends: be, clients: clientRows, queue, lanes, recent,
@@ -1257,6 +1263,17 @@ Success — the fix is right and verified; two small inefficiencies.`;
           if ('label' in body) f.k.label = body.label;
           if ('redact_log' in body) f.k.redact_log = body.redact_log;
         } else f.c.keys.splice(f.c.keys.indexOf(f.k), 1);
+        return delay({});
+      }
+      // The operator's pin, keyed by the six-hex tag and stored as the server
+      // stores it: the mark beside a conversation is what a click here just set,
+      // including a pin of `normal`, which is a pin like any other.
+      if (method === 'POST' && seg[0] === 'sessions' && seg[2] === 'priority') {
+        const lvl = body.level;
+        if (!['low', 'normal', 'high', 'top'].includes(lvl)) err('level must be low, normal, high or top');
+        const tag = (seg[1] || '').toLowerCase();
+        if (!/^[0-9a-f]{6}$/.test(tag)) err('session tag must be six hex digits');
+        demoPins.set(tag, lvl);
         return delay({});
       }
       err(`demo: unhandled ${method} ${path}`);
