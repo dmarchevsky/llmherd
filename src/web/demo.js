@@ -828,8 +828,12 @@ Success — the fix is right and verified; two small inefficiencies.`;
   // chips always agree. Figures come from a hash of the row label and the
   // period, so a row keeps its numbers across polls and the periods scale
   // into each other (24 h small, all time biggest, a custom range mid).
-  const US_USERS = ['alice', 'bob', 'ci-bot', 'none'];
-  const US_KEYS = ['alice:laptop', 'alice:phone', 'bob:work', 'ci-bot:runner'];
+  // More identities than the split chart draws a bar for, so the demo shows
+  // what a real ledger looks like: five bars plus a `rest` bar, and the table
+  // longer than the chart.
+  const US_USERS = ['alice', 'bob', 'ci-bot', 'codex-laptop', 'n8n-agents', 'openwebui', 'none'];
+  const US_KEYS = ['alice:laptop', 'alice:phone', 'bob:work', 'ci-bot:runner',
+    'codex-laptop:cli', 'n8n-agents:flow'];
   const US_MODELS = ['llama3:8b', 'qwen3:72b', 'codegemma', 'gemma3:27b'];
   const US_BACKENDS = ['b:1 · 10.0.0.5:11434', 'b:2 · 10.0.0.5:11435', 'b:3 · gpu-box:11434'];
   const US_GROUPS = ['user', 'userkey', 'model', 'backend', 'day'];
@@ -862,6 +866,35 @@ Success — the fix is right and verified; two small inefficiencies.`;
   /** Which filter the grouping shows as its rows (`day` shows none). */
   const usGroupDim = group => ({ user: 'user', userkey: 'user', model: 'model', backend: 'backend' })[group] || null;
   const usUniverse = { user: US_USERS, model: US_MODELS, backend: US_BACKENDS };
+  /** How many local days a split period covers here; a custom range uses its
+   *  own length. `by=day` answers one row per entity per one of these. */
+  const US_PERIOD_DAYS = { '24h': 1, week: 7, month: 30, all: 40 };
+  /** The same bound the server puts on a split answer. */
+  const US_SPLIT_ROWS = 500;
+
+  /** Spread one entity's figures over the period's days — weekdays run busier
+   *  than weekends, and the share is stable per entity and day — with the
+   *  rounding remainder on the newest day, so the parts add back to the
+   *  entity's figures to the token. That is what lets the day totals drawn
+   *  beside them add up to the summary. */
+  function usSplit(r, days) {
+    const w = days.map(d => {
+      const dow = new Date(`${d}T12:00:00`).getDay();
+      return (dow === 0 || dow === 6 ? 0.45 : 1) * (0.4 + usHash(`${r.label}|${d}`));
+    });
+    const sum = w.reduce((a, b) => a + b, 0) || 1;
+    const parts = days.map((d, i) => {
+      const f = x => Math.round(x * w[i] / sum);
+      return { label: r.label, sub: d, input: f(r.input), cached: Math.min(f(r.input), f(r.cached)),
+        output: f(r.output), requests: f(r.requests) };
+    });
+    for (const k of ['input', 'cached', 'output', 'requests']) {
+      const last = parts[parts.length - 1];
+      last[k] += r[k] - parts.reduce((a, p) => a + p[k], 0);
+    }
+    for (const p of parts) p.total = p.input + p.output;
+    return parts.filter(p => p.total > 0);
+  }
 
   function usageView(path) {
     const q = qs(path);
@@ -922,10 +955,32 @@ Success — the fix is right and verified; two small inefficiencies.`;
     const day = 86_400_000, now = Date.now();
     const span = { '24h': [now - day, now], week: [now - 7 * day, now], month: [now - 30 * day, now], all: [0, now] }[kind]
       || [Date.parse(q.from || ''), Date.parse(q.to || '') + day];
+    // A day split answers the same rows once more per day, so the chart has a
+    // timeline. Like the server: every day total counts everything, and the
+    // row list keeps the biggest entity-day pairs and says how many there were.
+    const split = q.by === 'day' && group !== 'day' ? 'day' : '';
+    let shown = kept, dayRows = null, rows_total = kept.length;
+    if (split) {
+      const n = US_PERIOD_DAYS[kind] ?? Math.max(1, Math.round((span[1] - span[0]) / day));
+      const days = usDays(n);
+      const per = new Map(days.map(d => [d, { label: d, input: 0, cached: 0, output: 0, total: 0, requests: 0 }]));
+      const all = kept.flatMap(r => usSplit(r, days));
+      for (const r of all) {
+        const t = per.get(r.sub);
+        t.input += r.input; t.cached += r.cached; t.output += r.output;
+        t.total += r.total; t.requests += r.requests;
+      }
+      all.sort((a, b) => b.total - a.total || (a.label < b.label ? -1 : 1));
+      rows_total = all.length;
+      shown = all.slice(0, US_SPLIT_ROWS)
+        .sort((a, b) => (a.sub < b.sub ? -1 : a.sub > b.sub ? 1 : b.total - a.total));
+      dayRows = days.map(d => per.get(d));
+    }
     return {
-      window: { kind, from_ms: span[0] || 0, to_ms: span[1] || now },
+      window: { kind, from_ms: span[0] || 0, to_ms: span[1] || now, ...(split ? { split } : {}) },
       totals,
-      rows: kept,
+      rows: shown,
+      ...(split ? { days: dayRows, rows_total } : {}),
       options: { users: US_USERS, models: US_MODELS, backends: US_BACKENDS },
     };
   }
