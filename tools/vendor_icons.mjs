@@ -9,7 +9,9 @@ const NAMES = [
   "dashboard", "graph", "server", "package", "key", "stop", "log",
   "code-review", "gear", "sync", "three-bars", "x", "fold", "unfold",
   "filter", "check", "star", "star-fill", "arrow-left", "chevron-right",
-  "chevron-down", "dot", "dot-fill", "rocket", "alert", "zap", "pencil",
+  "chevron-down", "chevron-left", "triangle-left", "triangle-right",
+  "copy", "eye", "eye-closed", "download", "flag", "list-unordered",
+  "dot", "dot-fill", "rocket", "alert", "zap", "pencil",
   "trash", "plus", "search", "meter", "workflow", "history", "report",
   "play",
 ];
