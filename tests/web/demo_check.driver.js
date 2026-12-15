@@ -1052,7 +1052,7 @@ addEventListener('load', () => setTimeout(() => {
   // under a Settings head that follows the Blocked head, inside its own Box.
   const heads = [...sec.querySelectorAll('.section-h h2')].map(h => h.textContent);
   A10('blocked-autopin-in-settings',
-    !!sec.querySelector('.section-h:not(.blocked-h) + .Box #autopin-wrap')
+    !!sec.querySelector('.section-h:not(.blocked-h) + .Box .set-row label.switch#autopin-wrap #client-autopin')
     && !sec.querySelector('.page-tools #autopin-wrap')
     && heads.indexOf('Settings') === heads.indexOf('Blocked') + 1,
     `heads: ${heads.join(' > ')}`);
