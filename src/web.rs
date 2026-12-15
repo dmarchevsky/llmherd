@@ -42,6 +42,8 @@ const APP_CSS: &str = include_str!("web/app.css");
 const DEMO_JS: &str = include_str!("web/demo.js");
 const LOGIN_HTML: &str = include_str!("web/login.html");
 const LOGIN_JS: &str = include_str!("web/login.js");
+const PRIMER_CSS: &str = include_str!("web/vendor/primer.css");
+const ICONS_JS: &str = include_str!("web/vendor/icons.js");
 const FAVICON_PNG: &[u8] = include_bytes!("web/favicon.png");
 const APPLE_TOUCH_ICON: &[u8] = include_bytes!("web/apple-touch-icon.png");
 
@@ -51,6 +53,8 @@ const PUBLIC_PATHS: &[&str] = &[
     "/ui/login",
     "/ui/login.js",
     "/ui/app.css",
+    "/ui/primer.css",
+    "/ui/icons.js",
     "/ui/favicon.png",
     "/ui/apple-touch-icon.png",
     "/ui/api/login",
@@ -276,6 +280,14 @@ pub fn router_with_state(auth: Arc<AuthState>) -> Router<Arc<AppState>> {
         .route(
             "/ui/app.css",
             get(|| async { asset(APP_CSS, "text/css; charset=utf-8") }),
+        )
+        .route(
+            "/ui/primer.css",
+            get(|| async { asset(PRIMER_CSS, "text/css; charset=utf-8") }),
+        )
+        .route(
+            "/ui/icons.js",
+            get(|| async { asset(ICONS_JS, "text/javascript; charset=utf-8") }),
         )
         .route(
             "/ui/demo.js",
@@ -3447,7 +3459,9 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert!(res.headers().get(header::CONTENT_SECURITY_POLICY).is_some());
         assert!(res.text().await.unwrap().contains("Sign in"));
-        for asset in ["login.js", "app.css", "favicon.png", "apple-touch-icon.png"] {
+        for asset in
+            ["login.js", "app.css", "primer.css", "icons.js", "favicon.png", "apple-touch-icon.png"]
+        {
             let res = c.get(format!("{base}/ui/{asset}")).send().await.unwrap();
             assert_eq!(res.status(), StatusCode::OK, "{asset}");
         }
