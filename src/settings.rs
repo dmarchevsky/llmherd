@@ -49,6 +49,9 @@ pub const EDITABLE: &[(&str, bool)] = &[
     ("audit_tool_model", true),
     ("audit_tool_flag_threshold", true),
     ("audit_chain_turns", true),
+    ("audit_watch_floor", true),
+    ("audit_guard_model", true),
+    ("audit_extra_watch_hosts", true),
     // The review knobs, folded into `settings.review` the same way.
     ("review_enabled", true),
     ("review_model", true),
@@ -57,6 +60,8 @@ pub const EDITABLE: &[(&str, bool)] = &[
     ("review_swap_idle_secs", true),
     ("review_timeout_secs", true),
     ("review_max_transcript_chars", true),
+    ("review_max_message_chars", true),
+    ("review_concurrency", true),
 ];
 
 /// Settings shown read-only: they are read once at startup.
