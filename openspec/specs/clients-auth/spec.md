@@ -64,3 +64,48 @@ Renaming a registered client SHALL move its live state — queued requests, coun
 
 - **WHEN** a registered client is deleted
 - **THEN** its name becomes an ordinary queue id with no saved state of the client
+
+### Requirement: Label autopin enrols `<client>:<label>` keys
+
+When `settings.label_autopin` is on, a presented key that no client owns SHALL be enrolled as a new key of the named client when it splits at its first `:` into a registered, enabled client's name and a non-empty label. The presented string becomes the key; the rest becomes the key's label. The enrolment SHALL be saved to `clients.yaml` immediately.
+
+#### Scenario: First use pins the label
+
+- **WHEN** autopin is on and a request presents `alice:laptop` while no key owns that string and `alice` is an enabled client
+- **THEN** the request queues as `alice`, and `clients.yaml` now holds that key under alice with label `laptop`
+
+### Requirement: An exact key match always beats the autopin pattern
+
+The registry lookup SHALL first scan the stored keys; the autopin fallback SHALL run only when no stored key matches. An owned key SHALL never be reinterpreted by the pattern.
+
+#### Scenario: Stored key wins
+
+- **WHEN** a stored key happens to read like `<other-client>:<text>`
+- **THEN** it resolves to its owning client, not to the prefix client
+
+### Requirement: Bad autopin shapes resolve as unknown
+
+Under autopin, a key whose prefix is not a registered client, whose label is empty, or that fails the key rules SHALL resolve as unknown, exactly as an unknown key does today.
+
+#### Scenario: Unknown prefix
+
+- **WHEN** autopin is on and a request presents `mallory:laptop` and no client `mallory` exists
+- **THEN** the key resolves as unknown and the request falls back to keyless identity
+
+### Requirement: A disabled client is never autopinned
+
+A key naming a disabled client under autopin SHALL enrol nothing; it SHALL resolve as unknown, with none of that client's identity or privileges.
+
+#### Scenario: Blocked client stays out
+
+- **WHEN** autopin is on and a request presents `alice:phone` while alice is disabled
+- **THEN** nothing is enrolled and the key resolves as unknown
+
+### Requirement: Autopin defaults to off
+
+`settings.label_autopin` SHALL default to off; with it off, key resolution SHALL behave exactly as before the feature.
+
+#### Scenario: Off means unchanged
+
+- **WHEN** autopin is off (default) and a request presents `alice:laptop` with no client owning that key
+- **THEN** the key resolves as unknown and the request falls back to keyless identity
