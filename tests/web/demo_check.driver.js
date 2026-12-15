@@ -1048,12 +1048,14 @@ addEventListener('load', () => setTimeout(() => {
     `${c.textContent || '(empty)'} want ${want.length}`);
   A10('blocked-rows-unblock', sec.querySelectorAll('#blocked-users button[data-action="unblock"], #blocked-ips button[data-action="unblock"]').length === want.length,
     'one Unblock button per entry');
-  // The autopin switch moved to the Clients Settings section, not the toolbar.
-  const tools = sec.querySelector('.page-tools');
-  A10('autopin-in-settings-section', !!sec.querySelector('#autopin-wrap')
-    && !(tools && tools.querySelector('#autopin-wrap'))
-    && [...sec.querySelectorAll('.section-h h2')].some(h => h.textContent === 'Settings'),
-    'Label autopin lives under a Settings head');
+  // The autopin switch moved to the Clients Settings section, not the toolbar:
+  // under a Settings head that follows the Blocked head, inside its own Box.
+  const heads = [...sec.querySelectorAll('.section-h h2')].map(h => h.textContent);
+  A10('blocked-autopin-in-settings',
+    !!sec.querySelector('.section-h:not(.blocked-h) + .Box #autopin-wrap')
+    && !sec.querySelector('.page-tools #autopin-wrap')
+    && heads.indexOf('Settings') === heads.indexOf('Blocked') + 1,
+    `heads: ${heads.join(' > ')}`);
   // The empty state: same render path against a blocklist with nothing on it
   // (a shallow copy — the live state stays as every other family sees it).
   const st0 = { ...st, blocked: { users: [], ips: [], clients: [] } };
