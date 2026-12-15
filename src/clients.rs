@@ -166,6 +166,9 @@ pub struct ClientStore {
     clients: Vec<Client>,
     /// Key id → epoch ms of the last request it identified.
     last_used: HashMap<String, u64>,
+    /// Enrol `<client>:<label>` keys on first use (see [`Self::autopin`]).
+    /// Set from `settings.label_autopin` by `settings::apply`.
+    label_autopin: bool,
 }
 
 pub fn now_ms() -> u64 {
@@ -226,7 +229,13 @@ impl ClientStore {
             path: None,
             clients: Vec::new(),
             last_used: HashMap::new(),
+            label_autopin: false,
         }
+    }
+
+    /// Switch label autopin on or off (`settings.label_autopin`).
+    pub fn set_label_autopin(&mut self, on: bool) {
+        self.label_autopin = on;
     }
 
     /// Load the store from `path`; a missing file is an empty store. A file
@@ -249,6 +258,7 @@ impl ClientStore {
             path: Some(path),
             clients,
             last_used: HashMap::new(),
+            label_autopin: false,
         })
     }
 
@@ -262,7 +272,8 @@ impl ClientStore {
     }
 
     /// Find the client owning `key`. Every stored key is compared in constant
-    /// time, so the lookup does not reveal how much of a key matched.
+    /// time, so the lookup does not reveal how much of a key matched. A miss
+    /// may still enrol the key under label autopin (see [`Self::autopin`]).
     pub fn resolve(&mut self, key: &str) -> Option<Resolved> {
         let mut found = None;
         for c in &self.clients {
@@ -278,7 +289,10 @@ impl ClientStore {
                 }
             }
         }
-        let (key_id, key_label, client, disabled, redact_log) = found?;
+        let (key_id, key_label, client, disabled, redact_log) = match found {
+            Some(hit) => hit,
+            None => return self.autopin(key),
+        };
         self.last_used.insert(key_id.clone(), now_ms());
         Some(Resolved {
             client,
@@ -286,6 +300,54 @@ impl ClientStore {
             redact_log,
             key_id,
             key_label,
+        })
+    }
+
+    /// Label autopin (`settings.label_autopin`, off by default): a presented
+    /// key that no client owns, shaped `<client>:<label>` with `<client>` an
+    /// enabled registered client and `<label>` non-empty, is enrolled as that
+    /// client's key — the presented string is the key, the rest the label —
+    /// and saved at once. An exact stored key always wins (this runs only on
+    /// a miss), so the pattern never reinterprets an owned key. A disabled
+    /// client is never enrolled: blocking must not undo itself. A write
+    /// failure enrols nothing and resolves as unknown — serving on a key that
+    /// did not persist would hand out an unmanaged secret.
+    fn autopin(&mut self, key: &str) -> Option<Resolved> {
+        if !self.label_autopin {
+            return None;
+        }
+        let (client, label) = key.split_once(':')?;
+        let label = clip(label);
+        if client.is_empty() || label.is_empty() {
+            return None;
+        }
+        let idx = self
+            .clients
+            .iter()
+            .position(|c| c.name == client && !c.disabled)?;
+        validate_key(key).ok()?;
+        let new_key = ApiKey {
+            id: format!("k{}", random_hex(6)),
+            key: key.to_string(),
+            label,
+            redact_log: false,
+            created_at_ms: now_ms(),
+        };
+        let mut next = self.clients.clone();
+        next[idx].keys.push(new_key.clone());
+        if self.commit(next).is_err() {
+            tracing::warn!("label autopin could not save the new key for {client}");
+            return None;
+        }
+        let redact_log = self.clients[idx].redact_log;
+        self.last_used.insert(new_key.id.clone(), now_ms());
+        tracing::info!("label autopin: enrolled key '{}' for client {client}", new_key.label);
+        Some(Resolved {
+            client: client.to_string(),
+            disabled: false,
+            redact_log,
+            key_id: new_key.id,
+            key_label: new_key.label,
         })
     }
 
@@ -598,6 +660,129 @@ mod tests {
         )
         .unwrap();
         assert!(s.resolve("bob-key-0001").unwrap().disabled);
+    }
+
+    fn autopin_store(name: &str) -> ClientStore {
+        let mut s = ClientStore::in_memory();
+        s.create_client(name, "").unwrap();
+        s.set_label_autopin(true);
+        s
+    }
+
+    #[test]
+    fn autopin_off_by_default() {
+        let mut s = ClientStore::in_memory();
+        s.create_client("alice", "").unwrap();
+        assert_eq!(s.resolve("alice:laptop"), None);
+        assert_eq!(s.list()[0].keys.len(), 0);
+    }
+
+    #[test]
+    fn autopin_enrolls_client_label_key() {
+        let mut s = autopin_store("alice");
+        let r = s.resolve("alice:laptop").unwrap();
+        assert_eq!(r.client, "alice");
+        assert!(!r.disabled);
+        assert_eq!(r.key_label, "laptop");
+        // Enrolled once; the second use resolves by exact match on the same id.
+        let again = s.resolve("alice:laptop").unwrap();
+        assert_eq!(again.key_id, r.key_id);
+        assert_eq!(s.list()[0].keys.len(), 1);
+        assert_eq!(s.list()[0].keys[0].key.key, "alice:laptop");
+        assert!(s.list()[0].keys[0].last_used_ms > 0);
+        // The client's own redact flag covers the new key like any other.
+        s.update_client(
+            "alice",
+            ClientPatch {
+                redact_log: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(s.resolve("alice:laptop").unwrap().redact_log);
+    }
+
+    #[test]
+    fn autopin_exact_match_beats_prefix() {
+        let mut s = autopin_store("alice");
+        s.create_client("bob", "").unwrap();
+        // bob owns a key that happens to read like alice's autopin shape.
+        s.add_key("bob", Some("alice:hijack"), "", false).unwrap();
+        assert_eq!(s.resolve("alice:hijack").unwrap().client, "bob");
+        assert_eq!(s.list()[0].keys.len(), 0); // alice was not enrolled
+    }
+
+    #[test]
+    fn autopin_unknown_or_empty_shape_resolves_unknown() {
+        let mut s = autopin_store("alice");
+        assert_eq!(s.resolve("mallory:laptop"), None); // unknown prefix
+        assert_eq!(s.resolve("alice:"), None); // empty label
+        assert_eq!(s.resolve("alice:   "), None); // blank label clips to empty
+        assert_eq!(s.resolve("alice"), None); // no colon at all
+        // A label may contain further colons; the rest is kept verbatim.
+        assert_eq!(
+            s.resolve("alice:work:laptop").unwrap().key_label,
+            "work:laptop"
+        );
+    }
+
+    #[test]
+    fn autopin_skips_disabled_client() {
+        let mut s = autopin_store("bob");
+        s.set_disabled("bob", true).unwrap();
+        assert_eq!(s.resolve("bob:phone"), None);
+        assert_eq!(s.list()[0].keys.len(), 0);
+    }
+
+    #[test]
+    fn autopin_rejects_invalid_key() {
+        let mut s = autopin_store("alice");
+        assert_eq!(s.resolve("a:b"), None); // under MIN_KEY_LEN
+        assert_eq!(s.resolve("alice: has space"), None); // whitespace
+        assert_eq!(s.list()[0].keys.len(), 0);
+    }
+
+    #[test]
+    fn autopin_persists_new_key() {
+        let dir = std::env::temp_dir().join(format!("omq-clients-autopin-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clients.yaml");
+        let mut s = ClientStore::load(&path).unwrap();
+        s.create_client("alice", "").unwrap();
+        s.set_label_autopin(true);
+        assert!(s.resolve("alice:laptop").is_some());
+
+        let mut again = ClientStore::load(&path).unwrap();
+        let r = again.resolve("alice:laptop").unwrap();
+        assert_eq!(r.client, "alice");
+        assert_eq!(r.key_label, "laptop");
+        // With autopin off the persisted key still resolves (exact match).
+        again.set_label_autopin(false);
+        assert_eq!(again.resolve("alice:laptop").unwrap().client, "alice");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A store that cannot be written enrols nothing: the request resolves as
+    /// unknown rather than running on a secret no file holds.
+    #[cfg(unix)]
+    #[test]
+    fn autopin_write_failure_enrols_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // a read-only directory does not stop root
+        }
+        let dir = std::env::temp_dir().join(format!("omq-clients-io-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clients.yaml");
+        let mut s = ClientStore::load(&path).unwrap();
+        s.create_client("alice", "").unwrap();
+        s.set_label_autopin(true);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let outcome = s.resolve("alice:laptop");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(outcome, None);
+        assert_eq!(s.list()[0].keys.len(), 0);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -359,7 +359,7 @@ async function poll() {
     const needClients = S.page === 'clients' || !S.clients.length;
     const needModels = S.page === 'models' || !S.modelPolicy;
     const needOverview = S.page === 'overview';
-    const needSettings = S.page === 'settings' || S.page === 'backends';
+    const needSettings = S.page === 'settings' || S.page === 'backends' || S.page === 'clients';
     const needReviews = S.page === 'reviews';
     const needUsage = S.page === 'usage';
     const usSeq = ++usageSeq;
@@ -1577,6 +1577,15 @@ function renderClients(st) {
   }
   const anyOpen = rows.some(r => S.openClients.has(r.id));
   $('#client-expand').textContent = anyOpen ? 'Collapse all' : 'Expand all';
+  // The autopin switch lives here: the setting is about client keys, and this
+  // is where keys are handed out. The field travels with the settings payload.
+  const f = setField('label_autopin');
+  const ap = $('#client-autopin');
+  ap.checked = f ? !!f.value : false;
+  ap.disabled = !f || !!f.locked_by;
+  $('#autopin-wrap').title = f?.locked_by
+    ? `label_autopin is set by ${f.locked_by}, which wins over the web UI`
+    : 'A key no client owns that reads <client>:<label> — an enabled client’s name, a colon, a label — enrols itself as that client’s key with that label. On, anyone who knows a client name can get a key; off, only keys given out here are known.';
   setHTML($('#client-list'), rows.length ? `<table>
     <tr><th>Client / key</th><th class="num">Queue</th><th class="num">Done</th><th class="num">Drop</th><th>Last used</th><th class="num"></th></tr>
     ${rows.map(r => clientRow(r, st) + keyRows(r)).join('')}
@@ -5114,6 +5123,19 @@ $('#lv-dl').addEventListener('click', () => lvDownload().catch(e => toast(e.mess
 $('#lv-del').addEventListener('click', () => lvDelete().catch(e => toast(e.message, false)));
 $('#dlg-log').addEventListener('close', lvDeleteDisarm);
 $('#client-filter').addEventListener('change', e => { S.clientFilter = e.target.value; render(); });
+// The Clients page's autopin switch writes the one setting through the same
+// path the Settings form uses; the answer carries the fresh field back.
+$('#client-autopin').addEventListener('change', async e => {
+  const on = e.target.checked;
+  try {
+    settingsChanged(await api('PUT', 'settings', { set: { label_autopin: on } }));
+    toast(on ? 'Label autopin on: a "<client>:<label>" key enrols itself' : 'Label autopin off');
+  } catch (err) {
+    e.target.checked = !on;
+    toast(err.message, false);
+  }
+  render();
+});
 $('#model-search').addEventListener('input', e => { S.modelQuery = e.target.value.trim().toLowerCase(); render(); });
 $('#model-show').addEventListener('change', e => { S.modelShow = e.target.value; render(); });
 $('#model-mode').addEventListener('change', e => setModelMode(e.target.value));
