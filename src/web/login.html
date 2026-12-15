@@ -11,13 +11,13 @@
 </head>
 <body class="login-body">
 <main class="login-wrap">
-  <form class="login-card" id="login-form" autocomplete="on">
+  <form class="login-card Box bx-pad" id="login-form" autocomplete="on">
     <div class="login-brand"><span class="brand-mark">◆</span> llmherd</div>
     <h1>Sign in</h1>
-    <label>User name <input name="username" id="username" autocomplete="username" required autofocus spellcheck="false"></label>
-    <label>Password <input name="password" id="password" type="password" autocomplete="current-password" required></label>
+    <label>User name <input class="form-control" name="username" id="username" autocomplete="username" required autofocus spellcheck="false"></label>
+    <label>Password <input class="form-control" name="password" id="password" type="password" autocomplete="current-password" required></label>
     <div class="login-error" id="login-error" role="alert" hidden></div>
-    <button class="btn primary login-submit" type="submit" id="login-submit">Sign in</button>
+    <button class="btn btn-primary login-submit" type="submit" id="login-submit">Sign in</button>
     <p class="login-note">Stays signed in on this browser for 7 days.</p>
   </form>
 </main>

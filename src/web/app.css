@@ -96,8 +96,9 @@ h3 { font-size: 16px; margin: 0 0 14px; }
 .nav nav a:hover { background: rgba(255,255,255,.05); color: #fff; }
 .nav nav a.active { background: rgba(255,255,255,.09); color: var(--nav-active); }
 .nav .ico { width: 18px; text-align: center; opacity: .8; }
-.nav .count { margin-left: auto; font-size: 11px; background: rgba(255,255,255,.1); padding: 0 7px; border-radius: 9px; }
-.nav .count:empty { display: none; }
+/* Sidebar counts are Primer Counters, recoloured for the dark nav. */
+.nav .Counter { margin-left: auto; font-size: 11px; background: rgba(255,255,255,.14); color: #dfe5ef; }
+.nav .Counter:empty { display: none; }
 .nav-foot { margin-top: auto; padding: 16px 18px; font-size: 12px; }
 .live { display: inline-flex; align-items: center; gap: 6px; color: var(--fgColor-disabled); }
 .live .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(60,207,127,.18); }
@@ -120,13 +121,40 @@ main { min-width: 0; }
 .page-h h1 { margin: 0; }
 .hint { color: var(--fgColor-muted); margin: -8px 0 16px; }
 
-/* Panels & cards */
-.panel { background: var(--bgColor-default); border: 1px solid var(--borderColor-default); border-radius: 10px; box-shadow: var(--shadow-resting-small); padding: 16px; margin-bottom: 18px; min-width: 0; }
-.panel.flush { padding: 0; overflow: hidden; }
-.panel-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+/* Boxes (Primer). The shipped bundle carries only the .Box-header shape,
+   so the container, its rows and the padded app body live here, built on
+   Primer tokens — with the density the dashboard had before. */
+.Box { background: var(--bgColor-default); border: 1px solid var(--borderColor-default); border-radius: 6px; margin-bottom: 18px; min-width: 0; }
+.Box-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 14px; margin: 0; font-weight: 600; }
+/* A padded panel keeps the header in the body's flow, as the private panel
+   header was: no extra inset of its own, just the gap below. */
+.bx-pad > .Box-header { padding: 0 0 8px; }
+.Box-row { padding: 7px 14px; }
+.Box-row + .Box-row { border-top: 1px solid var(--borderColor-default); }
+/* The padded body of an app Box: what the private panel padding was. */
+.bx-pad { padding: 12px 16px 14px; min-width: 0; }
+
+/* --- Primer-compatible widgets the shipped bundle does not carry (v22
+   dropped the Label, flash and table modules; .btn-icon is younger than the
+   pin). Same class API, drawn from Primer's own functional tokens. --- */
+.Label { display: inline-block; font-size: 12px; font-weight: 500; line-height: 18px;
+  padding: 0 7px; border-radius: 2em; border: 1px solid transparent; white-space: nowrap; vertical-align: 1px; }
+.Label--neutral { background: var(--bgColor-neutral-muted); color: var(--fgColor-neutral); }
+.Label--accent { background: var(--bgColor-accent-muted); color: var(--fgColor-accent); }
+.Label--success { background: var(--bgColor-success-muted); color: var(--fgColor-success); }
+.Label--attention { background: var(--bgColor-attention-muted); color: var(--fgColor-attention); }
+.Label--danger { background: var(--bgColor-danger-muted); color: var(--fgColor-danger); }
+.flash { position: relative; background: var(--bgColor-default); border: 1px solid var(--borderColor-default);
+  border-left-width: 4px; border-radius: 6px; padding: 9px 13px; color: var(--fgColor-default); }
+.flash-success { border-left-color: var(--borderColor-success-emphasis); background: var(--bgColor-success-muted); color: var(--fgColor-success); }
+.flash-error { border-left-color: var(--borderColor-danger-emphasis); background: var(--bgColor-danger-muted); color: var(--fgColor-danger); }
+.flash-warn { border-left-color: var(--borderColor-attention-emphasis); background: var(--bgColor-attention-muted); color: var(--fgColor-attention); }
+/* The stripe sits under every row paint: :where() keeps it at zero
+   specificity so hover, selection and the expanded-row bands still cover it. */
+.table-striped > tbody > :where(tr:nth-child(even)) > td { background-color: var(--bgColor-muted); }
 .more { font-size: 12.5px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-.grid2 > .panel { margin-bottom: 0; } .grid2 { margin-bottom: 18px; }
+.grid2 > .Box { margin-bottom: 0; } .grid2 { margin-bottom: 18px; }
 
 /* Tables */
 table { width: 100%; border-collapse: collapse; }
@@ -138,21 +166,19 @@ td.actions { text-align: right; white-space: nowrap; }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover > td { background: var(--bgColor-muted); }
 tr.selected > td { background: var(--accent-soft); }
-.panel:not(.flush) table td:first-child, .panel:not(.flush) table th:first-child { padding-left: 0; }
-.panel:not(.flush) table td:last-child, .panel:not(.flush) table th:last-child { padding-right: 0; }
-.panel:not(.flush) th { background: none; }
+.bx-pad table td:first-child, .bx-pad table th:first-child { padding-left: 0; }
+.bx-pad table td:last-child, .bx-pad table th:last-child { padding-right: 0; }
+.bx-pad th { background: none; }
 .empty { color: var(--fgColor-disabled); padding: 22px; text-align: center; }
-.panel:not(.flush) .empty { padding: 14px 0; }
+.bx-pad .empty { padding: 14px 0; }
 .dim { color: var(--fgColor-muted); }
 .trunc { max-width: 380px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* Badges / dots */
+/* Badges / dots. Online/offline/error/attention pills are Primer Labels
+   (.Label--* above); only pills that carry a queue hue stay custom here. */
 .badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; background: var(--bgColor-muted); color: var(--fgColor-muted); border: 1px solid var(--borderColor-default); vertical-align: 1px; white-space: nowrap; }
-.badge.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
 .badge.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
-.badge.bad { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
 .badge.vip { background: var(--vip-soft); color: var(--vip); border-color: transparent; }
-.badge.accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
 /* queued: the outlined twin of the graph's hollow waiting chip */
 .badge.q { background: transparent; color: var(--accent); border-color: var(--accent); }
 /* decoding / generating — the stage's own teal, matching the graph chip */
@@ -207,21 +233,13 @@ tr.selected > td { background: var(--accent-soft); }
 .meter { display: inline-block; width: 46px; height: 6px; border-radius: 3px; background: var(--borderColor-default); vertical-align: middle; margin-left: 8px; overflow: hidden; }
 .meter > i { display: block; height: 100%; background: var(--warn); }
 
-/* Buttons */
-.btn {
-  font: inherit; font-size: 13px; font-weight: 500; color: var(--fgColor-default);
-  background: var(--bgColor-default); border: 1px solid var(--borderColor-default); border-radius: 7px;
-  padding: 6px 12px; cursor: pointer; white-space: nowrap;
-}
-.btn:hover { background: var(--bgColor-muted); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn.primary:hover { filter: brightness(1.08); }
-.btn.danger { color: var(--bad); }
-.btn.danger.solid, dialog .btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
-/* The viewer's Delete stays quiet until a first click arms it. */
-dialog .btn.danger.lv-del:not(.armed) { background: var(--bgColor-default); border-color: var(--borderColor-default); color: var(--bad); }
-.btn.sm { font-size: 12px; padding: 3px 9px; border-radius: 6px; }
-.btn:disabled { opacity: .45; cursor: default; }
+/* Buttons — the skin is Primer's (.btn, .btn-primary, .btn-sm, .btn-danger,
+   .btn-invisible ship in vendor/primer.css); what stays here is app meaning. */
+.btn.on-vip { background: var(--vip-soft); color: var(--vip); border-color: transparent; }
+.btn.on-boost { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+/* The viewer's Delete stays quiet until a first click arms it; Primer's
+   .btn-danger is solid, so the quiet resting state comes from here. */
+.btn-danger.lv-del:not(.armed) { background: var(--bgColor-default); border-color: var(--borderColor-default); color: var(--fgColor-danger); }
 .btn-group { display: inline-flex; gap: 6px; }
 /* The fold pair never splits — wrap as a unit, never internally. */
 #ov-fold { flex: none; flex-wrap: nowrap; }
@@ -229,15 +247,11 @@ dialog .btn.danger.lv-del:not(.armed) { background: var(--bgColor-default); bord
 #ov-fold[hidden] { display: none; }
 /* Activity controls live under the graph, right-aligned; wrap as units. */
 #ov-req-tools { justify-content: flex-end; gap: 8px; margin: 2px 0 10px; }
-/* Inline label editor: sized so the Label column cannot stretch the table. */
-/* Icon-only action (key reveal, copy): a square the size of a small button, no
-   frame until hovered. It says nothing in words, so the name lives in `title`
-   and `aria-label` — both are required wherever this class is used. */
-.iconbtn { font: inherit; font-size: 14px; line-height: 1; color: var(--fgColor-muted); background: none;
-  border: 1px solid transparent; border-radius: 6px; width: 27px; height: 26px; padding: 0;
-  cursor: pointer; vertical-align: middle; }
-.iconbtn:hover { background: var(--bgColor-muted); border-color: var(--borderColor-default); color: var(--fgColor-default); }
-.iconbtn.bordered { border-color: var(--borderColor-default); background: var(--bgColor-default); }
+/* Icon-only control (key reveal, copy): Primer names the variant, the pin
+   predates it. A square small button holding nothing but the icon; it says
+   nothing in words, so the name lives in `title` and `aria-label` — both
+   are required wherever this class is used. */
+.btn-icon { padding: 0; width: 28px; justify-content: center; }
 /* A read-only key field with its copy button beside it. */
 .keyrow { display: flex; gap: 7px; align-items: center; }
 .keyrow input { flex: 1; }
@@ -285,11 +299,9 @@ tr.key-row > td.keycell { padding-left: 30px; }
 
 /* Logs */
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-input, select {
-  font: inherit; font-size: 13px; color: var(--fgColor-default); background: var(--bgColor-default);
-  border: 1px solid var(--borderColor-default); border-radius: 7px; padding: 6px 10px;
-}
-input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+/* Text inputs, selects and textareas are Primer controls (.form-control,
+   .form-select from vendor/primer.css); only widths and density stay here. */
+.form-control::placeholder { color: var(--fgColor-disabled); }
 #log-filter { width: 300px; }
 /* The group switch shares the toolbar row with the filter box, the select and
    Pause, so it drops the margin that spaces a standalone switch and matches
@@ -313,7 +325,7 @@ input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color:
 /* Dialogs */
 dialog {
   border: 1px solid var(--borderColor-default); border-radius: 12px; padding: 22px; width: min(460px, calc(100vw - 32px));
-  background: var(--bgColor-default); color: var(--fgColor-default); box-shadow: 0 20px 50px rgba(0,0,0,.25);
+  background: var(--bgColor-default); color: var(--fgColor-default); box-shadow: var(--shadow-floating-large);
 }
 dialog::backdrop { background: rgba(10, 14, 22, .45); }
 /* A modal fills the viewport, so the page behind it must not scroll or show
@@ -463,14 +475,10 @@ pre.content {
   border: 1px solid var(--borderColor-default); border-radius: 8px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word;
 }
 
-/* Toasts */
+/* Toasts: the fixed container is the app's; the rows are Primer .flash
+   rows (flash-success / flash-error from the compat block above). */
 .toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
-.toast {
-  background: var(--bgColor-default); border: 1px solid var(--borderColor-default); border-left: 4px solid var(--ok);
-  border-radius: 8px; padding: 10px 14px; box-shadow: 0 8px 24px rgba(0,0,0,.15); max-width: 420px; font-size: 13px;
-  animation: slide .18s ease-out;
-}
-.toast.bad { border-left-color: var(--bad); }
+.toasts .flash { max-width: 420px; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.15); animation: slide .18s ease-out; }
 @keyframes slide { from { transform: translateY(8px); opacity: 0; } }
 
 @media (max-width: 1100px) {
@@ -519,28 +527,28 @@ pre.content {
   .page-h { justify-content: flex-end; margin-bottom: 12px; }
   .hint { margin: 0 4px 12px; font-size: 13px; }
   .grid2 { gap: 12px; margin-bottom: 12px; }
-  .panel { margin-bottom: 12px; padding: 14px; }
+  .Box { margin-bottom: 12px; } .bx-pad { padding: 12px 14px; }
   .split { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .toolbar { width: 100%; }
   #log-filter { width: auto; flex: 1 1 100%; }
 
   /* Tables become stacked cards: the first cell is the title, every other
      cell is "label ........ value" (labels come from data-label). */
-  .panel table, .panel tbody, .panel tr, .panel td { display: block; width: 100%; }
-  .panel tr:has(> th) { display: none; }
-  .panel tr { padding: 10px 14px; border-bottom: 1px solid var(--borderColor-default); }
-  .panel:not(.flush) tr { padding-left: 0; padding-right: 0; }
-  .panel tr:last-child { border-bottom: none; }
-  .panel td, .panel:not(.flush) table td {
+  .Box table, .Box tbody, .Box tr, .Box td { display: block; width: 100%; }
+  .Box tr:has(> th) { display: none; }
+  .Box tr { padding: 10px 14px; border-bottom: 1px solid var(--borderColor-default); }
+  .bx-pad tr { padding-left: 0; padding-right: 0; }
+  .Box tr:last-child { border-bottom: none; }
+  .Box td, .bx-pad table td {
     padding: 2px 0; border: none; text-align: right; overflow-wrap: anywhere; min-width: 0;
   }
-  .panel td:empty { display: none; }
-  .panel td[data-label]::before {
+  .Box td:empty { display: none; }
+  .Box td[data-label]::before {
     content: attr(data-label); float: left; margin-right: 12px;
     font: 500 12px/21px var(--sans); color: var(--fgColor-muted);
   }
-  /* Two selectors so this beats the desktop `.panel:not(.flush) table td`. */
-  .panel td:first-child, .panel:not(.flush) table td:first-child {
+  /* Two selectors so this beats the desktop `.bx-pad table td`. */
+  .Box td:first-child, .bx-pad table td:first-child {
     text-align: left; font-weight: 600; padding-bottom: 4px;
   }
   .client-sub { font-weight: 400; }
@@ -551,19 +559,19 @@ pre.content {
   #client-list tr.key-row > td.keycell { padding-bottom: 6px; }
   #client-list tr.key-row .keyval { background: none; border: none; padding: 0; }
   #client-list td.actions { padding-top: 8px; }
-  #client-list td.actions .btn.sm { padding: 3px 6px; font-size: 11.5px; }
+  #client-list td.actions .btn-sm { padding: 3px 6px; font-size: 11.5px; }
   #client-list td.actions .btn-group { gap: 4px; }
 
   /* Overview summaries: fields flow inline under the title. */
-  #page-overview .panel table:not(.logs) tr:not(:has(> th)),
+  #page-overview .Box table:not(.logs) tr:not(:has(> th)),
   #client-list table tr:not(:has(> th)) {
     display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px;
   }
-  #page-overview .panel table:not(.logs) td, #client-list table td { width: auto; }
-  #page-overview .panel table:not(.logs) td:first-child, #client-list table td:first-child { flex-basis: 100%; }
-  #page-overview .panel table:not(.logs) td[data-label]::before,
+  #page-overview .Box table:not(.logs) td, #client-list table td { width: auto; }
+  #page-overview .Box table:not(.logs) td:first-child, #client-list table td:first-child { flex-basis: 100%; }
+  #page-overview .Box table:not(.logs) td[data-label]::before,
   #client-list table td[data-label]::before { float: none; margin-right: 5px; }
-  .panel td.actions, .panel:not(.flush) table td.actions { text-align: left; padding-top: 8px; white-space: normal; }
+  .Box td.actions, .bx-pad table td.actions { text-align: left; padding-top: 8px; white-space: normal; }
   /* Row highlights paint the whole card, not one cell; touch screens get
      no sticky hover. */
   tr.clickable:hover > td, .bk-row:hover > td, tr.selected > td { background: none; }
@@ -578,21 +586,21 @@ pre.content {
   .meter { margin-left: 6px; }
 
   /* Logs: compact three-line entries instead of label/value rows. */
-  .panel table.logs tr:not(:has(> th)) {
+  .Box table.logs tr:not(:has(> th)) {
     display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 2px 10px; align-items: baseline;
   }
-  .panel table.logs td { padding: 0; text-align: left; font-weight: 400; }
-  .panel table.logs td::before { content: none; }
-  .panel table.logs td:nth-child(2) { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .panel table.logs td:nth-child(4), .panel table.logs td:nth-child(5) { grid-column: span 3; font-size: 12.5px; }
-  .panel table.logs td:nth-child(4) { color: var(--fgColor-default); }
-  .panel table.logs td.none { display: none; }
+  .Box table.logs td { padding: 0; text-align: left; font-weight: 400; }
+  .Box table.logs td::before { content: none; }
+  .Box table.logs td:nth-child(2) { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .Box table.logs td:nth-child(4), .Box table.logs td:nth-child(5) { grid-column: span 3; font-size: 12.5px; }
+  .Box table.logs td:nth-child(4) { color: var(--fgColor-default); }
+  .Box table.logs td.none { display: none; }
   /* By conversation: start, end and the name share the first line; model,
      backend and activity each take a line under it. */
-  .panel table.logs.conv td:nth-child(2) { font-weight: 400; overflow: visible; }
-  .panel table.logs.conv td:nth-child(3) { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .panel table.logs.conv td:nth-child(n+4) { grid-column: span 3; font-size: 12.5px; color: inherit; }
-  .panel table.logs.conv td:nth-child(5) { color: var(--fgColor-default); }
+  .Box table.logs.conv td:nth-child(2) { font-weight: 400; overflow: visible; }
+  .Box table.logs.conv td:nth-child(3) { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .Box table.logs.conv td:nth-child(n+4) { grid-column: span 3; font-size: 12.5px; color: inherit; }
+  .Box table.logs.conv td:nth-child(5) { color: var(--fgColor-default); }
 }
 
 /* Clients page: filter + action row, three-column Blocked page. */
@@ -600,7 +608,7 @@ pre.content {
 .page-tools .seg { margin: 0; }
 .note { color: var(--fgColor-muted); background: var(--bgColor-muted); border: 1px solid var(--borderColor-default); border-radius: 8px; padding: 12px 14px; margin: 0; }
 .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-bottom: 18px; }
-.grid3 > .panel { margin-bottom: 0; }
+.grid3 > .Box { margin-bottom: 0; }
 .client-name .badge { margin-left: 4px; }
 @media (max-width: 1100px) { .grid3 { grid-template-columns: 1fr; gap: 12px; } }
 @media (max-width: 720px) {
@@ -667,9 +675,10 @@ tr.is-hidden td .mono { color: var(--fgColor-disabled); text-decoration: line-th
 .signout:hover { color: #fff; text-decoration: underline; }
 .login-body { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: var(--bgColor-muted); padding: 16px; }
 .login-wrap { width: 100%; max-width: 380px; }
+/* The card is a Primer Box in the markup; only its size and rest stay. */
 .login-card {
-  background: var(--bgColor-default); border: 1px solid var(--borderColor-default); border-radius: 14px;
-  box-shadow: 0 10px 40px rgba(16, 24, 40, .10); padding: 28px 26px 22px;
+  max-width: 380px; border-radius: 10px; box-shadow: var(--shadow-resting-medium);
+  padding: 28px 26px 22px; margin-bottom: 0;
 }
 .login-brand { font-weight: 700; font-size: 17px; margin-bottom: 18px; }
 .login-card h1 { font-size: 22px; margin: 0 0 18px; }
@@ -765,10 +774,10 @@ tr.is-hidden td .mono { color: var(--fgColor-disabled); text-decoration: line-th
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 
 /* --- Settings --- */
-.panel-h.padded { padding: 12px 16px; margin: 0; border-bottom: 1px solid var(--borderColor-default); }
+.Box-header.padded { padding: 12px 16px; margin: 0; border-bottom: 1px solid var(--borderColor-default); }
 .set-panel { padding-bottom: 6px; }
 .set-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(150px, .7fr); gap: 8px 20px; align-items: center; padding: 12px 0; border-top: 1px solid var(--borderColor-default); }
-.set-panel .panel-h + .set-row { border-top: none; }
+.set-panel .Box-header + .set-row { border-top: none; }
 .set-row.dirty { background: linear-gradient(90deg, var(--accent-soft), transparent 70%); margin: 0 -16px; padding-left: 16px; padding-right: 16px; }
 .set-l label { font-weight: 600; }
 .set-help { color: var(--fgColor-muted); font-size: 12.5px; margin-top: 2px; }
@@ -810,8 +819,8 @@ tr.is-off td { color: var(--fgColor-muted); }
    wrapping them below the title makes them feel like content. Tighter type
    sizes make "Activity" + `Active n / All n` + `List / Details` fit 390px. --- */
 @media (max-width: 720px) {
-  #page-overview .panel-h { flex-wrap: nowrap; row-gap: 6px; column-gap: 8px; }
-  #page-overview .panel-h h2 { margin: 0; flex: 0 0 auto; font-size: 15px; white-space: nowrap; }
+  #page-overview .Box-header { flex-wrap: nowrap; row-gap: 6px; column-gap: 8px; }
+  #page-overview .Box-header h2 { margin: 0; flex: 0 0 auto; font-size: 15px; white-space: nowrap; }
   #page-overview #ov-req-tools { gap: 5px; min-width: 0; }
   #page-overview .page-tools .seg { margin-bottom: 0; }
   #page-overview .page-tools .seg span { padding: 4px 7px; font-size: 11.5px; white-space: nowrap; }
@@ -820,7 +829,7 @@ tr.is-off td { color: var(--fgColor-muted); }
 /* Below the tight type the header still cannot hold one line (very narrow
    phones): wrapping beats a sideways scrollbar. */
 @media (max-width: 359px) {
-  #page-overview .panel-h { flex-wrap: wrap; }
+  #page-overview .Box-header { flex-wrap: wrap; }
 }
 
 /* --- Merged Activity panel: the session timeline and the Details list.
@@ -924,8 +933,8 @@ tr.is-off td { color: var(--fgColor-muted); }
   .det-row .st { flex-basis: 72px; }
   .det-body { margin-left: 5px; padding-left: 8px; }
   .det-row .val .more { display: none; }
-  .panel-h { gap: 8px; }
-  .panel-h .page-tools { flex-wrap: nowrap; }
+  .Box-header { gap: 8px; }
+  .Box-header .page-tools { flex-wrap: nowrap; }
   .tl-axis { margin-left: 0; }
   .tl-row { flex-wrap: wrap; height: auto; gap: 1px 6px; padding: 3px 0; }
   .tl-lab { flex: 1 1 auto; font-size: 11px; }
@@ -1249,8 +1258,8 @@ pre.raw { font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-w
 .audit .a-row .p { font: 700 11.5px var(--mono); color: var(--bad); }
 .audit.watch .a-row .p { color: var(--warn); }
 .audit .a-row q { color: var(--fgColor-muted); font-style: italic; }
-.rline .badge.bad, .rline .badge.warn { margin-left: 6px; }
-.det-row .badge.bad, .det-row .badge.warn { margin-left: 8px; }
+.rline .Label, .rline .badge { margin-left: 6px; }
+.det-row .Label, .det-row .badge { margin-left: 8px; }
 .set-c .seg { margin: 0; }
 
 /* --- Reviews: a list of reviews beside the one being read. --------------- */
@@ -1263,7 +1272,7 @@ dialog label:not(.check) textarea { display: block; width: 100%; margin-top: 5px
 #rv-filter { width: 300px; }
 .note.bad-note { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
 .rv-split { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 18px; align-items: start; }
-.rv-split > .panel { margin-bottom: 0; }
+.rv-split > .Box { margin-bottom: 0; }
 #rv-list { max-height: calc(100vh - 220px); overflow-y: auto; }
 .rv-rows { display: flex; flex-direction: column; }
 .rv-row {
@@ -1355,5 +1364,5 @@ dialog label:not(.check) textarea { display: block; width: 100%; margin-top: 5px
 /* A section the prompt editor hides must stay hidden: these blocks set their own display. */
 #dlg-prompts [hidden] { display: none !important; }
 /* Per-row Delete is a quiet button; the two-click confirm is where it turns red. */
-#dlg-prompts .rp-row .btn.danger { background: var(--bgColor-default); border-color: var(--borderColor-default); color: var(--bad); }
-#dlg-prompts .rp-row .btn.danger:disabled { opacity: .45; cursor: default; }
+#dlg-prompts .rp-row .btn-danger { background: var(--bgColor-default); border-color: var(--borderColor-default); color: var(--fgColor-danger); }
+#dlg-prompts .rp-row .btn-danger:disabled { opacity: .45; cursor: default; }

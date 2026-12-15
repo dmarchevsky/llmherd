@@ -231,7 +231,7 @@ function setNav(open) {
 
 function toast(text, ok = true) {
   const t = document.createElement('div');
-  t.className = 'toast' + (ok ? '' : ' bad');
+  t.className = 'flash flash-' + (ok ? 'success' : 'error');
   t.textContent = text;
   $('#toasts').appendChild(t);
   setTimeout(() => t.remove(), 5000);
@@ -592,8 +592,8 @@ function drawFilters() {
   setHTML($('#f-time'), `<div class="fhead"><b>Time interval</b><span class="hint">or last N — history is kept for ${historyHours()} h</span></div>
     <div class="frow"><span class="seg" role="radiogroup" aria-label="Time window">
       ${fPresets().map(w => `<label><input type="radio" name="fwin" value="${w}"${preset && f.win === w ? ' checked' : ''}><span>${winLabel(w)}</span></label>`).join('')}
-    </span><input type="text" id="f-win-n" inputmode="numeric" placeholder="last" value="${preset ? '' : cm[1]}">
-    <select id="f-win-u"><option value="m"${!preset && cm?.[2] === 'm' ? ' selected' : ''}>minutes</option><option value="h"${cm?.[2] === 'h' ? ' selected' : ''}>hours</option></select></div>`);
+    </span><input class="form-control" type="text" id="f-win-n" inputmode="numeric" placeholder="last" value="${preset ? '' : cm[1]}">
+    <select class="form-select" id="f-win-u"><option value="m"${!preset && cm?.[2] === 'm' ? ' selected' : ''}>minutes</option><option value="h"${cm?.[2] === 'h' ? ' selected' : ''}>hours</option></select></div>`);
   setHTML($('#f-mode'), `<div class="fhead"><b>Client identity</b><span class="hint">label mode lists and shows client:key (API key label)</span></div>
     <div class="frow"><span class="seg" role="radiogroup" aria-label="Client identity">
       <label><input type="radio" name="fmode" value="client"${f.mode === 'client' ? ' checked' : ''}><span>Clients</span></label>
@@ -1383,7 +1383,7 @@ function renderRequests(st, ov) {
 }
 
 function renderBackendStats(ov) {
-  setHTML($('#ov-backends'), ov.backends.length ? `<table>
+  setHTML($('#ov-backends'), ov.backends.length ? `<table class="table table-striped">
     <tr><th>Backend</th><th class="num">Slots</th><th class="num">Requests</th><th class="num">Errors</th><th class="num">First token p50 / p95</th><th class="num">Gen tok/s</th><th class="num">Prefill tok/s</th><th class="num" title="share of prefill time lost re-reading evicted context">Waste</th><th>Output tok/s</th></tr>
     ${ov.backends.map(b => `<tr>
       <td><span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.label, true)} ${typeBadge(b.api_type)}</td>
@@ -1408,7 +1408,7 @@ const wasteCell = x => x.waste_pct == null ? '<span class="dim">—</span>'
 function renderClientStats(st, ov) {
   const now = c => [c.running ? `${c.running} running` : '', c.queued ? `<span class="st-warn">${c.queued} waiting</span>` : '']
     .filter(Boolean).join(' · ') || '<span class="dim">idle</span>';
-  setHTML($('#ov-clients'), ov.clients.length ? `<table>
+  setHTML($('#ov-clients'), ov.clients.length ? `<table class="table table-striped">
     <tr><th>Client</th><th>Now</th><th class="num">Requests</th><th>Share of slot time</th><th class="num">Wait p95</th><th class="num">First token p50</th><th class="num">Gen tok/s</th><th class="num">Tokens in / out</th><th class="num" title="share of this client's prefill time lost to cache eviction">Waste</th></tr>
     ${ov.clients.map(c => `<tr>
       <td>${swatch(c.id)}<span class="mono">${esc(c.id)}</span>${idBadges(c.id, { registered: c.registered }, st, true)}</td>
@@ -1426,8 +1426,8 @@ function renderClientStats(st, ov) {
 // --- Backends
 
 function typeBadge(t) {
-  const cls = { Ollama: 'ok', OpenAI: 'accent', Both: 'accent', 'System One': 'vip', '???': 'warn' }[t] || '';
-  return `<span class="badge ${cls}">${esc(t)}</span>`;
+  const cls = { Ollama: 'Label Label--success', OpenAI: 'Label Label--accent', Both: 'Label Label--accent', 'System One': 'badge vip', '???': 'Label Label--attention' }[t] || 'Label Label--neutral';
+  return `<span class="${cls}">${esc(t)}</span>`;
 }
 
 function opCell(b) {
@@ -1466,7 +1466,7 @@ function renderBackends(st) {
     const loaded = new Set(b.models_loaded);
     const hiddenHere = new Set(b.models_hidden);
     let html = `<tr class="bk-row ${open ? 'open' : ''}" data-action="toggle-backend" data-url="${esc(b.url)}">
-      <td><span class="caret">${open ? '▾' : '▸'}</span><span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.url, true)}${b.disabled ? ' <span class="badge">disabled</span>' : ''}${c?.removed ? ' <span class="badge">removed — gone after a restart</span>' : ''}${noText}</td>
+      <td><span class="caret">${open ? '▾' : '▸'}</span><span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.url, true)}${b.disabled ? ' <span class="Label Label--neutral">disabled</span>' : ''}${c?.removed ? ' <span class="Label Label--neutral">removed — gone after a restart</span>' : ''}${noText}</td>
       <td>${typeBadge(b.api_type)}</td>
       <td class="num" title="${b.max_detected ? `${b.max} slots reported by the backend` : `${b.max} = settings.max_concurrent_per_backend`}">${b.active}/${b.max}<span class="meter"><i style="width:${pct}%"></i></span></td>
       <td class="num">${fmtNum(b.processed)}</td>
@@ -1482,9 +1482,9 @@ function renderBackends(st) {
       html += `<tr class="bk-detail"><td colspan="${cols}">
         <div class="bk-detail-h">
           <h2>Models</h2>
-          ${b.can_control ? '' : '<span class="badge">no load/unload API — models are always ready</span>'}
+          ${b.can_control ? '' : '<span class="Label Label--neutral">no load/unload API — models are always ready</span>'}
           <span class="sp"></span>
-          ${b.can_control ? `<button class="btn sm" data-action="load-other" data-idx="${b.idx}" ${busy ? 'disabled' : ''}>Load model…</button>` : ''}
+          ${b.can_control ? `<button class="btn btn-sm" data-action="load-other" data-idx="${b.idx}" ${busy ? 'disabled' : ''}>Load model…</button>` : ''}
         </div>
         ${shown.length ? `<div class="models">${shown.map(m => {
           const isLoaded = loaded.has(m);
@@ -1492,11 +1492,11 @@ function renderBackends(st) {
           const ctx = b.loaded_ctx?.[m];
           return `<div class="model ${isLoaded ? 'loaded' : ''} ${isHidden ? 'model-hidden' : ''}">
             <span class="name" title="${esc(m)}${isHidden ? ' — hidden by the model policy' : ''}">${esc(m)}</span>
-            ${isHidden ? '<span class="badge bad">hidden</span>' : ''}
-            ${isLoaded ? `<span class="badge ok">loaded${ctx ? ` · ${Math.round(ctx / 1024)}k ctx` : ''}</span>` : ''}
+            ${isHidden ? '<span class="Label Label--danger">hidden</span>' : ''}
+            ${isLoaded ? `<span class="Label Label--success">loaded${ctx ? ` · ${Math.round(ctx / 1024)}k ctx` : ''}</span>` : ''}
             ${b.can_control ? (isLoaded
-              ? `<button class="btn sm" data-action="model" data-op="unload" data-idx="${b.idx}" data-model="${esc(m)}" ${busy ? 'disabled' : ''}>Unload</button>`
-              : `<button class="btn sm" data-action="model" data-op="load" data-idx="${b.idx}" data-model="${esc(m)}" ${busy ? 'disabled' : ''}>Load</button>`) : ''}
+              ? `<button class="btn btn-sm" data-action="model" data-op="unload" data-idx="${b.idx}" data-model="${esc(m)}" ${busy ? 'disabled' : ''}>Unload</button>`
+              : `<button class="btn btn-sm" data-action="model" data-op="load" data-idx="${b.idx}" data-model="${esc(m)}" ${busy ? 'disabled' : ''}>Load</button>`) : ''}
           </div>`;
         }).join('')}</div>` : '<div class="dim">This backend lists no models.</div>'}
         ${models.length > MODEL_LIMIT ? `<p style="margin:10px 0 0"><button class="linkbtn" data-action="show-all" data-url="${esc(b.url)}">${all ? 'Show fewer' : `Show all ${models.length} models`}</button></p>` : ''}
@@ -1504,7 +1504,7 @@ function renderBackends(st) {
     }
     return html;
   }).join('');
-  setHTML($('#backends'), `${note}<table>
+  setHTML($('#backends'), `${note}<table class="table table-striped">
     <tr><th>Backend</th><th>Type</th><th class="num">Active</th><th class="num">Done</th><th>Models</th><th>Control</th>${editable ? '<th></th>' : ''}</tr>
     ${rows}</table>`);
 }
@@ -1512,11 +1512,11 @@ function renderBackends(st) {
 /** Config controls for a row: Edit / Disable·Enable / Remove, or Add back for a removed one. */
 function bkActions(b, c, editable) {
   if (!editable) return '';
-  if (c?.removed) return `<td class="actions"><button class="btn sm" data-action="backend-restore" data-url="${esc(b.url)}" data-name="${esc(c.name ?? '')}">Add back</button></td>`;
+  if (c?.removed) return `<td class="actions"><button class="btn btn-sm" data-action="backend-restore" data-url="${esc(b.url)}" data-name="${esc(c.name ?? '')}">Add back</button></td>`;
   return `<td class="actions"><span class="btn-group">
-    <button class="btn sm" data-action="backend-edit" data-url="${esc(b.url)}">Edit</button>
-    <button class="btn sm" data-action="backend-toggle" data-url="${esc(b.url)}">${b.disabled ? 'Enable' : 'Disable'}</button>
-    <button class="btn sm danger" data-action="backend-remove" data-url="${esc(b.url)}">Remove</button></span></td>`;
+    <button class="btn btn-sm" data-action="backend-edit" data-url="${esc(b.url)}">Edit</button>
+    <button class="btn btn-sm" data-action="backend-toggle" data-url="${esc(b.url)}">${b.disabled ? 'Enable' : 'Disable'}</button>
+    <button class="btn btn-sm btn-danger" data-action="backend-remove" data-url="${esc(b.url)}">Remove</button></span></td>`;
 }
 
 // --- Clients: registered clients and unregistered queue ids in one list
@@ -1527,10 +1527,10 @@ const NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 /** Badges after an id: kind, priority, and block state. */
 function idBadges(id, { registered, disabled, blocked }, st, compact = false) {
   let h = '';
-  if (registered) h += ` <span class="badge accent" title="Registered client: authenticates with its API keys">${compact ? '⚿' : '⚿ registered'}</span>`;
-  else if (id.startsWith('unverified:')) h += ' <span class="badge warn" title="A keyless request claimed a registered name">unverified</span>';
-  if (disabled) h += ' <span class="badge bad">disabled</span>';
-  else if (blocked) h += ' <span class="badge bad">blocked</span>';
+  if (registered) h += ` <span class="Label Label--accent" title="Registered client: authenticates with its API keys">${compact ? '⚿' : '⚿ registered'}</span>`;
+  else if (id.startsWith('unverified:')) h += ' <span class="Label Label--attention" title="A keyless request claimed a registered name">unverified</span>';
+  if (disabled) h += ' <span class="Label Label--danger">disabled</span>';
+  else if (blocked) h += ' <span class="Label Label--danger">blocked</span>';
   return h;
 }
 
@@ -1586,7 +1586,7 @@ function renderClients(st) {
   $('#autopin-wrap').title = f?.locked_by
     ? `label_autopin is set by ${f.locked_by}, which wins over the web UI`
     : 'A key no client owns that reads <client>:<label> — an enabled client’s name, a colon, a label — enrols itself as that client’s key with that label. On, anyone who knows a client name can get a key; off, only keys given out here are known.';
-  setHTML($('#client-list'), rows.length ? `<table>
+  setHTML($('#client-list'), rows.length ? `<table class="table table-striped">
     <tr><th>Client / key</th><th class="num">Queue</th><th class="num">Done</th><th class="num">Drop</th><th>Last used</th><th class="num"></th></tr>
     ${rows.map(r => clientRow(r, st) + keyRows(r)).join('')}
     </table>`
@@ -1612,20 +1612,20 @@ function clientRow(r, st) {
       : [u?.ip ? `last IP ${esc(u.ip)}` : '', 'identified by X-User-ID only, so any request can use this id'];
   const sub = parts.filter(Boolean).join(' · ');
   const ipBtn = !u?.ip ? '' : ipBlocked
-    ? `<button class="btn sm" data-action="unblock" data-kind="ip" data-value="${esc(u.ip)}">Unblock IP</button>`
-    : `<button class="btn sm danger" data-action="user" data-op="block-ip" data-id="${id}" title="Block ${esc(u.ip)}">Block IP</button>`;
+    ? `<button class="btn btn-sm" data-action="unblock" data-kind="ip" data-value="${esc(u.ip)}">Unblock IP</button>`
+    : `<button class="btn btn-sm btn-danger" data-action="user" data-op="block-ip" data-id="${id}" title="Block ${esc(u.ip)}">Block IP</button>`;
   const actions = c
     ? `
-       <button class="btn sm" data-action="add-key" data-name="${id}">+ Key</button>
-       <button class="btn sm" data-action="edit-client" data-name="${id}">Edit</button>
-       <button class="btn sm ${c.disabled ? '' : 'danger'}" data-action="toggle-client" data-name="${id}">${c.disabled ? 'Enable' : 'Disable'}</button>
+       <button class="btn btn-sm" data-action="add-key" data-name="${id}">+ Key</button>
+       <button class="btn btn-sm" data-action="edit-client" data-name="${id}">Edit</button>
+       <button class="btn btn-sm ${c.disabled ? '' : 'btn-danger'}" data-action="toggle-client" data-name="${id}">${c.disabled ? 'Enable' : 'Disable'}</button>
        ${ipBtn}
-       <button class="btn sm danger" data-action="delete-client" data-name="${id}">Delete</button>`
+       <button class="btn btn-sm btn-danger" data-action="delete-client" data-name="${id}">Delete</button>`
     : `
-       <button class="btn sm primary" data-action="register" data-id="${id}" ${NAME_RE.test(r.id) ? '' : 'disabled title="Not a valid client name"'}>Register</button>
+       <button class="btn btn-sm btn-primary" data-action="register" data-id="${id}" ${NAME_RE.test(r.id) ? '' : 'disabled title="Not a valid client name"'}>Register</button>
        ${u?.blocked && !ipBlocked
-         ? `<button class="btn sm" data-action="user" data-op="unblock" data-id="${id}">Unblock</button>`
-         : `<button class="btn sm danger" data-action="user" data-op="block" data-id="${id}" title="Block this id">Block</button>`}
+         ? `<button class="btn btn-sm" data-action="user" data-op="unblock" data-id="${id}">Unblock</button>`
+         : `<button class="btn btn-sm btn-danger" data-action="user" data-op="block" data-id="${id}" title="Block this id">Block</button>`}
        ${ipBtn}`;
   return `<tr class="clickable ${open ? 'open' : ''}" data-action="toggle-keys" data-name="${id}">
       <td><span class="caret">${c ? (open ? '▾' : '▸') : ''}</span>
@@ -1640,7 +1640,7 @@ function clientRow(r, st) {
 }
 
 /** Says why a record has no body text: switched off, not missing. */
-const redactBadge = title => `<span class="badge warn" title="${title}">redacted</span>`;
+const redactBadge = title => `<span class="Label Label--attention" title="${title}">redacted</span>`;
 const REDACT_BADGE = redactBadge("Text not stored — the client's X-Redact-Log header or its client, key or backend setting; the log entry keeps user, model, backend, status, size, session and timing");
 
 /** Level 2: the client's keys, while its own row is open. */
@@ -1649,20 +1649,20 @@ function keyRows(r) {
   const ks = r.reg.keys;
   if (!ks.length) return `<tr class="key-row"><td colspan="6" class="keycell">
     No keys — this client cannot authenticate yet.
-    <button class="btn sm" data-action="add-key" data-name="${esc(r.id)}">+ Key</button></td></tr>`;
+    <button class="btn btn-sm" data-action="add-key" data-name="${esc(r.id)}">+ Key</button></td></tr>`;
   return ks.map(k => {
     const shown = S.revealed.has(k.id);
     const kid = esc(k.id);
     const word = k.label ? esc(k.label) : '<span class="dim">no label</span>';
     return `<tr class="key-row">
       <td class="keycell" colspan="5"><span class="keyval">${esc(shown ? k.key : maskKey(k.key))}</span>
-        <button class="iconbtn" data-action="reveal" data-id="${kid}" title="${shown ? 'Hide' : 'Show'} the key" aria-label="${shown ? 'Hide' : 'Show'} the key">${shown ? '◉' : '👁'}</button>
-        <button class="iconbtn" data-action="copy-key" data-id="${kid}" title="Copy the key" aria-label="Copy the key">⧉</button>
+        <button class="btn btn-sm btn-icon" data-action="reveal" data-id="${kid}" title="${shown ? 'Hide' : 'Show'} the key" aria-label="${shown ? 'Hide' : 'Show'} the key">${shown ? '◉' : '👁'}</button>
+        <button class="btn btn-sm btn-icon" data-action="copy-key" data-id="${kid}" title="Copy the key" aria-label="Copy the key">⧉</button>
         <b>${word}</b>${k.redact_log ? ' ' + REDACT_BADGE : ''}
         <div class="client-sub">created ${fmtDate(k.created_at_ms)} · last used ${fmtAgo(k.last_used_ms)}</div></td>
       <td class="actions"><span class="btn-group">
-        <button class="btn sm" data-action="edit-key" data-id="${kid}">Edit</button>
-        <button class="btn sm danger" data-action="revoke-key" data-id="${kid}">Delete</button>
+        <button class="btn btn-sm" data-action="edit-key" data-id="${kid}">Edit</button>
+        <button class="btn btn-sm btn-danger" data-action="revoke-key" data-id="${kid}">Delete</button>
       </span></td></tr>`;
   }).join('');
 }
@@ -1678,9 +1678,9 @@ function findKey(id) {
 // --- Blocked
 
 function renderBlocked(st) {
-  const tbl = (items, kind, label, empty) => items.length ? `<table>
+  const tbl = (items, kind, label, empty) => items.length ? `<table class="table table-striped">
     ${[...items].sort().map(v => `<tr><td class="mono">${esc(v)}</td>
-      <td class="actions"><button class="btn sm" data-action="unblock" data-kind="${kind}" data-value="${esc(v)}">${label}</button></td></tr>`).join('')}
+      <td class="actions"><button class="btn btn-sm" data-action="unblock" data-kind="${kind}" data-value="${esc(v)}">${label}</button></td></tr>`).join('')}
     </table>` : `<div class="empty">${empty}</div>`;
   setHTML($('#blocked-clients'), tbl(st.blocked.clients, 'client', 'Enable', 'No disabled clients'));
   setHTML($('#blocked-users'), tbl(st.blocked.users, 'user', 'Unblock', 'No blocked ids'));
@@ -1722,10 +1722,10 @@ function renderModels(st) {
   const shown = rows.filter(r =>
     (S.modelShow === 'all' || (S.modelShow === 'served' ? r.status !== 'hidden' : r.status !== 'served')) &&
     (!S.modelQuery || r.name.toLowerCase().includes(S.modelQuery)));
-  const badge = r => r.status === 'served' ? '<span class="badge ok">served</span>'
-    : r.status === 'hidden' ? '<span class="badge bad">hidden</span>'
-    : `<span class="badge warn">hidden on ${r.per.filter(p => !p.ok).length} of ${r.per.length}</span>`;
-  setHTML($('#model-list'), shown.length ? `<table>
+  const badge = r => r.status === 'served' ? '<span class="Label Label--success">served</span>'
+    : r.status === 'hidden' ? '<span class="Label Label--danger">hidden</span>'
+    : `<span class="Label Label--attention">hidden on ${r.per.filter(p => !p.ok).length} of ${r.per.length}</span>`;
+  setHTML($('#model-list'), shown.length ? `<table class="table table-striped">
     <tr><th>Model</th><th>Backends</th><th>Status</th><th class="num">Serve</th></tr>
     ${shown.map(r => `<tr class="${r.status === 'hidden' ? 'is-hidden' : ''}">
       <td><span class="mono">${esc(r.name)}</span></td>
@@ -1740,7 +1740,7 @@ function renderModels(st) {
     : '<span class="dim">all backends</span>';
   const list = rules => `<ul class="rules">${rules.map(r => `<li>
       <div class="rule-top"><span class="keyval">${esc(r.pattern)}</span>
-        <button class="btn sm danger" data-action="del-rule" data-id="${esc(r.id)}">Remove</button></div>
+        <button class="btn btn-sm btn-danger" data-action="del-rule" data-id="${esc(r.id)}">Remove</button></div>
       <div class="rule-meta"><span class="chips">${scope(r)}</span>
         <span class="dim">· ${r.matches} match${r.matches === 1 ? '' : 'es'}</span>
         ${r.from_toggle ? '<span class="dim" title="Created by a model\'s switch">· from switch</span>' : ''}</div>
@@ -2034,7 +2034,7 @@ function usTable(rows) {
       <td class="num">${fmtTok(r.output)}</td>
       <td class="num">${fmtTok(r.total)}</td>
       <td class="num">${fmtNum(r.requests)}</td></tr>`).join('');
-  return `<table><tr><th>${esc(head.head)}</th>${split ? '<th>Day</th>' : ''}<th class="num">In</th>
+  return `<table class="table table-striped"><tr><th>${esc(head.head)}</th>${split ? '<th>Day</th>' : ''}<th class="num">In</th>
       <th class="num" title="served from KV cache, part of In">Cached</th><th class="num">Out</th>
       <th class="num">Total</th><th class="num">Requests</th></tr>${body}</table>`;
 }
@@ -2194,7 +2194,7 @@ const flagTitle = f => [
   f.bad ? 'confirmed' : 'watch',
 ].filter(Boolean).join(' · ');
 const flagBadges = flags => (flags || []).map(f =>
-  `<span class="badge ${f.bad ? 'bad' : 'warn'}" title="${esc(flagTitle(f))}">⚑ ${esc(f.kind)}</span>`).join(' ');
+  `<span class="Label ${f.bad ? 'Label--danger' : 'Label--attention'}" title="${esc(flagTitle(f))}">⚑ ${esc(f.kind)}</span>`).join(' ');
 /** Dedupe by (kind, severity) and sort worst-first — the view of many turns'
  *  flags a conversation row or an Activity header needs. */
 const mergeFlags = list => {
@@ -2216,7 +2216,7 @@ function logTable(rounds) {
   if (!rounds.length) return '<div class="empty">No matching log events</div>';
   const off = captureOff();
   const ev = r => r.in || r.out || r.solo;
-  return `<table class="logs">
+  return `<table class="table table-striped logs">
     <tr><th>Time</th><th>Client</th><th>Model</th><th>Backend</th><th>Round</th></tr>
     ${rounds.map(r => { const e = ev(r); const rid = r.in?.rid ?? r.out?.rid;
       // A journal-restored row opens through the conversation log, and the
@@ -2322,7 +2322,7 @@ function convSegs(g) {
     + (g.flags && g.flags.length ? ` ${flagBadges(g.flags)}` : '')
     + (g.waiting ? ' <span class="badge q">waiting</span>' : '')
     + (g.cmp ? ` <span class="badge cmp" title="${g.cmp} summarization request${g.cmp > 1 ? 's' : ''} in this conversation">⤓ ${g.cmp}</span>` : '')
-    + (g.errors ? ` <span class="badge bad">${g.errors} failed</span>` : '')
+    + (g.errors ? ` <span class="Label Label--danger">${g.errors} failed</span>` : '')
     + (g.redacted ? ' ' + REDACT_BADGE : '')
     + (captureOff() ? ' ' + NOCAP_BADGE : '');
 }
@@ -2364,7 +2364,7 @@ function convTable(rounds) {
       <td class="dim ${bk ? '' : 'none'}">${bk ?? '—'}</td>
       <td class="round"><div class="rline">${convSegs(g)}</div></td></tr>`;
   }).join('');
-  return `<table class="logs conv">
+  return `<table class="table table-striped logs conv">
     <tr><th>Start time</th><th>End time</th><th>Conversation</th><th>Model</th><th>Backend</th><th>Activity</th></tr>${rows}</table>`;
 }
 
@@ -3522,8 +3522,8 @@ function lvDrawRail() {
   const runs = lvRuns();
   const items = [`<div class="lv-rail-h">
     <span class="btn-group">
-      <button class="btn sm" data-action="lv-expand" title="Expand all" aria-label="Expand all">⊞</button>
-      <button class="btn sm" data-action="lv-collapse" title="Collapse all" aria-label="Collapse all">⊟</button>
+      <button class="btn btn-sm" data-action="lv-expand" title="Expand all" aria-label="Expand all">⊞</button>
+      <button class="btn btn-sm" data-action="lv-collapse" title="Collapse all" aria-label="Collapse all">⊟</button>
     </span></div>`];
   let prevRun = -1;
   turns.forEach((t, i) => {
@@ -3855,13 +3855,13 @@ function jsonTree(v, key, depth) {
 // poll may redraw both halves freely.
 
 const RV_STATUS = {
-  queued: ['q', 'queued'], running: ['accent', 'running'], done: ['ok', 'done'],
-  failed: ['bad', 'failed'], cancelled: ['', 'cancelled'],
+  queued: ['badge q', 'queued'], running: ['Label Label--accent', 'running'], done: ['Label Label--success', 'done'],
+  failed: ['Label Label--danger', 'failed'], cancelled: ['Label Label--neutral', 'cancelled'],
 };
 
 function rvBadge(status) {
   const [cls, text] = RV_STATUS[status] || ['', status];
-  return `<span class="badge ${cls}">${esc(text)}</span>`;
+  return `<span class="${cls}">${esc(text)}</span>`;
 }
 
 /** A conversation as a review names it: its label when it has one, else its tag. */
@@ -3891,9 +3891,9 @@ function rvVisible() {
  *  model wrote no verdict line, rather than a guessed one. */
 function rvAutoBadges(r) {
   if (!r.auto) return '';
-  const bits = [`<span class="badge accent">auto · ${esc(r.rule_name || '?')}</span>`];
+  const bits = [`<span class="Label Label--accent">auto · ${esc(r.rule_name || '?')}</span>`];
   if (r.status === 'done' && r.attention === true) bits.push('<span class="badge warn">⚠ needs attention</span>');
-  if (r.status === 'done' && r.attention === false) bits.push('<span class="badge ok">✓ nothing flagged</span>');
+  if (r.status === 'done' && r.attention === false) bits.push('<span class="Label Label--success">✓ nothing flagged</span>');
   return bits.join(' ');
 }
 
@@ -3972,7 +3972,7 @@ function renderReviewDetail(row) {
   const r = full && !stale ? { ...full, wait_reason: row.wait_reason, run_now: row.run_now } : { ...row };
   const facts = [
     r.parts?.length > 1 ? `${r.parts.length} conversations` : `turns ${r.turns} <span class="dim">(requests ${r.rid_from}–${r.rid_to})</span>`,
-    `${esc(r.prompt_name)}${r.custom ? ' <span class="badge">edited</span>' : ''}`,
+    `${esc(r.prompt_name)}${r.custom ? ' <span class="Label Label--neutral">edited</span>' : ''}`,
     `<span class="mono">${esc(r.model)}</span>${r.backend ? ` on ${bkCell(r.backend)}` : ''}`,
   ];
   if (r.input_chars != null) facts.push(`${fmtNum(r.input_chars)} characters in${r.truncated ? ' <span class="badge warn" title="long messages or middle turns were cut to fit the budget">shortened</span>' : ''}`);
@@ -3981,12 +3981,12 @@ function renderReviewDetail(row) {
   facts.push(`sent ${fmtAgo(r.created_ms)}`);
   const open = r.status === 'queued' || r.status === 'running';
   const tools = [
-    `<button class="btn sm" data-action="rv-open" data-key="${esc(r.conv_key)}">Open conversation</button>`,
-    r.status === 'queued' ? `<button class="btn sm primary" data-action="rv-run" data-id="${esc(r.id)}" title="start now on any backend with the model, beside users' requests — skips the quiet time"${r.run_now ? ' disabled' : ''}>▶ Run now</button>` : '',
-    open ? `<button class="btn sm" data-action="rv-cancel" data-id="${esc(r.id)}">Cancel</button>` : '',
-    r.status === 'done' ? `<button class="btn sm" data-action="rv-retry" data-id="${esc(r.id)}" title="review the conversation again, as it is now, with the same prompt and model">Re-run</button>` : '',
-    r.status === 'failed' || r.status === 'cancelled' ? `<button class="btn sm" data-action="rv-retry" data-id="${esc(r.id)}">Retry</button>` : '',
-    `<button class="btn sm danger" data-action="rv-delete" data-id="${esc(r.id)}">Delete</button>`,
+    `<button class="btn btn-sm" data-action="rv-open" data-key="${esc(r.conv_key)}">Open conversation</button>`,
+    r.status === 'queued' ? `<button class="btn btn-sm btn-primary" data-action="rv-run" data-id="${esc(r.id)}" title="start now on any backend with the model, beside users' requests — skips the quiet time"${r.run_now ? ' disabled' : ''}>▶ Run now</button>` : '',
+    open ? `<button class="btn btn-sm" data-action="rv-cancel" data-id="${esc(r.id)}">Cancel</button>` : '',
+    r.status === 'done' ? `<button class="btn btn-sm" data-action="rv-retry" data-id="${esc(r.id)}" title="review the conversation again, as it is now, with the same prompt and model">Re-run</button>` : '',
+    r.status === 'failed' || r.status === 'cancelled' ? `<button class="btn btn-sm" data-action="rv-retry" data-id="${esc(r.id)}">Retry</button>` : '',
+    `<button class="btn btn-sm btn-danger" data-action="rv-delete" data-id="${esc(r.id)}">Delete</button>`,
   ].join('');
   let body;
   if (r.status === 'done') body = full && !stale ? `<div class="md">${mdLite(r.result || '')}</div>` : `<div class="empty">Loading…</div>`;
@@ -4176,11 +4176,11 @@ function rpDraw() {
   const lib = RP.lib;
   $('[data-list]', dlg).innerHTML = lib.prompts.map(p => `
     <div class="rp-row">
-      <div class="rp-main"><b>${esc(p.name)}</b>${p.id === lib.default ? ' <span class="badge ok">default</span>' : ''}
+      <div class="rp-main"><b>${esc(p.name)}</b>${p.id === lib.default ? ' <span class="Label Label--success">default</span>' : ''}
         <div class="rp-preview">${esc(p.text.slice(0, 160))}${p.text.length > 160 ? '…' : ''}</div></div>
       <span class="btn-group">
-        <button type="button" class="btn sm" data-action="rp-edit" data-id="${esc(p.id)}">Edit</button>
-        <button type="button" class="btn sm danger" data-action="rp-delete" data-id="${esc(p.id)}" ${lib.prompts.length < 2 ? 'disabled title="the last prompt stays"' : ''}>Delete</button>
+        <button type="button" class="btn btn-sm" data-action="rp-edit" data-id="${esc(p.id)}">Edit</button>
+        <button type="button" class="btn btn-sm btn-danger" data-action="rp-delete" data-id="${esc(p.id)}" ${lib.prompts.length < 2 ? 'disabled title="the last prompt stays"' : ''}>Delete</button>
       </span>
     </div>`).join('');
   const ed = $('[data-editor]', dlg);
@@ -4260,8 +4260,8 @@ function arDraw() {
         <input type="checkbox" data-id="${esc(r.id)}"${r.enabled ? ' checked' : ''}><span></span></label>
       <div class="ar-main"><b>${esc(r.name)}</b><div class="ar-sub">${arLine(r)}</div></div>
       <span class="btn-group">
-        <button type="button" class="btn sm" data-action="ar-edit" data-id="${esc(r.id)}">Edit</button>
-        <button type="button" class="btn sm danger" data-action="ar-delete" data-id="${esc(r.id)}">Delete</button>
+        <button type="button" class="btn btn-sm" data-action="ar-edit" data-id="${esc(r.id)}">Edit</button>
+        <button type="button" class="btn btn-sm btn-danger" data-action="ar-delete" data-id="${esc(r.id)}">Delete</button>
       </span>
     </div>`).join('')
     || '<div class="empty">No rules yet. A rule reviews the conversations that match it, once they have gone quiet.</div>');
@@ -4421,40 +4421,40 @@ function setControl(f) {
   if (m.kind === 'select') {
     // A value set in appconf.yaml that the list does not name is still shown, and kept.
     const opts = m.options.some(([val]) => val === v) || v == null ? m.options : [...m.options, [v, v]];
-    return `<select id="set-${f.key}" data-key="${f.key}" ${dis}>${opts.map(([val, text]) => `<option value="${val}" ${v === val ? 'selected' : ''}>${text}</option>`).join('')}</select>`;
+    return `<select class="form-select" id="set-${f.key}" data-key="${f.key}" ${dis}>${opts.map(([val, text]) => `<option value="${val}" ${v === val ? 'selected' : ''}>${text}</option>`).join('')}</select>`;
   }
   if (m.kind === 'seg') {
     return `<span class="seg set-seg">${m.options.map(([val, text]) => `<label><input type="radio" data-key="${f.key}" name="set-${f.key}" value="${val}" ${v === val ? 'checked' : ''} ${dis}><span>${text}</span></label>`).join('')}</span>`;
   }
   if (m.kind === 'float') {
-    return `<span class="num-in"><input type="number" id="set-${f.key}" data-key="${f.key}" value="${esc(v ?? '')}" min="0" max="1" step="0.05" ${dis}><span class="dim">${m.unit}</span></span>`;
+    return `<span class="num-in"><input class="form-control" type="number" id="set-${f.key}" data-key="${f.key}" value="${esc(v ?? '')}" min="0" max="1" step="0.05" ${dis}><span class="dim">${m.unit}</span></span>`;
   }
   if (m.kind === 'text') {
-    return `<input type="text" id="set-${f.key}" data-key="${f.key}" value="${esc(v ?? '')}" placeholder="${esc(m.placeholder ?? 'auto-detect')}" ${m.list ? `list="${m.list}"` : ''} autocomplete="off" spellcheck="false" ${dis} style="min-width:260px">`;
+    return `<input class="form-control" type="text" id="set-${f.key}" data-key="${f.key}" value="${esc(v ?? '')}" placeholder="${esc(m.placeholder ?? 'auto-detect')}" ${m.list ? `list="${m.list}"` : ''} autocomplete="off" spellcheck="false" ${dis} style="min-width:260px">`;
   }
   if (m.kind === 'secret') {
     const shown = S.revealToken && S.draft.get(f.key) === S.revealToken;
     const isSet = v !== null && v !== '';
     return `<div class="secret">
-      ${shown ? `<div class="keybox"><code>${esc(S.revealToken)}</code><button type="button" class="btn sm" data-action="copy-token">Copy</button></div>
+      ${shown ? `<div class="keybox"><code>${esc(S.revealToken)}</code><button type="button" class="btn btn-sm" data-action="copy-token">Copy</button></div>
         <div class="set-help">Save to apply. The token is shown only now.</div>`
         : `<span class="${isSet ? '' : 'st-warn'}">${isSet ? 'Set' : 'Not set: /metrics is open'}</span>`}
       <span class="btn-group">
-        <button type="button" class="btn sm" data-action="token-generate" ${dis}>Generate</button>
-        ${isSet ? `<button type="button" class="btn sm" data-action="token-clear" ${dis}>Remove</button>` : ''}
+        <button type="button" class="btn btn-sm" data-action="token-generate" ${dis}>Generate</button>
+        ${isSet ? `<button type="button" class="btn btn-sm" data-action="token-clear" ${dis}>Remove</button>` : ''}
       </span></div>`;
   }
   if (m.kind === 'aliases') {
     const rows = Object.entries(v || {}).concat([['', '']]);
     return `<div class="aliases">${rows.map(([a, t], i) => `<div class="alias-row">
-        <input data-alias="k" value="${esc(a)}" placeholder="${i === rows.length - 1 ? 'new alias' : ''}" aria-label="Alias" autocomplete="off" spellcheck="false" ${dis}>
+        <input class="form-control" data-alias="k" value="${esc(a)}" placeholder="${i === rows.length - 1 ? 'new alias' : ''}" aria-label="Alias" autocomplete="off" spellcheck="false" ${dis}>
         <span class="dim">→</span>
-        <input data-alias="v" value="${esc(t)}" list="dl-set-models" placeholder="${i === rows.length - 1 ? 'model' : ''}" aria-label="Model" autocomplete="off" spellcheck="false" ${dis}>
-        ${a ? `<button type="button" class="btn sm" data-action="alias-remove" data-alias-key="${esc(a)}" aria-label="Remove alias ${esc(a)}" ${dis}>✕</button>` : '<span></span>'}
+        <input class="form-control" data-alias="v" value="${esc(t)}" list="dl-set-models" placeholder="${i === rows.length - 1 ? 'model' : ''}" aria-label="Model" autocomplete="off" spellcheck="false" ${dis}>
+        ${a ? `<button type="button" class="btn btn-sm" data-action="alias-remove" data-alias-key="${esc(a)}" aria-label="Remove alias ${esc(a)}" ${dis}>✕</button>` : '<span></span>'}
       </div>`).join('')}</div>`;
   }
   const shown = v == null ? '' : (m.scale ? +(v / m.scale).toFixed(2) : v);
-  return `<span class="num-in"><input type="number" id="set-${f.key}" data-key="${f.key}" value="${esc(shown)}" min="${m.min ?? ''}" step="any" ${dis}><span class="dim">${m.unit}</span></span>`;
+  return `<span class="num-in"><input class="form-control" type="number" id="set-${f.key}" data-key="${f.key}" value="${esc(shown)}" min="${m.min ?? ''}" step="any" ${dis}><span class="dim">${m.unit}</span></span>`;
 }
 
 function setRow(f) {
@@ -4519,8 +4519,8 @@ function renderSettingsForm() {
   S.formShown = true;
   const models = new Set((S.state?.backends || []).flatMap(b => b.models_available));
   $('#dl-set-models').innerHTML = [...models].sort().map(m => `<option value="${esc(m)}">`).join('');
-  $('#set-form').innerHTML = SET_GROUPS.map(([title, keys]) => `<div class="panel set-panel">
-    <div class="panel-h"><h2>${title}</h2></div>
+  $('#set-form').innerHTML = SET_GROUPS.map(([title, keys]) => `<div class="Box bx-pad set-panel">
+    <div class="Box-header"><h2>${title}</h2></div>
     ${keys.map(k => k === '@password' ? passwordRow() : k === '@startup' ? startupRows() : k === '@auditstate' ? auditStateRow() : setRow(setField(k))).join('')}
   </div>`).join('');
   renderSettingsBar();
@@ -4532,7 +4532,7 @@ function renderSettingsBar() {
   setHTML($('#set-tools'), `
     ${S.settings?.can_undo ? '<button class="btn" data-action="settings-undo" title="Restore the settings before the last save">Undo last save</button>' : ''}
     ${n ? '<button class="btn" data-action="settings-discard">Discard</button>' : ''}
-    <button class="btn primary" data-action="settings-save" ${n ? '' : 'disabled'}>${n ? `Save ${n} change${n === 1 ? '' : 's'}` : 'Saved'}</button>`);
+    <button class="btn btn-primary" data-action="settings-save" ${n ? '' : 'disabled'}>${n ? `Save ${n} change${n === 1 ? '' : 's'}` : 'Saved'}</button>`);
   $('#nav-settings').textContent = n ? '•' : '';
 }
 
