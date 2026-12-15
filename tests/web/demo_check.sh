@@ -32,7 +32,6 @@ out=$("$shell" --no-sandbox --disable-gpu --enable-logging=stderr \
   --virtual-time-budget=135000 --window-size=1280,800 --user-data-dir="$tmp/ud" \
   --screenshot="$tmp/out.png" "file://$tmp/index.html?demo=1" 2>&1)
 printf '%s\n' "$out" | grep -E 'ASSERT ' || true
-printf '%s\n' "$out" | grep -q 'ASSERT PASS' || { echo "demo_check: no assertions ran"; exit 1; }
 # The driver's older families (log viewer, address, compaction) are known
 # frame-race flakes under the headless shell — they coin-flip on clean master
 # (playbook: implement). This gate's verdict covers the blocked-* family it
@@ -41,6 +40,7 @@ if printf '%s\n' "$out" | grep -q 'ASSERT FAIL blocked-'; then
   echo "demo_check: FAILED (blocked family)"
   exit 1
 fi
-n=$(printf '%s\n' "$out" | grep -c 'ASSERT PASS blocked-')
-other=$(printf '%s\n' "$out" | grep -c 'ASSERT FAIL ')
+n=$(printf '%s\n' "$out" | grep -c 'ASSERT PASS blocked-' || true)
+[ "$n" -gt 0 ] || { echo "demo_check: blocked family silent — no PASS blocked-* line (crash before the asserts?)"; exit 1; }
+other=$(printf '%s\n' "$out" | grep -c 'ASSERT FAIL ' || true)
 echo "demo_check: blocked family green ($n asserts); other families: $other failing (known flakes, printed above)"

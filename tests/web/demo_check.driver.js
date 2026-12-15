@@ -1048,4 +1048,12 @@ addEventListener('load', () => setTimeout(() => {
     `${c.textContent || '(empty)'} want ${want.length}`);
   A10('blocked-rows-unblock', sec.querySelectorAll('#blocked-users button[data-action="unblock"], #blocked-ips button[data-action="unblock"]').length === want.length,
     'one Unblock button per entry');
+  // The empty state: same render path against a blocklist with nothing on it
+  // (a shallow copy — the live state stays as every other family sees it).
+  const st0 = { ...st, blocked: { users: [], ips: [], clients: [] } };
+  renderClients(st0); renderNav(st0);
+  A10('blocked-empty-states', !!sec.querySelector('#blocked-users .empty')
+    && !!sec.querySelector('#blocked-ips .empty'), 'both panels say they are empty');
+  A10('blocked-count-hidden-when-empty', c.hidden && c.textContent === '', 'no count without entries');
+  renderClients(st); renderNav(st);   // leave the section as the real state draws it
 }, 2000));
