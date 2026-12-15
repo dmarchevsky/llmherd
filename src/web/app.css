@@ -1206,8 +1206,12 @@ dialog label.inc input, label.inc input { display: inline-block; width: auto; ma
 .msg details > summary { cursor: pointer; list-style: none; display: flex;
   align-items: center; gap: 7px; padding: 4px 10px; font-size: 12px; color: var(--fgColor-muted); }
 .msg details > summary::-webkit-details-marker { display: none; }
-.msg details > summary::before { content: '▸'; font-size: 10px; color: var(--fgColor-disabled); }
-.msg details[open] > summary::before { content: '▾'; }
+.msg details > summary::before { content: ""; width: 10px; height: 10px; flex: none;
+  /* The chevron-right Octicon drawn through a mask, so it inherits the summary's colour
+     and needs no font. */ background: var(--fgColor-disabled);
+  -webkit-mask: url("'+uri+"') no-repeat center / contain;
+  mask: url("'+uri+"') no-repeat center / contain; }
+.msg details[open] > summary::before { transform: rotate(90deg); }
 .msg details[open] > summary { border-bottom: 1px dashed var(--borderColor-default); }
 .msg details .mtext { color: var(--fgColor-muted); }
 .tc { margin: 0 12px 10px; border: 1px solid var(--borderColor-default); border-radius: 6px; overflow: hidden; }

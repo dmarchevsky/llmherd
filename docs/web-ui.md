@@ -154,3 +154,9 @@ The **Models** page decides which models the proxy serves. Rules are case-insens
 - A rule limited to some backends hides the model there only; requests route to the backends that still serve it.
 - Model load/unload from the web UI still works on hidden models (to warm one before serving it). `/api/ps` is not filtered.
 - Rules are stored in `settings.models_file` (default `models.yaml`), written atomically. A file that exists but cannot be parsed stops the proxy at startup rather than serving everything. It is hand-editable YAML — a plain hide rule may be written as just its pattern (`- unsloth/Qwen3.8-27B-GGUF:*`).
+
+## Look and feel
+
+The dashboard is built on [Primer](https://primer.style), GitHub's design system: shared components (buttons, forms, boxes, tables, labels, counters, toasts) use Primer Product UI styles, every icon is an Octicon, and light and dark follow the system through Primer's colour modes (`data-color-mode="auto"` on `<html>`). Queue-stage colours, client identity hues, priority hues and the dark sidebar are deliberate app hues of their own — Primer has no token for what they mean.
+
+Nothing loads from the internet: the styles and icons are vendored into the binary. `tools/vendor_primer.sh` regenerates `src/web/vendor/primer.css` and `src/web/vendor/icons.js` from pinned upstream packages (`@primer/css` 19.8.2, `@primer/primitives` 8.2.3, `@primer/octicons` 19.43.0) — run it, then commit the diff. The CSS adds roughly 750 KB (minified) to the binary. The app itself needs no node build step.
