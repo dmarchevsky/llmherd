@@ -52,6 +52,7 @@ const S = {
   pins: {},                // session tag -> operator-pinned priority level
   colorOf: new Map(),        // client id -> colour slot 1..4
   settings: null,            // api/settings
+  setTab: 'limits',          // the open Settings tab (a SET_GROUPS slug)
   draft: new Map(),          // unsaved settings: name -> value (null = reset)
   formShown: false,          // settings form drawn since entering the page
   revealToken: null,         // a generated metrics token, shown until saved
@@ -4391,18 +4392,26 @@ const FIELD_META = {
   review_timeout_secs: { label: 'Review timeout', unit: 'min', scale: 60, min: 1, help: 'How long one review may take on the backend.' },
   review_max_transcript_chars: { label: 'Transcript budget', unit: 'k chars', scale: 1000, min: 1, help: 'The conversation is cut to this from the middle (the start and the end are what a review needs most); each message is also cut to a few thousand characters.' },
   audit_backend: { label: 'Audit backend', kind: 'text', help: 'The server running <code>qwen3guard-gen</code> and <code>halogen-spotter-0.6b</code>. Empty: the first enabled backend. While it is unreachable the scanner keeps working alone.' },
+  audit_watch_floor: { label: 'Watch floor', kind: 'float', unit: '(0–1)', help: 'Below this a guard verdict is not recorded at all: under it the audit says nothing rather than shrug.' },
+  audit_guard_model: { label: 'Guard model', kind: 'text', placeholder: 'qwen3guard-gen-0.6b', help: 'The moderation model the audit asks on the audit backend.' },
+  audit_extra_watch_hosts: { label: 'Extra watch hosts', kind: 'list', placeholder: 'host, host', help: 'Hosts added to the built-in watchlist, comma-separated. A transfer to one of these beside an injection signal is what makes the pair an exfil.' },
+  label_autopin: { label: 'Auto-enrol named keys', kind: 'bool', help: 'A presented key that no client owns and reads <code>&lt;client&gt;:&lt;label&gt;</code> becomes that client’s key with that label. On: knowing a client name is enough to enrol a key for it. Off: today’s rules.' },
+  history_hours: { label: 'Activity history window', unit: 'h', min: 1, help: 'How far back the Overview reaches: the longest window it offers, and the age at which journaled records are dropped after a restart.' },
+  history_max_records: { label: 'Activity history records', unit: 'records', min: 1000, help: 'Finished requests kept in memory for the Overview, whatever their age. Raise it past your busiest window so the cap never trims inside it.' },
+  review_max_message_chars: { label: 'Per-message budget', unit: 'k chars', scale: 1000, min: 1, help: 'Each message or tool result handed to a review is cut to this, keeping its head and tail.' },
+  review_concurrency: { label: 'Reviews at once', unit: 'at once', min: 1, help: 'Reviews running at once across all backends; at most one per backend.' },
 };
 const SET_GROUPS = [
-  ['Scheduling & limits', ['timeout', 'stuck_timeout', 'max_concurrent_per_backend', 'detect_backend_slots', 'max_queued_bytes', 'max_body_bytes', 'load_keep_alive']],
-  ['Routing', ['model_aliases', 'ip_identity', 'sticky_routing', 'sticky_ttl', 'sticky_lag', 'sticky_max_entries', 'allow_all_routes']],
-  ['Security', ['@password', 'metrics_token']],
-  ['Security audit', ['audit_mode', 'audit_flag_threshold', 'audit_tool_model', 'audit_tool_flag_threshold', 'audit_chain_turns', 'audit_scan_redacted', 'audit_backend', '@auditstate']],
-  ['Conversation review', ['review_enabled', 'review_model', 'review_backend', 'review_quiet_secs', 'review_swap_idle_secs', 'review_timeout_secs', 'review_max_transcript_chars']],
-  ['Logging & server', ['log_content_limit', '@startup']],
+  ['limits', 'Limits', 'Scheduling & limits', ['timeout', 'stuck_timeout', 'max_concurrent_per_backend', 'detect_backend_slots', 'max_queued_bytes', 'max_body_bytes', 'load_keep_alive']],
+  ['routing', 'Routing', 'Routing', ['model_aliases', 'ip_identity', 'label_autopin', 'sticky_routing', 'sticky_ttl', 'sticky_lag', 'sticky_max_entries', 'client_priority', 'allow_all_routes']],
+  ['security', 'Security', 'Security', ['@password', 'metrics_token']],
+  ['audit', 'Audit', 'Security audit', ['audit_mode', 'audit_flag_threshold', 'audit_watch_floor', 'audit_tool_model', 'audit_tool_flag_threshold', 'audit_chain_turns', 'audit_scan_redacted', 'audit_backend', 'audit_guard_model', 'audit_extra_watch_hosts', '@auditstate']],
+  ['review', 'Review', 'Conversation review', ['review_enabled', 'review_model', 'review_backend', 'review_quiet_secs', 'review_swap_idle_secs', 'review_timeout_secs', 'review_max_transcript_chars', 'review_max_message_chars', 'review_concurrency']],
+  ['logging', 'Logging', 'Logging & server', ['log_content_limit', 'history_hours', 'history_max_records', '@startup']],
 ];
 const STARTUP_LABEL = {
   host: 'Listen address', port: 'Port', request_log_path: 'Request log file', request_log_max_total_bytes: 'Log size budget',
-  request_log_max_days: 'Log kept (days)', clients_file: 'Clients file', models_file: 'Model rules file',
+  request_log_max_days: 'Log kept (days)', request_log_flush_secs: 'Log flush (s)', clients_file: 'Clients file', models_file: 'Model rules file',
 };
 const SOURCE_LABEL = { default: 'default', file: 'appconf.yaml', cli: 'command line', env: 'environment' };
 
@@ -4462,6 +4471,10 @@ function setControl(f) {
         ${isSet ? `<button type="button" class="btn btn-sm" data-action="token-clear" ${dis}>Remove</button>` : ''}
       </span></div>`;
   }
+  if (m.kind === 'list') {
+    const txt = Array.isArray(v) ? v.join(', ') : '';
+    return `<input class="form-control" type="text" id="set-${f.key}" data-key="${f.key}" value="${esc(txt)}" placeholder="${esc(m.placeholder ?? '')}" autocomplete="off" spellcheck="false" ${dis} style="min-width:260px">`;
+  }
   if (m.kind === 'aliases') {
     const rows = Object.entries(v || {}).concat([['', '']]);
     return `<div class="aliases">${rows.map(([a, t], i) => `<div class="alias-row">
@@ -4501,7 +4514,7 @@ function passwordRow() {
     ? `changed here${me.password_changed_at_ms ? ` on ${fmtDate(me.password_changed_at_ms)}` : ''}`
     : `from ${src === 'appconf.yaml' ? 'appconf.yaml' : `the environment (${esc(src)})`}`;
   return `<div class="set-row" data-row="password">
-    <div class="set-l"><label>Admin password</label><div class="set-help">Signed in as <b>${esc(me.user || '')}</b>. Password ${from}.</div></div>
+    <div class="set-l"><label>Admin password</label><div class="set-help">Signed in as <b>${esc(me.user || '')}</b>. Password ${from}. The user name comes from <code>settings.web_ui.username</code> or <code>LLMHERD_UI_USER</code>.</div></div>
     <div class="set-c"><button type="button" class="btn" data-action="change-password">Change password</button></div>
     <div class="set-s"></div></div>`;
 }
@@ -4535,12 +4548,13 @@ function fillAuditState() {
 function renderSettingsForm() {
   if (!S.settings) return;
   S.formShown = true;
+  const g = SET_GROUPS.find(([slug]) => slug === S.setTab) || SET_GROUPS[0];
   const models = new Set((S.state?.backends || []).flatMap(b => b.models_available));
   $('#dl-set-models').innerHTML = [...models].sort().map(m => `<option value="${esc(m)}">`).join('');
-  $('#set-form').innerHTML = SET_GROUPS.map(([title, keys]) => `<div class="Box bx-pad set-panel">
-    <div class="Box-header"><h2>${title}</h2></div>
-    ${keys.map(k => k === '@password' ? passwordRow() : k === '@startup' ? startupRows() : k === '@auditstate' ? auditStateRow() : setRow(setField(k))).join('')}
-  </div>`).join('');
+  $('#set-form').innerHTML = `<div class="Box bx-pad set-panel">
+    <div class="Box-header"><h2>${g[2]}</h2></div>
+    ${g[3].map(k => k === '@password' ? passwordRow() : k === '@startup' ? startupRows() : k === '@auditstate' ? auditStateRow() : setRow(setField(k))).join('')}
+  </div>`;
   renderSettingsBar();
   fillAuditState();
 }
@@ -4548,6 +4562,8 @@ function renderSettingsForm() {
 function renderSettingsBar() {
   const n = S.draft.size;
   setHTML($('#set-tools'), `
+    <span class="seg set-tabs">${SET_GROUPS.map(([slug, label]) => `<label><input type="radio" name="set-tab" data-tab="${slug}" ${S.setTab === slug ? 'checked' : ''}><span>${label}</span></label>`).join('')}</span>
+    <button class="btn reload" data-action="reload-config" title="Re-read appconf.yaml and apply it">Reload config</button>
     ${S.settings?.can_undo ? '<button class="btn" data-action="settings-undo" title="Restore the settings before the last save">Undo last save</button>' : ''}
     ${n ? '<button class="btn" data-action="settings-discard">Discard</button>' : ''}
     <button class="btn btn-primary" data-action="settings-save" ${n ? '' : 'disabled'}>${n ? `Save ${n} change${n === 1 ? '' : 's'}` : 'Saved'}</button>`);
@@ -4608,6 +4624,7 @@ function onSettingsInput(e) {
   if (m.kind === 'select' || m.kind === 'seg') { setDraft(key, el.value); return; }
   if (m.kind === 'float') { const n = Number(el.value); if (Number.isFinite(n)) setDraft(key, n); return; }
   if (m.kind === 'text') { if (el.value !== '') setDraft(key, el.value); return; }
+  if (m.kind === 'list') { setDraft(key, el.value.split(',').map(s => s.trim()).filter(Boolean)); return; }
   if (el.value === '') { S.draft.delete(key); el.closest('.set-row')?.classList.remove('dirty'); renderSettingsBar(); return; }
   const n = Number(el.value);
   if (Number.isFinite(n)) setDraft(key, Math.round(n * (m.scale || 1)));
@@ -4886,7 +4903,10 @@ const actions = {
   'token-generate': () => { S.revealToken = newToken(); setDraft('metrics_token', S.revealToken); renderSettingsForm(); },
   'token-clear': () => { S.revealToken = null; setDraft('metrics_token', ''); renderSettingsForm(); },
   'copy-token': () => copyText(S.revealToken),
-  'reload-config': () => act('POST', 'config/reload', {}, r => `model config reloaded: ${r.models} model(s), applying`),
+  'reload-config': async () => {
+    const r = await act('POST', 'config/reload', {}, r => `model config reloaded: ${r.models} model(s), applying`);
+    if (r) settingsChanged(await api('GET', 'settings'));
+  },
 
   'toggle-backend': el => {
     const u = el.dataset.url;
@@ -5160,6 +5180,12 @@ $('#model-show').addEventListener('change', e => { S.modelShow = e.target.value;
 $('#model-mode').addEventListener('change', e => setModelMode(e.target.value));
 $(`#ov-req-show input[value="${S.reqShow}"]`).checked = true;
 ['input', 'change'].forEach(t => $('#set-form').addEventListener(t, onSettingsInput));
+$('#set-tools').addEventListener('change', e => {
+  const t = e.target.closest('input[data-tab]');
+  if (!t || t.dataset.tab === S.setTab) return;
+  S.setTab = t.dataset.tab;
+  renderSettingsForm();   // the draft map spans tabs; nothing to preserve per tab
+});
 // Leaving with unsaved settings: the browser asks first.
 window.addEventListener('beforeunload', e => { if (S.draft.size) e.preventDefault(); });
 $('#ov-req-show').addEventListener('change', e => {
@@ -5267,6 +5293,10 @@ $('#model-list').addEventListener('change', e => {
 function route() {
   const was = S.page;
   let page = (location.hash.slice(1) || 'overview').split('?')[0];
+  // `#settings/<slug>` deep-links a Settings tab; an unknown slug keeps the
+  // last one (as a bare `#settings` does).
+  if (page.startsWith('settings/') && SET_GROUPS.some(g => g[0] === page.slice(9))) S.setTab = page.slice(9);
+  page = page.split('/')[0];
   if (page === 'users') page = 'clients';  // Users merged into Clients
   if (page === 'blocked') page = 'clients';  // Blocked merged into Clients as a section
   // A pasted or edited `#<page>?…` address is a log to open, once the page's own
