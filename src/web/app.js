@@ -1621,7 +1621,7 @@ function clientRow(r, st) {
     ? `
        <button class="btn btn-sm" data-action="add-key" data-name="${id}">+ Key</button>
        <button class="btn btn-sm" data-action="edit-client" data-name="${id}">Edit</button>
-       <button class="btn btn-sm ${c.disabled ? '' : 'btn-danger'}" data-action="toggle-client" data-name="${id}">${c.disabled ? 'Enable' : 'Disable'}</button>
+       <button class="btn btn-sm ${c.disabled ? '' : 'btn-danger'}" data-action="toggle-client" data-name="${id}" title="${c.disabled ? 'Let this client through again' : 'Stop this client: its keys get 403 and its queue is dropped'}">${c.disabled ? 'Unblock' : 'Block'}</button>
        ${ipBtn}
        <button class="btn btn-sm btn-danger" data-action="delete-client" data-name="${id}">Delete</button>`
     : `
@@ -4938,7 +4938,7 @@ const actions = {
   'toggle-client': el => {
     const c = S.clients.find(x => x.name === el.dataset.name);
     return act('PATCH', `clients/${encodeURIComponent(c.name)}`, { disabled: !c.disabled },
-      c.disabled ? `${c.name} enabled` : `${c.name} disabled — its keys get 403 and its queue is dropped`);
+      c.disabled ? `${c.name} unblocked` : `${c.name} blocked — its keys get 403 and its queue is dropped`);
   },
   'delete-client': async el => {
     const name = el.dataset.name;
