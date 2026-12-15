@@ -139,7 +139,12 @@ img.brand-mark { height: 20px; width: auto; display: block; }
   body.nav-collapsed .nav nav a .lbl { display: none; }
   body.nav-collapsed .nav .Counter { display: none; }
   body.nav-collapsed .nav-foot { padding: 12px 8px; text-align: center; }
-  body.nav-collapsed .nav-foot .whoami, body.nav-collapsed .live .lbl { display: none; }
+  body.nav-collapsed .live .lbl { display: none; }
+  /* Sign out must survive the collapse — it is the only logout control.
+     The "Signed in as …" line hides; the button stays as a small caption. */
+  body.nav-collapsed .whoami #whoami { display: none; }
+  body.nav-collapsed .whoami { display: block; }
+  body.nav-collapsed .signout { font-size: 10.5px; padding: 2px 0; white-space: nowrap; }
 }
 .live { display: inline-flex; align-items: center; gap: 6px; color: var(--fgColor-disabled); }
 .live .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(60,207,127,.18); }

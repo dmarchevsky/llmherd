@@ -7,6 +7,7 @@
 set -u
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 driver="$root/tests/web/rail_collapse_check.driver.js"
+reload="$root/tests/web/rail_collapse_reload.driver.js"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -27,7 +28,15 @@ cp "$root/src/web/index.html" "$root/src/web/app.css" "$root/src/web/app.js" \
 # the server serves them the same way.
 cp "$root/src/web/vendor/"* "$tmp/" 2>/dev/null
 [ -f "$root/src/web/logo.png" ] && cp "$root/src/web/logo.png" "$tmp/"
+cp "$tmp/index.html" "$tmp/reload.html"
 python3 - "$tmp/index.html" "$driver" <<'PY'
+import sys
+html = open(sys.argv[1]).read()
+driver = open(sys.argv[2]).read()
+i = html.rindex('</body>')
+open(sys.argv[1], 'w').write(html[:i] + '<script>\n' + driver + '\n</script>\n' + html[i:])
+PY
+python3 - "$tmp/reload.html" "$reload" <<'PY'
 import sys
 html = open(sys.argv[1]).read()
 driver = open(sys.argv[2]).read()
@@ -40,12 +49,20 @@ PY
 out=$("$CH" --no-sandbox --disable-gpu --enable-logging=stderr --virtual-time-budget=20000 \
   --window-size=1280,800 --user-data-dir="$tmp/profile" \
   "file://$tmp/index.html?demo=1" 2>&1)
+# Second load on the same profile: the run above ends collapsed, so this one
+# must come back with the rail already collapsed (the reload-restore path).
+out2=$("$CH" --no-sandbox --disable-gpu --enable-logging=stderr --virtual-time-budget=20000 \
+  --window-size=1280,800 --user-data-dir="$tmp/profile" \
+  "file://$tmp/reload.html?demo=1" 2>&1)
+out="$out
+$out2"
 echo "$out" | grep -o 'ASSERT \(PASS\|FAIL\) rail-[^"]*' | sed 's/^CONSOLE:[0-9]*] //; s/", source:.*//'
 if echo "$out" | grep -q 'ASSERT FAIL rail-'; then
   echo "rail_collapse_check: FAILED"
   exit 1
 fi
-if ! echo "$out" | grep -q 'ASSERT PASS rail-toggle-on'; then
+if ! echo "$out" | grep -q 'ASSERT PASS rail-toggle-on' \
+   || ! echo "$out" | grep -q 'ASSERT PASS rail-reload-class'; then
   echo "rail_collapse_check: no assertions surfaced (browser silent?)"
   exit 1
 fi
