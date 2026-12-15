@@ -32,6 +32,22 @@ Entries before the rename keep the names that were current at the time.
   web UI are renamed. The new logo is used in the README and as the dashboard's
   favicon and touch icon. See [Upgrading from
   ollamaMQ](docs/deployment.md#upgrading-from-ollamamq).
+- **Blocked lives on the Clients page.** The dashboard has no Blocked page and
+  no Blocked sidebar item: the Clients page ends with a **Blocked** section —
+  **Blocked IDs** and **Blocked IP addresses** panels with Unblock buttons and
+  a total count — because a blocked client already carries its badge and
+  buttons in the list above. The registered-client switch is now **Block** /
+  **Unblock**, matching the other block buttons, and **Label autopin** moved
+  from the page toolbar to a **Settings** section below Blocked, with its
+  explanation standing next to it instead of in a tooltip. An old `#blocked`
+  link opens Clients.
+
+### Fixed
+
+- **Some icons showed only a fragment.** The vendored Octicons kept the first
+  path of every icon, so multi-path glyphs — the copy-key button, download,
+  log — rendered as bare corners. The bundle now carries whole icons.
+
 
 ### Breaking
 
