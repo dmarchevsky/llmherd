@@ -173,3 +173,59 @@ Each priority level SHALL carry its own shape as well as its own colour: `low` a
 
 - **WHEN** the operator opens Filters and looks at the priority list
 - **THEN** each level there carries the same shape the Overview draws for it
+
+### Requirement: Shared components render as Primer Product UI
+
+The dashboard's shared components — buttons, form controls, panels, tables, status labels, counters, toasts and dialogs — SHALL render with Primer Product UI styles. The neutral surface, text and border colours and the light and dark themes SHALL come from Primer colour tokens, with the dark theme following the system automatically. App-specific hues that carry queue meaning (stage colours, client identity swatches, priority colours) are exempt and keep their own tokens beside the Primer ones.
+
+#### Scenario: The dark theme follows the system
+
+- **WHEN** the operating system switches between light and dark
+- **THEN** the dashboard follows without a reload or a stored choice
+
+#### Scenario: The look is self-hosted
+
+- **WHEN** the dashboard is opened with no internet access
+- **THEN** it renders complete — no component or style is fetched from outside the proxy
+
+#### Scenario: Priority still reads without colour
+
+- **WHEN** a priority mark is shown
+- **THEN** it carries its icon and word, not colour alone
+
+### Requirement: Interface icons are Octicons
+
+Every interface icon — navigation, buttons, disclosure and fold controls, status dots, error marks and priority stars — SHALL be an inline Octicon SVG, not a text glyph. Icons SHALL come from the vendored icon set at 16 px and take the current text colour.
+
+#### Scenario: No glyph fallback boxes
+
+- **WHEN** the dashboard renders on a system with a sparse icon font
+- **THEN** every icon still draws, because each one is inline SVG
+
+#### Scenario: Control icons match their label
+
+- **WHEN** a button shows an icon and text (Filters, Reload config, fold and unfold)
+- **THEN** the icon is the Octicon for that action and sits inline with the text
+
+### Requirement: The brand mark is the llmherd illustration
+
+The favicon, the home-screen icon and the sidebar brand SHALL show the llmherd illustration (the sheep-and-corgi mark from `docs/llmherd.png`) with its background removed, shipped inside the binary like every other asset. (added mid-stage)
+
+#### Scenario: The tab and the sidebar show the herd
+
+- **WHEN** the dashboard is opened in a browser
+- **THEN** the tab icon and the sidebar brand draw the illustration, not a text glyph
+
+### Requirement: Primer and Octicons ship with the binary
+
+The compiled Primer stylesheet with its colour tokens, and the Octicon path data for the icons in use, SHALL be vendored in the repository at a pinned upstream version and served by the proxy itself as static assets. A committed script SHALL regenerate them from the pinned packages.
+
+#### Scenario: A fresh checkout renders without a build
+
+- **WHEN** the proxy is built from a fresh clone with no npm install
+- **THEN** the dashboard renders with Primer styles and Octicons from the checked-in files
+
+#### Scenario: The vendored versions are recorded
+
+- **WHEN** someone asks which Primer and Octicons versions ship
+- **THEN** the regen script names the pinned package versions
