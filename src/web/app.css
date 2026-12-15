@@ -232,8 +232,6 @@ tr.selected > td { background: var(--accent-soft); }
 
 /* Buttons — the skin is Primer's (.btn, .btn-primary, .btn-sm, .btn-danger,
    .btn-invisible ship in vendor/primer.css); what stays here is app meaning. */
-.btn.on-vip { background: var(--vip-soft); color: var(--vip); border-color: transparent; }
-.btn.on-boost { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 /* The viewer's Delete stays quiet until a first click arms it; Primer's
    .btn-danger is solid, so the quiet resting state comes from here. */
 .btn-danger.lv-del:not(.armed) { background: var(--bgColor-default); border-color: var(--borderColor-default); color: var(--fgColor-danger); }
