@@ -95,7 +95,16 @@ h3 { font-size: 16px; margin: 0 0 14px; }
 }
 .nav nav a:hover { background: rgba(255,255,255,.05); color: #fff; }
 .nav nav a.active { background: rgba(255,255,255,.09); color: var(--nav-active); }
-.nav .ico { width: 18px; text-align: center; opacity: .8; }
+/* Octicons (vendor/icons.js) sit inline with the text they label. The nav's
+   icons keep the old glyph column's quiet look on the dark skin. */
+.octi { vertical-align: text-bottom; flex: none; }
+.nav .nav-ico { opacity: .8; }
+/* Small contexts shrink the 16px mark so line height and density hold: the
+   dense disclosure carets, the chips and labels, and the inline status dot. */
+.det-h .chev .octi, .chev .octi, .caret .octi, .car .octi { width: 12px; height: 12px; vertical-align: -1px; }
+.badge .octi, .Label .octi { width: 12px; height: 12px; }
+.more .octi { width: 12px; height: 12px; }
+.octi-dot { width: 9px; height: 9px; vertical-align: -1px; }
 /* Sidebar counts are Primer Counters, recoloured for the dark nav. */
 .nav .Counter { margin-left: auto; font-size: 11px; background: rgba(255,255,255,.14); color: #dfe5ef; }
 .nav .Counter:empty { display: none; }

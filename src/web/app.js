@@ -445,7 +445,7 @@ function renderStats(st) {
     <span class="stat q">Queue <b>${fmtNum(scoped ? w.queued : s.queued + s.processing)}</b></span>
     <span class="stat">Running <b>${fmtNum(scoped ? w.running : s.processing)}</b></span>
     <span class="stat ok"${w ? ' title="requests that completed in the selected window"' : ''}>Done <b>${fmtNum(w ? w.done : s.done)}</b></span>
-    ${w && w.compactions ? `<span class="stat cmp" title="conversations that compacted in the selected window — one per conversation, not one per summarization request">⤓ Compact <b>${fmtNum(w.compactions)}</b></span>` : ''}
+    ${w && w.compactions ? `<span class="stat cmp" title="conversations that compacted in the selected window — one per conversation, not one per summarization request">${ico('download')} Compact <b>${fmtNum(w.compactions)}</b></span>` : ''}
     <span class="stat" title="All-time tokens (input + output), kept across restarts">Tokens all-time <b>${fmtTok(st.usage_total ?? 0)}</b></span>`);
 }
 
@@ -972,7 +972,7 @@ function tlRow(rows, pctOf, span) {
       + (loose === cmp.length
         ? ' · nothing to attach them to'
         : ` attached to this conversation${loose ? ` · ${loose} unlinked` : ''}`)
-      + '">⤓</span>'
+      + '">' + ico('download') + '</span>'
     : '';
   const name = orphan
     ? 'compaction <span class="unl">· unlinked</span>'
@@ -1210,7 +1210,8 @@ function renderDetails(rows) {
       : wait ? `<span class="badge q" title="Position in this client's own queue">waiting #${wait.o.pos}</span>`
       : '';
     // How many of this conversation's requests were summarization calls — the
-    // `⤓` that ties the striped blocks on the graph to the number beside the name.
+    // The download mark ties the striped blocks on the graph to the number
+    // beside the name.
     const cmpN = unit.filter(x => x.o.kind === 'compaction').length;
     // The audit's worst flags ride the header: a folded conversation still
     // says it carries one, and the line that earned it spells its own badges.
@@ -1221,13 +1222,13 @@ function renderDetails(rows) {
       + `<i>${fmtTime(asc[0].plan.at)}→${last >= now - 1500 ? 'now' : fmtTime(last)}</i></span>`;
     out.push(`<button class="det-h" style="--c:var(--${c})" data-key="${esc(head.key)}" aria-expanded="${!shut}"
       title="${shut ? 'expand' : 'collapse'} this conversation">
-      <span class="chev">${shut ? '▸' : '▾'}</span><span class="who">${esc(fmtWho(head.o))}</span>
+      <span class="chev">${ico(shut ? 'chevron-right' : 'chevron-down')}</span><span class="who">${esc(fmtWho(head.o))}</span>
       ${head.s || head.o.session_label ? `${priCtl(head.o, head.s || head.o.session)}<span class="who">#${esc(sessName(head.o))}</span>` : ''}
       <span class="sub" title="${esc(head.o.model)}${bk}">${esc(head.o.model)}${bk}</span>${chip}
-      ${cmpN ? `<span class="badge cmp" title="${cmpN} summarization request${cmpN > 1 ? 's' : ''} attached to this conversation">⤓ ${cmpN}</span>` : ''}
+      ${cmpN ? `<span class="badge cmp" title="${cmpN} summarization request${cmpN > 1 ? 's' : ''} attached to this conversation">${ico('download')} ${cmpN}</span>` : ''}
       ${unitFlags.length ? flagBadges(unitFlags) : ''}
       ${sum}
-      ${head.s ? `<span class="logs-link jump-chip" data-action="conv-open" data-session="${esc(head.s)}" data-user="${esc(head.o.client)}" title="open this conversation in the viewer">\u2263 View</span>` : ''}</button>`);
+      ${head.s ? `<span class="logs-link jump-chip" data-action="conv-open" data-session="${esc(head.s)}" data-user="${esc(head.o.client)}" title="open this conversation in the viewer">${ico('list-unordered')} View</span>` : ''}</button>`);
     if (shut) continue;
     const lines = [];
     for (let i = 0; i < asc.length; i++) {
@@ -1437,8 +1438,8 @@ function opCell(b) {
   const r = b.results?.[0];
   if (r) {
     return r.ok
-      ? `<span class="st-ok">✓ ${esc(r.verb.replace(/ing$/, 'ed'))} ${esc(r.model)}</span>`
-      : `<span class="st-bad" title="${esc(r.error)}">✕ ${esc(r.verb)} ${esc(r.model)} failed</span>`;
+      ? `<span class="st-ok">${ico('check')} ${esc(r.verb.replace(/ing$/, 'ed'))} ${esc(r.model)}</span>`
+      : `<span class="st-bad" title="${esc(r.error)}">${ico('x')} ${esc(r.verb)} ${esc(r.model)} failed</span>`;
   }
   return '';
 }
@@ -1466,7 +1467,7 @@ function renderBackends(st) {
     const loaded = new Set(b.models_loaded);
     const hiddenHere = new Set(b.models_hidden);
     let html = `<tr class="bk-row ${open ? 'open' : ''}" data-action="toggle-backend" data-url="${esc(b.url)}">
-      <td><span class="caret">${open ? '▾' : '▸'}</span><span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.url, true)}${b.disabled ? ' <span class="Label">disabled</span>' : ''}${c?.removed ? ' <span class="Label">removed — gone after a restart</span>' : ''}${noText}</td>
+      <td><span class="caret">${ico(open ? 'chevron-down' : 'chevron-right')}</span><span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.url, true)}${b.disabled ? ' <span class="Label">disabled</span>' : ''}${c?.removed ? ' <span class="Label">removed — gone after a restart</span>' : ''}${noText}</td>
       <td>${typeBadge(b.api_type)}</td>
       <td class="num" title="${b.max_detected ? `${b.max} slots reported by the backend` : `${b.max} = settings.max_concurrent_per_backend`}">${b.active}/${b.max}<span class="meter"><i style="width:${pct}%"></i></span></td>
       <td class="num">${fmtNum(b.processed)}</td>
@@ -1527,7 +1528,7 @@ const NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 /** Badges after an id: kind, priority, and block state. */
 function idBadges(id, { registered, disabled, blocked }, st, compact = false) {
   let h = '';
-  if (registered) h += ` <span class="Label Label--accent" title="Registered client: authenticates with its API keys">${compact ? '⚿' : '⚿ registered'}</span>`;
+  if (registered) h += ` <span class="Label Label--accent" title="Registered client: authenticates with its API keys">${ico('key')}${compact ? '' : ' registered'}</span>`;
   else if (id.startsWith('unverified:')) h += ' <span class="Label Label--attention" title="A keyless request claimed a registered name">unverified</span>';
   if (disabled) h += ' <span class="Label Label--danger">disabled</span>';
   else if (blocked) h += ' <span class="Label Label--danger">blocked</span>';
@@ -1628,7 +1629,7 @@ function clientRow(r, st) {
          : `<button class="btn btn-sm btn-danger" data-action="user" data-op="block" data-id="${id}" title="Block this id">Block</button>`}
        ${ipBtn}`;
   return `<tr class="clickable ${open ? 'open' : ''}" data-action="toggle-keys" data-name="${id}">
-      <td><span class="caret">${c ? (open ? '▾' : '▸') : ''}</span>
+      <td><span class="caret">${c ? ico(open ? 'chevron-down' : 'chevron-right') : ''}</span>
         <span class="client-name"><span class="mono">${id}</span>${idBadges(r.id, rowFlags(r), st, true)}
         ${c?.redact_log ? REDACT_BADGE : ''}</span>
         <div class="client-sub trunc">${sub}</div></td>
@@ -1656,8 +1657,8 @@ function keyRows(r) {
     const word = k.label ? esc(k.label) : '<span class="dim">no label</span>';
     return `<tr class="key-row">
       <td class="keycell" colspan="5"><span class="keyval">${esc(shown ? k.key : maskKey(k.key))}</span>
-        <button class="btn btn-sm btn-icon" data-action="reveal" data-id="${kid}" title="${shown ? 'Hide' : 'Show'} the key" aria-label="${shown ? 'Hide' : 'Show'} the key">${shown ? '◉' : '👁'}</button>
-        <button class="btn btn-sm btn-icon" data-action="copy-key" data-id="${kid}" title="Copy the key" aria-label="Copy the key">⧉</button>
+        <button class="btn btn-sm btn-icon" data-action="reveal" data-id="${kid}" title="${shown ? 'Hide' : 'Show'} the key" aria-label="${shown ? 'Hide' : 'Show'} the key">${ico(shown ? 'eye' : 'eye-closed')}</button>
+        <button class="btn btn-sm btn-icon" data-action="copy-key" data-id="${kid}" title="Copy the key" aria-label="Copy the key">${ico('copy')}</button>
         <b>${word}</b>${k.redact_log ? ' ' + REDACT_BADGE : ''}
         <div class="client-sub">created ${fmtDate(k.created_at_ms)} · last used ${fmtAgo(k.last_used_ms)}</div></td>
       <td class="actions"><span class="btn-group">
@@ -2092,7 +2093,7 @@ function renderUsage() {
   usSelect('model', 'All models');
   usSelect('backend', 'All backends');
   setHTML($('#us-chips'), US_DIMS.filter(d => S.us[d]).map(d =>
-    `<span class="chip on us-chip" data-us-dim="${d}" title="Clear this filter">${usCap(US_DIM_LABEL[d])}: ${esc(usShort(S.us[d]))} ✕</span>`).join(''));
+    `<span class="chip on us-chip" data-us-dim="${d}" title="Clear this filter">${usCap(US_DIM_LABEL[d])}: ${esc(usShort(S.us[d]))} ${ico('x')}</span>`).join(''));
   setHTML($('#us-hint'), usHint());
   setHTML($('#us-sum-h'), esc(usTitle()));
   // A split chart draws the newest days only, so its title names what it drew.
@@ -2194,7 +2195,7 @@ const flagTitle = f => [
   f.bad ? 'confirmed' : 'watch',
 ].filter(Boolean).join(' · ');
 const flagBadges = flags => (flags || []).map(f =>
-  `<span class="Label ${f.bad ? 'Label--danger' : 'Label--attention'}" title="${esc(flagTitle(f))}">⚑ ${esc(f.kind)}</span>`).join(' ');
+  `<span class="Label ${f.bad ? 'Label--danger' : 'Label--attention'}" title="${esc(flagTitle(f))}">${ico('flag')} ${esc(f.kind)}</span>`).join(' ');
 /** Dedupe by (kind, severity) and sort worst-first — the view of many turns'
  *  flags a conversation row or an Activity header needs. */
 const mergeFlags = list => {
@@ -2321,7 +2322,7 @@ function convSegs(g) {
     + ` <span class="rl out${g.errors ? ' err' : ''}"><span class="ar">\u2190</span>${outPart}</span>`
     + (g.flags && g.flags.length ? ` ${flagBadges(g.flags)}` : '')
     + (g.waiting ? ' <span class="badge q">waiting</span>' : '')
-    + (g.cmp ? ` <span class="badge cmp" title="${g.cmp} summarization request${g.cmp > 1 ? 's' : ''} in this conversation">⤓ ${g.cmp}</span>` : '')
+    + (g.cmp ? ` <span class="badge cmp" title="${g.cmp} summarization request${g.cmp > 1 ? 's' : ''} in this conversation">${ico('download')} ${g.cmp}</span>` : '')
     + (g.errors ? ` <span class="Label Label--danger">${g.errors} failed</span>` : '')
     + (g.redacted ? ' ' + REDACT_BADGE : '')
     + (captureOff() ? ' ' + NOCAP_BADGE : '');
@@ -2806,7 +2807,7 @@ function lvGap(t, prev) {
   if (!end || t.at_ms - end < LV_IDLE_MS) return '';
   const tools = (t.msgs || []).filter(m => m.name).map(m => m.name);
   const what = tools.length ? `tool ${tools.join(', ')}` : 'agent side';
-  return `<div class="lv-gap"><span class="dot">◌</span>idle ${fmtDur((t.at_ms - end) / 1000)} · ${esc(what)} (${fmtTime(end)} → ${fmtTime(t.at_ms)})</div>`;
+  return `<div class="lv-gap"><span class="dot">${ico('dot')}</span>idle ${fmtDur((t.at_ms - end) / 1000)} · ${esc(what)} (${fmtTime(end)} → ${fmtTime(t.at_ms)})</div>`;
 }
 
 /**
@@ -3117,7 +3118,7 @@ function lvAuditBlock(t) {
   const fl = t.audit || [];
   if (!fl.length) return '';
   return `<div class="audit${fl.every(f => !f.bad) ? ' watch' : ''}">
-    <h4>⚑ Security audit — ${fl.length} flag${fl.length > 1 ? 's' : ''}</h4>
+    <h4>${ico('flag')} Security audit — ${fl.length} flag${fl.length > 1 ? 's' : ''}</h4>
     ${fl.map(f => `<div class="a-row"><b>${esc(f.src)}</b><span>· ${esc(f.kind)} — ${esc(f.by)}${f.category ? `: ${esc(f.category)}` : ''}${f.detail ? ` — ${esc(f.detail)}` : ''}</span>`
       + (f.prob != null ? `<span class="p">${f.prob.toFixed(2)}</span>` : '<span class="p">rule</span>')
       + (f.excerpt ? `<q>“${esc(f.excerpt)}”</q>` : '') + '</div>').join('')}
@@ -3132,7 +3133,7 @@ function lvRunHead(runs, k) {
   const shut = LV.closedRuns.has(k);
   return `<h3 class="run-h" data-action="lv-run" data-run="${k}" role="button" tabindex="0"
     title="a run: the requests between two final answers — #${ri.a}–#${ri.b}${ri.dur ? ` · ${ri.dur}` : ''}; click to ${shut ? 'open' : 'fold'} it">
-    <span class="chev">${shut ? '▸' : '▾'}</span><span>#${ri.a}–#${ri.b}${ri.dur ? ` · ${ri.dur}` : ''}</span>
+    <span class="chev">${ico(shut ? 'chevron-right' : 'chevron-down')}</span><span>#${ri.a}–#${ri.b}${ri.dur ? ` · ${ri.dur}` : ''}</span>
     <span class="pv">${shut && ri.pv ? `<span class="${ri.pv.cls}">${esc(ri.pv.txt)}</span>` : ''}</span>
     ${ri.calls ? `<span class="tb" title="${ri.calls} tool calls across this run">×${ri.calls}</span>` : ''}</h3>`;
 }
@@ -3161,14 +3162,14 @@ function lvTurnHead(t, i) {
       : '<span class="tail"></span>';
   return `<section class="turn${t.rid === LV.rid ? ' active' : ''}${lvProb(t) ? ' prob' : ''}" id="lv-t-${t.rid}" data-rid="${t.rid}">
     <h3 class="turn-h" data-action="lv-toggle" data-rid="${t.rid}" title="expand or collapse this request${t.status != null ? ` · ${t.status}${t.outcome && t.outcome !== 'ok' ? ` ${t.outcome}` : ''}` : ''}">
-      <span class="chev">${LV.open.has(t.rid) ? '▾' : '▸'}</span>
+      <span class="chev">${ico(LV.open.has(t.rid) ? 'chevron-down' : 'chevron-right')}</span>
       <span class="n">#${i + 1}</span>
       <span class="ts"${sp.tip ? ` title="${esc(sp.tip)}"` : ''}>${sp.txt}</span>
       <span>${lvStages(t)}</span>
       ${pv}${tb}
       ${t.redacted ? '<span class="badge warn" title="text not stored for this request — the client\'s X-Redact-Log header or its client, key or backend setting">redacted</span>' : ''}
-      ${t.kind === 'compaction' ? `<span class="badge cmp" title="${t.link ? `summarization request, attached to this conversation by ${esc(t.link)}` : 'summarization request — no conversation was found to attach it to'}">⤓ compaction</span>` : ''}
-      ${t.kind === 'post-compact' ? '<span class="badge cmp" title="the first request after a summarization call: its prefill is cold because the history was rewritten">⤑ post-compaction</span>' : ''}
+      ${t.kind === 'compaction' ? `<span class="badge cmp" title="${t.link ? `summarization request, attached to this conversation by ${esc(t.link)}` : 'summarization request — no conversation was found to attach it to'}">${ico('download')} compaction</span>` : ''}
+      ${t.kind === 'post-compact' ? `<span class="badge cmp" title="the first request after a summarization call: its prefill is cold because the history was rewritten">${ico('history')} post-compaction</span>` : ''}
       ${(t.audit || []).length ? flagBadges(t.audit) : ''}
       ${tail}</h3>`;
 }
@@ -3522,8 +3523,8 @@ function lvDrawRail() {
   const runs = lvRuns();
   const items = [`<div class="lv-rail-h">
     <span class="btn-group">
-      <button class="btn btn-sm" data-action="lv-expand" title="Expand all" aria-label="Expand all">⊞</button>
-      <button class="btn btn-sm" data-action="lv-collapse" title="Collapse all" aria-label="Collapse all">⊟</button>
+      <button class="btn btn-sm btn-icon" data-action="lv-expand" title="Expand all" aria-label="Expand all">${ico('unfold')}</button>
+      <button class="btn btn-sm btn-icon" data-action="lv-collapse" title="Collapse all" aria-label="Collapse all">${ico('fold')}</button>
     </span></div>`];
   let prevRun = -1;
   turns.forEach((t, i) => {
@@ -3548,7 +3549,7 @@ function lvDrawRail() {
           pv: `${ri.dur ? esc(ri.dur) : ''}${shut && ri.pv ? ` · <span class="${ri.pv.cls}">${esc(ri.pv.txt)}</span>` : ''}`,
           tb: ri.calls ? `<span class="tb" title="${ri.calls} tool calls across this run">×${ri.calls}</span>` : '',
           tip: `a run: the requests between two final answers — ${ri.a}–${ri.b}${ri.dur ? ` · ${ri.dur}` : ''}; click to ${shut ? 'open' : 'fold'} it`,
-          caret: shut ? '▸' : '▾', cls: 'run', action: 'lv-run' }));
+          caret: ico(shut ? 'chevron-right' : 'chevron-down'), cls: 'run', action: 'lv-run' }));
       }
       prevRun = rk;
     }
@@ -3560,7 +3561,7 @@ function lvDrawRail() {
       pv: !LV.open.has(t.rid) && (f.pvU || f.pvT) ? `<span class="${f.pvU ? 'u' : 't'}">${esc(f.pvU || f.pvT)}</span>` : '',
       snip: `→ ${t.req?.bytes != null ? fmtBytes(t.req.bytes) : '…'} · ← ${lvFinish(t)}`,
       tb: f.tCalls ? `<span class="tb${f.tBad ? ' bad' : ''}" title="${f.tCalls} ${f.tCalls === 1 ? 'tool call' : 'tool calls'} in this request${f.tBad ? ' — a result reported a non-zero exit code' : ''}">×${f.tCalls}</span>` : '',
-      cls: 'turn', caret: LV.open.has(t.rid) ? '▾' : '▸',
+      cls: 'turn', caret: ico(LV.open.has(t.rid) ? 'chevron-down' : 'chevron-right'),
       tip: `arrived ${fmtTime(t.at_ms)}${i ? ` · a moment: ${fmtDur((t.at_ms - turns[0].at_ms) / 1000)} after the conversation began` : ''}`
         + `${prev ? ` · ${fmtDur((t.at_ms - prev.at_ms) / 1000)} after request ${i}` : ''}`
         + `${t.status != null ? ` · ${t.status}${t.outcome && t.outcome !== 'ok' ? ` ${t.outcome}` : ''}` : ''}`,
@@ -3711,7 +3712,7 @@ function msgBlock(m, toolNames, id, cls = '') {
   // line so the transcript opens on what the conversation said, not on the
   // harness prompt every request repeats.
   const shut = id ? (LV.msgFold.has(id) ? LV.msgFold.get(id) : role === 'system' || role === 'developer') : false;
-  let html = `<div class="msg ${ROLE_CLS[role] || 'user'}${cls}${shut ? ' fold' : ''}"${id ? ` id="${id}"` : ''}><span class="role"${id ? ` data-action="msg-fold" data-key="${id}" title="click to ${shut ? 'open' : 'fold'} this message"` : ''}>${shut ? '▸' : '▾'} ${label}`;
+  let html = `<div class="msg ${ROLE_CLS[role] || 'user'}${cls}${shut ? ' fold' : ''}"${id ? ` id="${id}"` : ''}><span class="role"${id ? ` data-action="msg-fold" data-key="${id}" title="click to ${shut ? 'open' : 'fold'} this message"` : ''}>${ico(shut ? 'chevron-right' : 'chevron-down')} ${label}`;
   if (shut) return html + `<span class="mf-pv">${esc(lvSnip(m))}</span></span></div>`;
   html += '</span>';
   html += thinkBlock(m.reasoning_content || m.reasoning || '');
@@ -3810,7 +3811,7 @@ function groupStream(text, rid) {
   const id = rid != null ? `lv-s-${rid}` : undefined;
   const shut = id ? LV.msgFold.get(id) === true : false;
   let h = `<div class="msg asst${shut ? ' fold' : ''}"${id ? ` id="${id}"` : ''}>`
-    + `<span class="role"${id ? ` data-action="msg-fold" data-key="${id}" title="click to ${shut ? 'open' : 'fold'} this reply"` : ''}>${shut ? '▸' : '▾'} ASST`;
+    + `<span class="role"${id ? ` data-action="msg-fold" data-key="${id}" title="click to ${shut ? 'open' : 'fold'} this reply"` : ''}>${ico(shut ? 'chevron-right' : 'chevron-down')} ASST`;
   if (shut)
     return h + `<span class="mf-pv">${esc(lvWords(st.text) || '…')}</span></span></div>` + footDiv;
   return h + '</span>' + thinkBlock(st.think)
@@ -3892,8 +3893,8 @@ function rvVisible() {
 function rvAutoBadges(r) {
   if (!r.auto) return '';
   const bits = [`<span class="Label Label--accent">auto · ${esc(r.rule_name || '?')}</span>`];
-  if (r.status === 'done' && r.attention === true) bits.push('<span class="badge warn">⚠ needs attention</span>');
-  if (r.status === 'done' && r.attention === false) bits.push('<span class="Label Label--success">✓ nothing flagged</span>');
+  if (r.status === 'done' && r.attention === true) bits.push(`<span class="badge warn">${ico('alert')} needs attention</span>`);
+  if (r.status === 'done' && r.attention === false) bits.push(`<span class="Label Label--success">${ico('check')} nothing flagged</span>`);
   return bits.join(' ');
 }
 
@@ -3935,7 +3936,7 @@ function renderReviews() {
         ${rvAutoBadges(r) ? `<span class="rv-sub rv-auto">${rvAutoBadges(r)}</span>` : ''}
         <span class="rv-sub dim">${rvMeta(r)}</span>
       </button>`).join('')}</div>`
-    : `<div class="empty">${S.reviews.length ? 'No review matches the filter.' : 'No reviews yet. Open a conversation from the Logs page and press <b>✎ Review</b>.'}</div>`);
+    : `<div class="empty">${S.reviews.length ? 'No review matches the filter.' : `No reviews yet. Open a conversation from the Logs page and press <b>${ico('pencil')} Review</b>.`}</div>`);
   renderReviewDetail(rows.find(r => r.id === S.reviewSel));
 }
 
@@ -3950,7 +3951,7 @@ function rvAutoNotes(r) {
   const quiet = S.autoRules?.find(x => x.id === r.rule_id)?.cooldown_mins;
   const rule = `<p class="hint rv-rule">auto · <b>${esc(r.rule_name || '?')}</b> — reviewed ${r.parts?.length > 1 ? 'the batch' : 'the conversation'} whole${quiet ? ` after ${quiet} min of quiet` : ''}.</p>`;
   if (!done) return rule;
-  if (r.attention === true) return `<div class="note warn-note rv-verdict">⚠ ${esc(r.attention_note || 'flagged by the review')}</div>${rule}`;
+  if (r.attention === true) return `<div class="note warn-note rv-verdict">${ico('alert')} ${esc(r.attention_note || 'flagged by the review')}</div>${rule}`;
   if (r.attention === false) return `<p class="hint rv-clear">Nothing was flagged.${r.attention_note ? ` ${esc(r.attention_note)}` : ''}</p>${rule}`;
   return rule;
 }
@@ -4102,12 +4103,12 @@ function knownModels() {
 /** The viewer's Review button says how many reviews its conversation has. */
 async function lvReviewCount(key) {
   const btn = $('#lv-review');
-  btn.textContent = '✎ Review';
+  btn.innerHTML = `${ico('pencil')} Review`;
   if (!key || String(key).startsWith('ctl:')) { btn.disabled = true; return; }
   btn.disabled = false;
   try {
     const r = await api('GET', `reviews?conv=${encodeURIComponent(key)}`);
-    if (LV.conv?.key === key && r.reviews.length) btn.textContent = `✎ Review (${r.reviews.length})`;
+    if (LV.conv?.key === key && r.reviews.length) btn.innerHTML = `${ico('pencil')} Review (${r.reviews.length})`;
   } catch { /* the button works without its count */ }
 }
 
@@ -4450,7 +4451,7 @@ function setControl(f) {
         <input class="form-control" data-alias="k" value="${esc(a)}" placeholder="${i === rows.length - 1 ? 'new alias' : ''}" aria-label="Alias" autocomplete="off" spellcheck="false" ${dis}>
         <span class="dim">→</span>
         <input class="form-control" data-alias="v" value="${esc(t)}" list="dl-set-models" placeholder="${i === rows.length - 1 ? 'model' : ''}" aria-label="Model" autocomplete="off" spellcheck="false" ${dis}>
-        ${a ? `<button type="button" class="btn btn-sm" data-action="alias-remove" data-alias-key="${esc(a)}" aria-label="Remove alias ${esc(a)}" ${dis}>✕</button>` : '<span></span>'}
+        ${a ? `<button type="button" class="btn btn-sm" data-action="alias-remove" data-alias-key="${esc(a)}" aria-label="Remove alias ${esc(a)}" ${dis}>${ico('x')}</button>` : '<span></span>'}
       </div>`).join('')}</div>`;
   }
   const shown = v == null ? '' : (m.scale ? +(v / m.scale).toFixed(2) : v);
@@ -4510,7 +4511,7 @@ function fillAuditState() {
   const el = $('#audit-state');
   if (!el || !S.auditState) return;
   const a = S.auditState;
-  el.innerHTML = `<span class="${a.backend_online ? 'st-ok' : 'st-bad'}">● ${esc(a.mode)}</span> <span class="dim">backend</span> ${esc(a.backend)} · queue ${a.queue}/${a.queue_max}`
+  el.innerHTML = `<span class="${a.backend_online ? 'st-ok' : 'st-bad'}">${ico('dot-fill', 'octi-dot')} ${esc(a.mode)}</span> <span class="dim">backend</span> ${esc(a.backend)} · queue ${a.queue}/${a.queue_max}`
     + (a.dropped ? ` · <span class="st-warn">${fmtNum(a.dropped)} dropped</span>` : ' · dropped 0');
 }
 
@@ -4634,8 +4635,8 @@ async function testBackend() {
     if (form.token.value) body.token = form.token.value;
     const r = await api('POST', 'settings/backends/test', body);
     out.innerHTML = r.online
-      ? `<span class="st-ok">✓ ${esc(r.api_type)}</span>${r.slots ? ` · ${r.slots} slots` : ''} · ${r.model_count} model${r.model_count === 1 ? '' : 's'}${r.models.length ? `: ${esc(r.models.slice(0, 4).join(', '))}${r.model_count > 4 ? ', …' : ''}` : ''}`
-      : '<span class="st-bad">✕ No answer from that address</span>';
+      ? `<span class="st-ok">${ico('check')} ${esc(r.api_type)}</span>${r.slots ? ` · ${r.slots} slots` : ''} · ${r.model_count} model${r.model_count === 1 ? '' : 's'}${r.models.length ? `: ${esc(r.models.slice(0, 4).join(', '))}${r.model_count > 4 ? ', …' : ''}` : ''}`
+      : `<span class="st-bad">${ico('x')} No answer from that address</span>`;
   } catch (e) {
     out.innerHTML = `<span class="st-bad">${esc(e.message)}</span>`;
   }
@@ -5280,6 +5281,9 @@ function route() {
 window.addEventListener('hashchange', route);
 
 function start() {
+  // Octicons: turn the `data-i` placeholders of index.html into SVGs once,
+  // before the first render replaces the dynamic areas.
+  window.hydrateIcons();
   if (!DEMO) {
     api('GET', 'me').then(d => { $('#whoami').textContent = d.user ? `Signed in as ${d.user}` : ''; }).catch(() => {});
   }
