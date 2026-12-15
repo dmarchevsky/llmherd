@@ -527,6 +527,7 @@ pre.content {
   .toolbar { width: 100%; }
   #log-filter { width: auto; flex: 1 1 100%; }
 
+  .table-striped > tbody > tr > td { background-color: transparent; } /* card layout: no stripes */
   /* Tables become stacked cards: the first cell is the title, every other
      cell is "label ........ value" (labels come from data-label). */
   .Box table, .Box tbody, .Box tr, .Box td { display: block; width: 100%; }
@@ -1209,8 +1210,8 @@ dialog label.inc input, label.inc input { display: inline-block; width: auto; ma
 .msg details > summary::before { content: ""; width: 10px; height: 10px; flex: none;
   /* The chevron-right Octicon drawn through a mask, so it inherits the summary's colour
      and needs no font. */ background: var(--fgColor-disabled);
-  -webkit-mask: url("'+uri+"') no-repeat center / contain;
-  mask: url("'+uri+"') no-repeat center / contain; }
+  -webkit-mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2016%2016%27%3E%3Cpath%20d%3D%27M6.22%203.22a.75.75%200%200%201%201.06%200l4.25%204.25a.75.75%200%200%201%200%201.06l-4.25%204.25a.751.751%200%200%201-1.042-.018.751.751%200%200%201-.018-1.042L9.94%208%206.22%204.28a.75.75%200%200%201%200-1.06Z%27%2F%3E%3C%2Fsvg%3E") no-repeat center / contain;
+  mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2016%2016%27%3E%3Cpath%20d%3D%27M6.22%203.22a.75.75%200%200%201%201.06%200l4.25%204.25a.75.75%200%200%201%200%201.06l-4.25%204.25a.751.751%200%200%201-1.042-.018.751.751%200%200%201-.018-1.042L9.94%208%206.22%204.28a.75.75%200%200%201%200-1.06Z%27%2F%3E%3C%2Fsvg%3E") no-repeat center / contain; }
 .msg details[open] > summary::before { transform: rotate(90deg); }
 .msg details[open] > summary { border-bottom: 1px dashed var(--borderColor-default); }
 .msg details .mtext { color: var(--fgColor-muted); }
@@ -1365,3 +1366,11 @@ dialog label:not(.check) textarea { display: block; width: 100%; margin-top: 5px
 /* Per-row Delete is a quiet button; the two-click confirm is where it turns red. */
 #dlg-prompts .rp-row .btn-danger { background: var(--bgColor-default); border-color: var(--borderColor-default); color: var(--fgColor-danger); }
 #dlg-prompts .rp-row .btn-danger:disabled { opacity: .45; cursor: default; }
+
+/* Primer's vendored .form-select bakes its dropdown arrow as a #586069 SVG;
+   on the dark canvas that reads too faint, so the dark themes ride it with
+   Primer's own dark arrow tone (#b1bac4). */
+@media (prefers-color-scheme: dark) {
+  html[data-color-mode="auto"] .form-select { background-image: url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0nMTYnIGhlaWdodD0nMTYnIHZpZXdCb3g9JzAgMCAxNiAxNicgZmlsbD0nI2IxYmFjNCcgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJz48cGF0aCBkPSdNNC40MjcgNi40MjdsMy4zOTYgMy4zOTZhLjI1LjI1IDAgMDAuMzU0IDBsMy4zOTYtMy4zOTZBLjI1LjI1IDAgMTExMS4wMjIgN2wtMy4wMTUgMy4wMTUtMy4wMTQtMy4wMTVBLjI1LjI1IDAgMDE0LjQyNyA2LjQyN3onLz48L3N2Zz4="); }
+}
+html[data-color-mode="dark"] .form-select { background-image: url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0nMTYnIGhlaWdodD0nMTYnIHZpZXdCb3g9JzAgMCAxNiAxNicgZmlsbD0nI2IxYmFjNCcgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJz48cGF0aCBkPSdNNC40MjcgNi40MjdsMy4zOTYgMy4zOTZhLjI1LjI1IDAgMDAuMzU0IDBsMy4zOTYtMy4zOTZBLjI1LjI1IDAgMTExMS4wMjIgN2wtMy4wMTUgMy4wMTUtMy4wMTQtMy4wMTVBLjI1LjI1IDAgMDE0LjQyNyA2LjQyN3onLz48L3N2Zz4="); }

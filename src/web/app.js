@@ -3861,7 +3861,7 @@ const RV_STATUS = {
 };
 
 function rvBadge(status) {
-  const [cls, text] = RV_STATUS[status] || ['', status];
+  const [cls, text] = RV_STATUS[status] || ['badge', status];
   return `<span class="${cls}">${esc(text)}</span>`;
 }
 
@@ -3983,7 +3983,7 @@ function renderReviewDetail(row) {
   const open = r.status === 'queued' || r.status === 'running';
   const tools = [
     `<button class="btn btn-sm" data-action="rv-open" data-key="${esc(r.conv_key)}">Open conversation</button>`,
-    r.status === 'queued' ? `<button class="btn btn-sm btn-primary" data-action="rv-run" data-id="${esc(r.id)}" title="start now on any backend with the model, beside users' requests — skips the quiet time"${r.run_now ? ' disabled' : ''}>▶ Run now</button>` : '',
+    r.status === 'queued' ? `<button class="btn btn-sm btn-primary" data-action="rv-run" data-id="${esc(r.id)}" title="start now on any backend with the model, beside users' requests — skips the quiet time"${r.run_now ? ' disabled' : ''}>${ico('play')} Run now</button>` : '',
     open ? `<button class="btn btn-sm" data-action="rv-cancel" data-id="${esc(r.id)}">Cancel</button>` : '',
     r.status === 'done' ? `<button class="btn btn-sm" data-action="rv-retry" data-id="${esc(r.id)}" title="review the conversation again, as it is now, with the same prompt and model">Re-run</button>` : '',
     r.status === 'failed' || r.status === 'cancelled' ? `<button class="btn btn-sm" data-action="rv-retry" data-id="${esc(r.id)}">Retry</button>` : '',

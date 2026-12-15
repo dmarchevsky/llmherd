@@ -2,7 +2,7 @@
 # Regenerate the vendored dashboard assets (committed; the proxy serves them,
 # so the app itself needs no build step and loads nothing from the internet):
 #   src/web/vendor/primer.css  Primer Product UI component CSS + colour tokens
-#   src/web/icons.js           Octicon path data for the icons in use
+#   src/web/vendor/icons.js          Octicon path data for the icons in use
 #
 # Run from anywhere; requires node + npm only to regenerate:
 #   tools/vendor_primer.sh

@@ -4,7 +4,6 @@
 
 (() => {
   // Octicons: fill the `data-i` placeholders this page's markup carries.
-  window.hydrateIcons();
   const form = document.getElementById('login-form');
   const err = document.getElementById('login-error');
   const submit = document.getElementById('login-submit');
