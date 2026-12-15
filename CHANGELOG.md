@@ -16,6 +16,14 @@ Entries before the rename keep the names that were current at the time.
 
 ### Breaking
 
+- **VIP and boost are removed.** The scheduler board is now `top` sessions,
+  fair-share rotation, then the `low` tail. The dashboard loses the VIP and
+  Boost buttons, badges and status chips; `users/<id>/vip` and
+  `users/<id>/boost` answer 404; the status JSON drops `vip` and `boost`;
+  `llmherd_client_info` loses the `vip` and `boost` labels; and `vip:` or
+  `boost:` left in `clients.yaml` is ignored and removed on the next save.
+  Per-conversation `X-Session-Priority` (`top`/`high`/`low`) and the operator
+  session pin remain for raising individual conversations.
 - **Prometheus metrics are `llmherd_*`** instead of `ollamamq_*`. Dashboards,
   recording rules and alerts need a find-and-replace.
 - **The image and binary names changed.** `ghcr.io/dmarchevsky/ollamamq` gets no
