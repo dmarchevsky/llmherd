@@ -21,9 +21,13 @@ let out = `/* ${header} */\n`;
 out += "const ICO=(function(){const P={\n";
 for (const n of NAMES) {
   const svg = fs.readFileSync(`${svgDir}/${n}-16.svg`, "utf8");
-  const d = svg.match(/d="([^"]+)"/);
-  if (!d) throw new Error(`no path data for ${n}`);
-  out += `  ${JSON.stringify(n)}: ${JSON.stringify(d[1])},\n`;
+  // Some octicons are several <path> elements (copy = two sheets). An SVG path
+  // may hold many subpaths, so join them — taking only the first drew half an
+  // icon (the copy-key button showed a bare corner).
+  const ds = [...svg.matchAll(/d="([^"]+)"/g)].map(m => m[1]);
+  if (!ds.length) throw new Error(`no path data for ${n}`);
+  const d = ds.join(" ");
+  out += `  ${JSON.stringify(n)}: ${JSON.stringify(d)},\n`;
 }
 out += `};
 function ico(name, cls) {

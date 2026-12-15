@@ -162,7 +162,6 @@
             <label><input type="radio" name="client-filter" value="registered"><span>Registered</span></label>
             <label><input type="radio" name="client-filter" value="unregistered"><span>Unregistered</span></label>
           </div>
-          <label class="check" id="autopin-wrap"><input type="checkbox" id="client-autopin"> Label autopin</label>
           <button class="btn" id="client-expand" data-action="expand-clients">Expand all</button>
           <button class="btn btn-primary" data-action="new-client">+ New client</button>
         </div>
@@ -176,8 +175,13 @@
       <div class="Box" id="client-list"></div>
       <div class="section-h blocked-h"><h2>Blocked</h2><span class="Counter" id="blocked-count" hidden></span></div>
       <div class="grid2">
-        <div class="Box bx-pad"><div class="Box-header"><h2>Blocked ids</h2></div><div id="blocked-users"></div></div>
-        <div class="Box bx-pad"><div class="Box-header"><h2>IP addresses</h2></div><div id="blocked-ips"></div></div>
+        <div class="Box bx-pad"><div class="Box-header"><h2>Blocked IDs</h2></div><div id="blocked-users"></div></div>
+        <div class="Box bx-pad"><div class="Box-header"><h2>Blocked IP addresses</h2></div><div id="blocked-ips"></div></div>
+      </div>
+      <div class="section-h"><h2>Settings</h2></div>
+      <div class="Box bx-pad">
+        <label class="check" id="autopin-wrap"><input type="checkbox" id="client-autopin"> Label autopin</label>
+        <div class="client-sub" style="margin-top:6px">A key no client owns that reads <code>&lt;client&gt;:&lt;label&gt;</code> enrols itself as that client's key with that label, so devices enrol their own keys. On, anyone who knows a client name can get a key; off, only keys given out here are known.</div>
       </div>
     </section>
 

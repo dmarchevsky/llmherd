@@ -1579,8 +1579,8 @@ function renderClients(st) {
   }
   const anyOpen = rows.some(r => S.openClients.has(r.id));
   $('#client-expand').textContent = anyOpen ? 'Collapse all' : 'Expand all';
-  // The autopin switch lives here: the setting is about client keys, and this
-  // is where keys are handed out. The field travels with the settings payload.
+  // The autopin switch lives in the page's Settings section: the setting is
+  // about client keys, and this is where keys are handed out. The field travels with the settings payload.
   const f = setField('label_autopin');
   const ap = $('#client-autopin');
   ap.checked = f ? !!f.value : false;
@@ -1685,7 +1685,7 @@ function renderBlocked(st) {
     ${[...items].sort().map(v => `<tr><td class="mono">${esc(v)}</td>
       <td class="actions"><button class="btn btn-sm" data-action="unblock" data-kind="${kind}" data-value="${esc(v)}">${label}</button></td></tr>`).join('')}
     </table>` : `<div class="empty">${empty}</div>`;
-  setHTML($('#blocked-users'), tbl(st.blocked.users, 'user', 'Unblock', 'No blocked ids'));
+  setHTML($('#blocked-users'), tbl(st.blocked.users, 'user', 'Unblock', 'No blocked IDs'));
   setHTML($('#blocked-ips'), tbl(st.blocked.ips, 'ip', 'Unblock', 'No blocked IP addresses'));
 }
 
