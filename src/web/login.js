@@ -3,6 +3,7 @@
 'use strict';
 
 (() => {
+  // Octicons: fill the `data-i` placeholders this page's markup carries.
   const form = document.getElementById('login-form');
   const err = document.getElementById('login-error');
   const submit = document.getElementById('login-submit');

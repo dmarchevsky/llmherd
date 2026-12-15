@@ -18,6 +18,15 @@ Entries before the rename keep the names that were current at the time.
 
 ### Changed
 
+- **The dashboard wears Primer.** Shared components (buttons, forms, boxes,
+  tables, labels, counters, toasts) render with Primer Product UI styles;
+  light and dark follow the system through Primer colour modes; every icon is
+  an inline Octicon SVG, so no interface glyph depends on a system font.
+  The Primer stylesheet, colour tokens and icon set are vendored into the
+  binary (~750 KB; `tools/vendor_primer.sh` regenerates them from pinned
+  packages) — the dashboard loads nothing from the internet. The herd
+  illustration is now the sidebar brand, the tab icon and the home-screen
+  icon. See [Web UI](docs/web-ui.md#look-and-feel).
 - **ollamaMQ is now llmherd.** The project, crate, binary (`llmherd`), Docker
   image (`ghcr.io/dmarchevsky/llmherd`), systemd unit (`llmherd.service`) and
   web UI are renamed. The new logo is used in the README and as the dashboard's
