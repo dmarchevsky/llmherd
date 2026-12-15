@@ -46,6 +46,7 @@ const PRIMER_CSS: &str = include_str!("web/vendor/primer.css");
 const ICONS_JS: &str = include_str!("web/vendor/icons.js");
 const FAVICON_PNG: &[u8] = include_bytes!("web/favicon.png");
 const APPLE_TOUCH_ICON: &[u8] = include_bytes!("web/apple-touch-icon.png");
+const LOGO_PNG: &[u8] = include_bytes!("web/logo.png");
 
 /// Reachable without signing in: the login page and what it needs.
 const PUBLIC_PATHS: &[&str] = &[
@@ -304,6 +305,10 @@ pub fn router_with_state(auth: Arc<AuthState>) -> Router<Arc<AppState>> {
         .route(
             "/ui/apple-touch-icon.png",
             get(|| async { icon(APPLE_TOUCH_ICON, "image/png") }),
+        )
+        .route(
+            "/ui/logo.png",
+            get(|| async { icon(LOGO_PNG, "image/png") }),
         )
         .route(
             "/ui/login.js",
