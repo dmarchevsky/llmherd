@@ -58,6 +58,7 @@ const PUBLIC_PATHS: &[&str] = &[
     "/ui/icons.js",
     "/ui/favicon.png",
     "/ui/apple-touch-icon.png",
+    "/ui/logo.png",
     "/ui/api/login",
     "/ui/api/logout",
 ];
@@ -3465,7 +3466,8 @@ mod tests {
         assert!(res.headers().get(header::CONTENT_SECURITY_POLICY).is_some());
         assert!(res.text().await.unwrap().contains("Sign in"));
         for asset in
-            ["login.js", "app.css", "primer.css", "icons.js", "favicon.png", "apple-touch-icon.png"]
+            ["login.js", "app.css", "primer.css", "icons.js", "favicon.png", "apple-touch-icon.png",
+             "logo.png"]
         {
             let res = c.get(format!("{base}/ui/{asset}")).send().await.unwrap();
             assert_eq!(res.status(), StatusCode::OK, "{asset}");
