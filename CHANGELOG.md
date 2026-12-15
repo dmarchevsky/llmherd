@@ -6,6 +6,16 @@ Entries before the rename keep the names that were current at the time.
 
 ## Unreleased
 
+### Added
+
+- **Label autopin** (`settings.label_autopin`, off by default; the **Label
+  autopin** switch on the Clients page): a presented key that no client owns
+  and reads `<client>:<label>` — an enabled client's name, a colon, a label —
+  becomes that client's key with that label, saved to `clients.yaml` at once,
+  so devices enrol their own labelled keys. An owned key is never
+  reinterpreted; a disabled client is never enrolled. On, a client name is
+  the only secret; keep it off where names are public.
+
 ### Changed
 
 - **ollamaMQ is now llmherd.** The project, crate, binary (`llmherd`), Docker
