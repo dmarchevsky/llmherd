@@ -64,8 +64,6 @@
 
   const state = {
     version: '0.8.1',
-    vip: 'openwebui',
-    boost: null,
     blocked: { users: ['ip-192.168.6.77'], ips: ['192.168.6.77', '10.8.0.14'], clients: ['old-intern'] },
   };
 
@@ -358,7 +356,7 @@
   const NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
   const isClient = (id) => clients.some(c => c.name === id);
-  const clientList = () => clients.map(c => ({ ...c, vip: state.vip === c.name, boost: state.boost === c.name }));
+  const clientList = () => clients.map(c => ({ ...c }));
   // Mirror the server: a client's block state is its disabled flag.
   const syncDisabled = () => {
     state.blocked.clients = clients.filter(c => c.disabled).map(c => c.name);
@@ -1182,8 +1180,6 @@ Success — the fix is right and verified; two small inefficiencies.`;
       if (method === 'POST' && seg[0] === 'users') {
         const [, id, op] = seg;
         const u = users.find(x => x.id === id);
-        if (op === 'vip') { state.vip = state.vip === id ? null : id; if (state.boost === id) state.boost = null; }
-        if (op === 'boost') { state.boost = state.boost === id ? null : id; if (state.vip === id) state.vip = null; }
         if (op === 'block') {
           if (isClient(id)) { findClient(id).disabled = true; syncDisabled(); }
           else { u.blocked = true; state.blocked.users.push(id); }
@@ -1229,8 +1225,6 @@ Success — the fix is right and verified; two small inefficiencies.`;
         if (method === 'DELETE') {
           clients.splice(clients.indexOf(c), 1);
           users.forEach(u => { if (u.id === c.name) u.registered = false; });
-          if (state.vip === c.name) state.vip = null;
-          if (state.boost === c.name) state.boost = null;
           syncDisabled();
           return delay({});
         }
@@ -1240,8 +1234,6 @@ Success — the fix is right and verified; two small inefficiencies.`;
             if (clients.some(x => x.name === body.name)) err(`client '${body.name}' already exists`);
             // The server moves live state to the new name.
             users.forEach(u => { if (u.id === c.name) u.id = body.name; });
-            if (state.vip === c.name) state.vip = body.name;
-            if (state.boost === c.name) state.boost = body.name;
             c.name = body.name;
           }
           if (body.note !== undefined) c.note = body.note;

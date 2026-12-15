@@ -83,13 +83,6 @@ pub struct Client {
     pub note: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
-    /// Scheduling priority that survives restarts: at most one client is
-    /// VIP and at most one is boosted (mirrors `AppState::vip_user` /
-    /// `boost_user`, which the scheduler reads).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub vip: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub boost: bool,
     /// Log entries stay, but no request/response body text is stored for
     /// requests this client sends (and none for its keys' requests either — a
     /// key can only turn capture off, never re-enable it).
@@ -121,8 +114,6 @@ pub struct ClientView {
     pub name: String,
     pub note: String,
     pub disabled: bool,
-    pub vip: bool,
-    pub boost: bool,
     pub redact_log: bool,
     pub created_at_ms: u64,
     pub keys: Vec<KeyView>,
@@ -305,8 +296,6 @@ impl ClientStore {
                 name: c.name.clone(),
                 note: c.note.clone(),
                 disabled: c.disabled,
-                vip: c.vip,
-                boost: c.boost,
                 redact_log: c.redact_log,
                 created_at_ms: c.created_at_ms,
                 keys: c
@@ -354,32 +343,6 @@ impl ClientStore {
         )
     }
 
-    /// The persisted (VIP, boost) clients.
-    pub fn priority(&self) -> (Option<String>, Option<String>) {
-        let pick =
-            |f: fn(&Client) -> bool| self.clients.iter().find(|c| f(c)).map(|c| c.name.clone());
-        (pick(|c| c.vip), pick(|c| c.boost))
-    }
-
-    /// Record which clients hold VIP and boost (`None`, or a name that is not
-    /// a registered client, clears the flag everywhere). Writes only when
-    /// something changed.
-    pub fn set_priority(
-        &mut self,
-        vip: Option<&str>,
-        boost: Option<&str>,
-    ) -> Result<(), StoreError> {
-        let mut next = self.clients.clone();
-        for c in &mut next {
-            c.vip = vip == Some(c.name.as_str());
-            c.boost = boost == Some(c.name.as_str());
-        }
-        if next == self.clients {
-            return Ok(());
-        }
-        self.commit(next)
-    }
-
     pub fn create_client(&mut self, name: &str, note: &str) -> Result<(), StoreError> {
         let name = name.trim();
         validate_name(name)?;
@@ -394,8 +357,6 @@ impl ClientStore {
             note: clip(note),
             disabled: false,
             redact_log: false,
-            vip: false,
-            boost: false,
             created_at_ms: now_ms(),
             keys: Vec::new(),
         });
@@ -762,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn registration_disable_and_priority() {
+    fn registration_and_disable() {
         let mut s = store_with("alice", "alice-key-123");
         s.create_client("bob", "").unwrap();
         assert!(s.is_registered("alice") && !s.is_registered("carol"));
@@ -770,14 +731,25 @@ mod tests {
         s.set_disabled("alice", true).unwrap();
         assert!(s.is_disabled("alice"));
         assert_eq!(s.disabled_names(), vec!["alice".to_string()]);
+    }
 
-        s.set_priority(Some("bob"), Some("alice")).unwrap();
-        assert_eq!(s.priority(), (Some("bob".into()), Some("alice".into())));
-        // An unregistered name clears the flag rather than failing.
-        s.set_priority(Some("carol"), None).unwrap();
-        assert_eq!(s.priority(), (None, None));
-        let v = s.list();
-        assert!(v.iter().all(|c| !c.vip && !c.boost));
+    #[test]
+    fn legacy_priority_flags_load_and_are_dropped() {
+        let dir = std::env::temp_dir().join(format!("omq-clients-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clients.yaml");
+        fs::write(
+            &path,
+            "clients:\n- name: alice\n  vip: true\n  boost: false\n  keys:\n  - legacy-key-1\n",
+        )
+        .unwrap();
+        let mut s = ClientStore::load(&path).unwrap();
+        assert_eq!(s.resolve("legacy-key-1").unwrap().client, "alice");
+        // Saving again drops the stale flags from the file.
+        s.set_disabled("alice", true).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("vip") && !saved.contains("boost"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

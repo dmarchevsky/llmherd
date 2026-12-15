@@ -732,8 +732,6 @@ pub fn render(state: &Arc<AppState>) -> String {
                     c.name.clone(),
                     b(true),
                     b(c.disabled),
-                    b(snap.vip_user.as_deref() == Some(&c.name)),
-                    b(snap.boost_user.as_deref() == Some(&c.name)),
                 ],
                 1.0,
             )
@@ -750,8 +748,6 @@ pub fn render(state: &Arc<AppState>) -> String {
                 u.id.clone(),
                 b(false),
                 b(snap.blocked_users.contains(&u.id)),
-                b(snap.vip_user.as_deref() == Some(&u.id)),
-                b(snap.boost_user.as_deref() == Some(&u.id)),
             ],
             1.0,
         ));
@@ -760,7 +756,7 @@ pub fn render(state: &Arc<AppState>) -> String {
         &mut out,
         "llmherd_client_info",
         "Always 1; labels describe each client (join on client).",
-        &["client", "registered", "disabled", "vip", "boost"],
+        &["client", "registered", "disabled"],
         info,
     );
     let mut fair = fair;

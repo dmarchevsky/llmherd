@@ -41,7 +41,7 @@ scrape_configs:
 | `llmherd_backend_free_slots` | gauge | backend — requests it could start now (0 while offline or loading a model) |
 | `llmherd_backend_max_concurrency` | gauge | backend, source — its capacity; `source` is `detected` (slots the backend reports) or `config` |
 | `llmherd_model_max_concurrency` | gauge | model — `models[].max_concurrent_requests` |
-| `llmherd_client_info` | gauge (=1) | client, registered, disabled, vip, boost |
+| `llmherd_client_info` | gauge (=1) | client, registered, disabled |
 | `llmherd_backend_up`, `llmherd_backend_requests_in_flight`, `llmherd_backend_max_concurrency`, `llmherd_backend_models`, `llmherd_model_loaded`, `llmherd_backend_model_requests_in_flight` | gauge | backend (, api_type / state / model) |
 | `llmherd_model_control_operations_total` | counter | backend, model, action, result |
 | `llmherd_clients`, `llmherd_blocked`, `llmherd_model_policy_rules`, `llmherd_model_policy_mode`, `llmherd_queued_bytes`, `llmherd_request_log_dropped_total`, `llmherd_build_info`, `llmherd_start_time_seconds` | various | — |

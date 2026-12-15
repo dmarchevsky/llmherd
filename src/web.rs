@@ -450,8 +450,6 @@ fn ok() -> ApiResult<serde_json::Value> {
 struct StateView {
     version: &'static str,
     stats: Stats,
-    vip: Option<String>,
-    boost: Option<String>,
     backends: Vec<BackendView>,
     users: Vec<UserView>,
     blocked: BlockedView,
@@ -673,8 +671,6 @@ async fn get_state(State(state): State<Arc<AppState>>) -> Json<StateView> {
             dropped: snap.users.iter().map(|u| u.dropped).sum(),
             log_dropped: snap.reqlog_dropped,
         },
-        vip: snap.vip_user,
-        boost: snap.boost_user,
         backends,
         users,
         runs: state
@@ -1277,8 +1273,6 @@ async fn user_action(
 ) -> ApiResult<serde_json::Value> {
     let ip = state.user_ips.lock_or_recover().get(&id).copied();
     match op.as_str() {
-        "vip" => state.toggle_vip(&id),
-        "boost" => state.toggle_boost(&id),
         "block" => state.block_user(id),
         "block-ip" => {
             let ip = ip.ok_or_else(|| {
@@ -1428,7 +1422,6 @@ async fn delete_client(
     Path(name): Path<String>,
 ) -> ApiResult<serde_json::Value> {
     state.clients.lock_or_recover().delete_client(&name)?;
-    state.forget_client(&name);
     warn!("web: client '{}' deleted", name);
     ok()
 }
@@ -3737,14 +3730,11 @@ mod tests {
         assert_eq!(list[0]["keys"].as_array().unwrap().len(), 1);
         assert_eq!(list[0]["keys"][0]["key"], "my-own-key-1");
 
-        // VIP toggle reaches the shared state and is saved on the client.
+        // VIP and boost are gone: the old toggle ops answer 404.
         let res = post("users/alice/vip", json!({}), true).await.unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(state.vip_user.lock_or_recover().as_deref(), Some("alice"));
-        assert_eq!(
-            state.clients.lock_or_recover().priority().0.as_deref(),
-            Some("alice")
-        );
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let res = post("users/alice/boost", json!({}), true).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
         // Blocking a registered client disables it; it lists as a disabled
         // client, not a blocked id.
@@ -3771,7 +3761,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert!(!state.clients.lock_or_recover().is_disabled("alice"));
 
-        // Renaming moves the saved VIP with the client.
+        // Renaming a registered client still answers OK.
         let res = c
             .patch(format!("{base}/ui/api/clients/alice"))
             .basic_auth("admin", Some("pw"))
@@ -3781,7 +3771,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(state.vip_user.lock_or_recover().as_deref(), Some("alice2"));
+
+        // Deleting a client returns its name to an ordinary id: it is no
+        // longer a registered client.
+        let res = c
+            .delete(format!("{base}/ui/api/clients/alice2"))
+            .basic_auth("admin", Some("pw"))
+            .header("X-Llmherd-UI", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(!state.clients.lock_or_recover().is_registered("alice2"));
     }
 
     #[tokio::test]
