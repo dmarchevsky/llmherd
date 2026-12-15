@@ -424,7 +424,6 @@ function render() {
     backends: renderBackends,
     clients: renderClients,
     models: renderModels,
-    blocked: renderBlocked,
     logs: renderLogs,
     reviews: renderReviews,
     usage: renderUsage,
@@ -686,8 +685,10 @@ function renderNav(st) {
   $('#nav-clients').textContent = (S.clients.length + unregistered) || '';
   const hiddenModels = modelCatalog(st).filter(m => m.status !== 'served').length;
   $('#nav-models').textContent = hiddenModels ? `${hiddenModels} hidden` : '';
-  const nb = st.blocked.users.length + st.blocked.ips.length + st.blocked.clients.length;
-  $('#nav-blocked').textContent = nb || '';
+  const nb = st.blocked.users.length + st.blocked.ips.length;
+  const bc = $('#blocked-count');
+  bc.textContent = nb || '';
+  bc.hidden = !nb;
   $('#nav-reviews').textContent = st.reviews_active || '';
 }
 
@@ -1594,6 +1595,7 @@ function renderClients(st) {
     : `<div class="empty">${S.clientFilter === 'unregistered'
       ? 'No unregistered ids are active.'
       : 'No clients yet.<br>Create one to hand out API keys.'}</div>`);
+  renderBlocked(st);  // the section under this list — quiet ids and IPs no row can hold
 }
 
 /** Level 1: one row per id, carrying what the old detail panel offered. */
@@ -1676,14 +1678,13 @@ function findKey(id) {
   return null;
 }
 
-// --- Blocked
+// --- Blocked: the quiet entries of the blocklist, shown under the client list
 
 function renderBlocked(st) {
   const tbl = (items, kind, label, empty) => items.length ? `<table class="table table-striped">
     ${[...items].sort().map(v => `<tr><td class="mono">${esc(v)}</td>
       <td class="actions"><button class="btn btn-sm" data-action="unblock" data-kind="${kind}" data-value="${esc(v)}">${label}</button></td></tr>`).join('')}
     </table>` : `<div class="empty">${empty}</div>`;
-  setHTML($('#blocked-clients'), tbl(st.blocked.clients, 'client', 'Enable', 'No disabled clients'));
   setHTML($('#blocked-users'), tbl(st.blocked.users, 'user', 'Unblock', 'No blocked ids'));
   setHTML($('#blocked-ips'), tbl(st.blocked.ips, 'ip', 'Unblock', 'No blocked IP addresses'));
 }
@@ -5250,6 +5251,7 @@ function route() {
   const was = S.page;
   let page = (location.hash.slice(1) || 'overview').split('?')[0];
   if (page === 'users') page = 'clients';  // Users merged into Clients
+  if (page === 'blocked') page = 'clients';  // Blocked merged into Clients as a section
   // A pasted or edited `#<page>?…` address is a log to open, once the page's own
   // data has arrived (maybeOpenDeepLink runs at the end of every poll).
   deepPending = deepArgs();

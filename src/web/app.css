@@ -297,6 +297,9 @@ tr.key-row > td.keycell { padding-left: 30px; }
 .tscroll { overflow-x: auto; }
 .section-h { display: flex; align-items: center; justify-content: space-between; margin: 6px 0 8px; }
 .section-h h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--fgColor-muted); }
+/* The Blocked section under the client list: same head as the Models rule
+   sections, spaced apart from the list Box above it. */
+.blocked-h { margin-top: 18px; }
 
 /* Logs */
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
