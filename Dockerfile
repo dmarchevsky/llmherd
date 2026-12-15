@@ -1,13 +1,18 @@
 # Build stage
-FROM rust:1.97-alpine AS builder
+# Pinned to match rust-toolchain.toml exactly, so rustup inside the image has
+# nothing to install and the image builds with the same toolchain CI uses.
+# Keep the two in step when the pin is bumped.
+FROM rust:1.99.0-alpine AS builder
 
 # Add dependencies for building
 RUN apk add --no-cache musl-dev llvm-dev clang pkgconfig openssl-dev
 
 WORKDIR /build
 
-# Create dummy project for caching dependencies
-COPY Cargo.toml Cargo.lock ./
+# Create dummy project for caching dependencies. The toolchain pin rides
+# along so the file actually governs the build: if it ever drifts from the
+# image tag, rustup honours the pin instead of silently building on the tag.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 RUN mkdir src && echo "fn main() {}" > src/main.rs && : > src/lib.rs && cargo build --release && rm -rf src
 
 # Copy source code
