@@ -5295,7 +5295,10 @@ function route() {
   let page = (location.hash.slice(1) || 'overview').split('?')[0];
   // `#settings/<slug>` deep-links a Settings tab; an unknown slug keeps the
   // last one (as a bare `#settings` does).
-  if (page.startsWith('settings/') && SET_GROUPS.some(g => g[0] === page.slice(9))) S.setTab = page.slice(9);
+  if (page.startsWith('settings/') && SET_GROUPS.some(g => g[0] === page.slice(9))) {
+    S.setTab = page.slice(9);
+    S.formShown = false;  // a deep link draws that tab, even from Settings itself
+  }
   page = page.split('/')[0];
   if (page === 'users') page = 'clients';  // Users merged into Clients
   if (page === 'blocked') page = 'clients';  // Blocked merged into Clients as a section
