@@ -134,21 +134,9 @@ main { min-width: 0; }
 /* The padded body of an app Box: what the private panel padding was. */
 .bx-pad { padding: 12px 16px 14px; min-width: 0; }
 
-/* --- Primer-compatible widgets the shipped bundle does not carry (v22
-   dropped the Label, flash and table modules; .btn-icon is younger than the
-   pin). Same class API, drawn from Primer's own functional tokens. --- */
-.Label { display: inline-block; font-size: 12px; font-weight: 500; line-height: 18px;
-  padding: 0 7px; border-radius: 2em; border: 1px solid transparent; white-space: nowrap; vertical-align: 1px; }
-.Label--neutral { background: var(--bgColor-neutral-muted); color: var(--fgColor-neutral); }
-.Label--accent { background: var(--bgColor-accent-muted); color: var(--fgColor-accent); }
-.Label--success { background: var(--bgColor-success-muted); color: var(--fgColor-success); }
-.Label--attention { background: var(--bgColor-attention-muted); color: var(--fgColor-attention); }
-.Label--danger { background: var(--bgColor-danger-muted); color: var(--fgColor-danger); }
-.flash { position: relative; background: var(--bgColor-default); border: 1px solid var(--borderColor-default);
-  border-left-width: 4px; border-radius: 6px; padding: 9px 13px; color: var(--fgColor-default); }
-.flash-success { border-left-color: var(--borderColor-success-emphasis); background: var(--bgColor-success-muted); color: var(--fgColor-success); }
-.flash-error { border-left-color: var(--borderColor-danger-emphasis); background: var(--bgColor-danger-muted); color: var(--fgColor-danger); }
-.flash-warn { border-left-color: var(--borderColor-attention-emphasis); background: var(--bgColor-attention-muted); color: var(--fgColor-attention); }
+/* --- Extras the pinned bundle does not carry: .btn-icon is younger than
+   the pin, and the striped table is the app's own. Same class API, drawn
+   from Primer's own functional tokens. --- */
 /* The stripe sits under every row paint: :where() keeps it at zero
    specificity so hover, selection and the expanded-row bands still cover it. */
 .table-striped > tbody > :where(tr:nth-child(even)) > td { background-color: var(--bgColor-muted); }

@@ -1426,7 +1426,7 @@ function renderClientStats(st, ov) {
 // --- Backends
 
 function typeBadge(t) {
-  const cls = { Ollama: 'Label Label--success', OpenAI: 'Label Label--accent', Both: 'Label Label--accent', 'System One': 'badge vip', '???': 'Label Label--attention' }[t] || 'Label Label--neutral';
+  const cls = { Ollama: 'Label Label--success', OpenAI: 'Label Label--accent', Both: 'Label Label--accent', 'System One': 'badge vip', '???': 'Label Label--attention' }[t] || 'Label';
   return `<span class="${cls}">${esc(t)}</span>`;
 }
 
@@ -1466,7 +1466,7 @@ function renderBackends(st) {
     const loaded = new Set(b.models_loaded);
     const hiddenHere = new Set(b.models_hidden);
     let html = `<tr class="bk-row ${open ? 'open' : ''}" data-action="toggle-backend" data-url="${esc(b.url)}">
-      <td><span class="caret">${open ? '▾' : '▸'}</span><span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.url, true)}${b.disabled ? ' <span class="Label Label--neutral">disabled</span>' : ''}${c?.removed ? ' <span class="Label Label--neutral">removed — gone after a restart</span>' : ''}${noText}</td>
+      <td><span class="caret">${open ? '▾' : '▸'}</span><span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.url, true)}${b.disabled ? ' <span class="Label">disabled</span>' : ''}${c?.removed ? ' <span class="Label">removed — gone after a restart</span>' : ''}${noText}</td>
       <td>${typeBadge(b.api_type)}</td>
       <td class="num" title="${b.max_detected ? `${b.max} slots reported by the backend` : `${b.max} = settings.max_concurrent_per_backend`}">${b.active}/${b.max}<span class="meter"><i style="width:${pct}%"></i></span></td>
       <td class="num">${fmtNum(b.processed)}</td>
@@ -1482,7 +1482,7 @@ function renderBackends(st) {
       html += `<tr class="bk-detail"><td colspan="${cols}">
         <div class="bk-detail-h">
           <h2>Models</h2>
-          ${b.can_control ? '' : '<span class="Label Label--neutral">no load/unload API — models are always ready</span>'}
+          ${b.can_control ? '' : '<span class="Label">no load/unload API — models are always ready</span>'}
           <span class="sp"></span>
           ${b.can_control ? `<button class="btn btn-sm" data-action="load-other" data-idx="${b.idx}" ${busy ? 'disabled' : ''}>Load model…</button>` : ''}
         </div>
@@ -3856,7 +3856,7 @@ function jsonTree(v, key, depth) {
 
 const RV_STATUS = {
   queued: ['badge q', 'queued'], running: ['Label Label--accent', 'running'], done: ['Label Label--success', 'done'],
-  failed: ['Label Label--danger', 'failed'], cancelled: ['Label Label--neutral', 'cancelled'],
+  failed: ['Label Label--danger', 'failed'], cancelled: ['Label', 'cancelled'],
 };
 
 function rvBadge(status) {
@@ -3972,7 +3972,7 @@ function renderReviewDetail(row) {
   const r = full && !stale ? { ...full, wait_reason: row.wait_reason, run_now: row.run_now } : { ...row };
   const facts = [
     r.parts?.length > 1 ? `${r.parts.length} conversations` : `turns ${r.turns} <span class="dim">(requests ${r.rid_from}–${r.rid_to})</span>`,
-    `${esc(r.prompt_name)}${r.custom ? ' <span class="Label Label--neutral">edited</span>' : ''}`,
+    `${esc(r.prompt_name)}${r.custom ? ' <span class="Label">edited</span>' : ''}`,
     `<span class="mono">${esc(r.model)}</span>${r.backend ? ` on ${bkCell(r.backend)}` : ''}`,
   ];
   if (r.input_chars != null) facts.push(`${fmtNum(r.input_chars)} characters in${r.truncated ? ' <span class="badge warn" title="long messages or middle turns were cut to fit the budget">shortened</span>' : ''}`);
