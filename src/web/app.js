@@ -4905,7 +4905,9 @@ const actions = {
   'copy-token': () => copyText(S.revealToken),
   'reload-config': async () => {
     const r = await act('POST', 'config/reload', {}, r => `model config reloaded: ${r.models} model(s), applying`);
-    if (r) settingsChanged(await api('GET', 'settings'));
+    if (!r) return;
+    try { settingsChanged(await api('GET', 'settings')); }
+    catch { /* a round-trip miss: the next poll re-reads the view anyway */ }
   },
 
   'toggle-backend': el => {
@@ -5293,10 +5295,11 @@ $('#model-list').addEventListener('change', e => {
 function route() {
   const was = S.page;
   let page = (location.hash.slice(1) || 'overview').split('?')[0];
-  // `#settings/<slug>` deep-links a Settings tab; an unknown slug keeps the
-  // last one (as a bare `#settings` does).
-  if (page.startsWith('settings/') && SET_GROUPS.some(g => g[0] === page.slice(9))) {
-    S.setTab = page.slice(9);
+  // `#settings/<slug>` deep-links a Settings tab; an unknown slug falls back
+  // to the first tab (as a bare `#settings` always opens it).
+  if (page.startsWith('settings/')) {
+    const slug = page.slice(9);
+    S.setTab = SET_GROUPS.some(g => g[0] === slug) ? slug : SET_GROUPS[0][0];
     S.formShown = false;  // a deep link draws that tab, even from Settings itself
   }
   page = page.split('/')[0];
