@@ -1025,3 +1025,27 @@ addEventListener('load', () => setTimeout(async () => {
   A9('reviews-close-on-the-page-it-opened-from', rvBack && page() === 'page-reviews',
     `closed=${rvBack} page=${page()}`);
 }, 95000));
+// --- The Clients page's Blocked section. The page's own render path draws the
+// section into its (hidden) DOM — no navigation, so this never disturbs the
+// other families' timelines.
+addEventListener('load', () => setTimeout(() => {
+  const A10 = (name, ok, extra) => console.log(`ASSERT ${ok ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
+  const st = S.state;
+  if (!st) { A10('blocked-clients-state-loaded', false, 'no state at 2 s'); return; }
+  renderClients(st); renderNav(st);   // the Clients page render path, section included
+  const sec = document.querySelector('#page-clients');
+  const want = [...st.blocked.users, ...st.blocked.ips];
+  A10('blocked-section-inside-clients', !!sec.querySelector('#blocked-users')
+    && !!sec.querySelector('#blocked-ips'), 'the two lists live inside #page-clients');
+  A10('blocked-page-and-rollup-gone', !document.querySelector('#page-blocked')
+    && !document.querySelector('#blocked-clients') && !document.querySelector('[data-page="blocked"]')
+    && !document.querySelector('#nav-blocked'), 'no page, no disabled-clients list, no nav item');
+  const rows = [...sec.querySelectorAll('#blocked-users td.mono, #blocked-ips td.mono')].map(t => t.textContent);
+  A10('blocked-rows-listed', want.length > 0 && want.every(v => rows.includes(v)),
+    `${rows.length} rows want ${want.length}: ${rows.join(' ')}`);
+  const c = document.querySelector('#blocked-count');
+  A10('blocked-count-sums-the-section', c.textContent === String(want.length) && !c.hidden,
+    `${c.textContent || '(empty)'} want ${want.length}`);
+  A10('blocked-rows-unblock', sec.querySelectorAll('#blocked-users button[data-action="unblock"], #blocked-ips button[data-action="unblock"]').length === want.length,
+    'one Unblock button per entry');
+}, 2000));
