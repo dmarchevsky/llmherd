@@ -297,6 +297,9 @@ tr.key-row > td.keycell { padding-left: 30px; }
 .tscroll { overflow-x: auto; }
 .section-h { display: flex; align-items: center; justify-content: space-between; margin: 6px 0 8px; }
 .section-h h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--fgColor-muted); }
+/* The Blocked section under the client list: same head as the Models rule
+   sections, spaced apart from the list Box above it. */
+.blocked-h { margin-top: 18px; }
 
 /* Logs */
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -779,6 +782,9 @@ tr.is-hidden td .mono { color: var(--fgColor-disabled); text-decoration: line-th
 .Box-header.padded { padding: 12px 16px; margin: 0; border-bottom: 1px solid var(--borderColor-default); }
 .set-panel { padding-bottom: 6px; }
 .set-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(150px, .7fr); gap: 8px 20px; align-items: center; padding: 12px 0; border-top: 1px solid var(--borderColor-default); }
+/* A settings row that opens a Box has nothing above it to divide from; alone in
+   its box it fills the panel: the words take the width, the control sits right. */
+.set-row.first { border-top: none; grid-template-columns: minmax(0, 1fr) auto; }
 .set-panel .Box-header + .set-row { border-top: none; }
 .set-row.dirty { background: linear-gradient(90deg, var(--accent-soft), transparent 70%); margin: 0 -16px; padding-left: 16px; padding-right: 16px; }
 .set-l label { font-weight: 600; }
