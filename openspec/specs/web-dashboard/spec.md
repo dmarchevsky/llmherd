@@ -6,7 +6,7 @@ The operator's dashboard at `/ui`: how it is gated, what it edits live (settings
 
 ## Where it lives
 
-`src/web.rs` serves the page and its JSON under `/ui` and `/ui/api/*`; `src/web/overview.rs` builds the Overview payload and `src/web/` holds the single-page app (`index.html`, `app.js`, `app.css`, `demo.js` for `?demo`). The queue level a mark shows is decided in `src/dispatcher.rs` and pinned through the operator endpoint in `src/web.rs`.
+`src/web.rs` serves the page and its JSON under `/ui` and `/ui/api/*`, with the Primer stylesheet and app bundle beside it; `src/web/overview.rs` builds the Overview payload and `src/web/` holds the single-page app (`index.html`, `app.js`, `app.css`, `demo.js` for `?demo`). The queue level a mark shows is decided in `src/dispatcher.rs` and pinned through the operator endpoint in `src/web.rs`.
 
 ## Requirements
 
@@ -229,3 +229,49 @@ The compiled Primer stylesheet with its colour tokens, and the Octicon path data
 
 - **WHEN** someone asks which Primer and Octicons versions ship
 - **THEN** the regen script names the pinned package versions
+
+### Requirement: The Clients page carries a Blocked section
+
+The dashboard SHALL show blocked IDs and blocked IP addresses as a Blocked section at the bottom of the Clients page — one panel per list, each row keeping its Unblock action — with a count beside the section heading equal to the two lists' total. A disabled or blocked client SHALL need no list of its own: the Clients row carries its badge and its Block or Unblock action. The sidebar SHALL have no Blocked item. An empty list SHALL keep its empty-state line.
+
+#### Scenario: Blocked entries show under Clients
+
+- **WHEN** the operator opens the Clients page while an id and an IP are blocked
+- **THEN** the Blocked section lists both, under heads **Blocked IDs** and **Blocked IP addresses**, with working Unblock actions, and the heading's count is the two lists' total
+
+#### Scenario: A disabled client needs no second list
+
+- **WHEN** a registered client is disabled
+- **THEN** it shows in the client list with its badge and its Unblock action, and the Blocked section holds no client rows
+
+#### Scenario: Nothing is blocked
+
+- **WHEN** no id or IP is blocked
+- **THEN** both panels show their empty-state lines and the heading shows no count
+
+### Requirement: The Clients page carries a Clients settings section
+
+Added mid-stage, on the operator's check. The Clients page SHALL end with a Settings section holding the **Label autopin** toggle and a short standing explanation of what it does — not in the page toolbar and not only in a tooltip. The row SHALL be shaped like a row of the Settings screen: name with its help text beside the control.
+
+#### Scenario: Autopin has its place and its words
+
+- **WHEN** the operator opens the Clients page
+- **THEN** below the Blocked section a Settings head sits over a panel whose row carries the Label autopin **toggle** and two sentences on what enrolling a `client:label` key means
+
+### Requirement: Vendored icons hold all their paths
+
+Added mid-stage, found on the operator's check. The vendored icon bundle SHALL carry every path of a multi-path octicon, so no glyph renders a fragment (the copy-key button once showed a bare corner).
+
+#### Scenario: The copy icon is whole
+
+- **WHEN** the dashboard draws the copy-key button on a key row
+- **THEN** the icon shows the full two-sheet copy glyph, as do the other multi-path icons in the bundle
+
+### Requirement: An old Blocked link opens the Clients page
+
+A `#blocked` address SHALL open the Clients page, as the merged `#users` link already does, so old bookmarks and pasted links land on the section instead of falling back to the Overview.
+
+#### Scenario: A stale link lands on the section
+
+- **WHEN** the operator follows a `#blocked` link
+- **THEN** the Clients page opens with the Blocked section below the client list
