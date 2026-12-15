@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Who may use the proxy and as whom: the registered-client registry and its API keys, how identities are resolved and sanitised, blocking, VIP/boost, and the `clients.yaml` store.
+Who may use the proxy and as whom: the registered-client registry and its API keys, how identities are resolved and sanitised, blocking, and the `clients.yaml` store.
 
 ## Requirements
 
@@ -42,15 +42,6 @@ Blocking a registered client SHALL disable it: its keys get `403` and its queued
 - **WHEN** a request presents the key of a blocked (disabled) client
 - **THEN** the proxy answers `403`
 
-### Requirement: VIP, boost and renames live with the client
-
-VIP and boost SHALL persist with a registered client and be restored at startup; renaming a client SHALL move its live state — queued requests, counters, fair-share position, VIP/boost — to the new name, and deleting it SHALL return the name to an ordinary id and clear its flags.
-
-#### Scenario: Rename keeps the queue
-
-- **WHEN** a client with waiting requests and VIP is renamed
-- **THEN** the queue and flags continue under the new name without losing state
-
 ### Requirement: clients.yaml is the store and never silently resets
 
 Client changes SHALL be saved immediately with an atomic replace to `settings.clients_file`, written owner-only (`0600`); a hand-editable YAML form (a bare key string) SHALL load with generated ids, legacy JSON SHALL migrate, and a file that exists but cannot be parsed SHALL stop the proxy rather than be overwritten.
@@ -59,3 +50,17 @@ Client changes SHALL be saved immediately with an atomic replace to `settings.cl
 
 - **WHEN** `clients.yaml` exists but fails to parse
 - **THEN** startup fails instead of serving from an empty registry
+
+### Requirement: Renames and deletes move live state with the client
+
+Renaming a registered client SHALL move its live state — queued requests, counters, fair-share position — to the new name, and deleting it SHALL return the name to an ordinary id.
+
+#### Scenario: Rename keeps the queue
+
+- **WHEN** a client with waiting requests and counters is renamed
+- **THEN** the queue and counters continue under the new name without losing state
+
+#### Scenario: Delete returns the name to the public
+
+- **WHEN** a registered client is deleted
+- **THEN** its name becomes an ordinary queue id with no saved state of the client
