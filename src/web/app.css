@@ -90,7 +90,7 @@ h3 { font-size: 16px; margin: 0 0 14px; }
 .brand { color: #fff; font-weight: 700; font-size: 16px; padding: 18px 18px 22px; letter-spacing: .2px; }
 .brand-mark { color: var(--accent); }
 /* The brand is the llmherd mark (docs/llmherd.png with the background
-   removed), drawn inline in the dark sidebar; the sign-in page keeps ◆. */
+   removed), drawn inline in the dark sidebar and on the sign-in card. */
 img.brand-mark { height: 20px; width: auto; display: block; }
 .version { color: var(--fgColor-disabled); font-weight: 400; font-size: 11px; margin-left: 4px; }
 /* The collapse toggle sits at the brand's right edge on desktop only —

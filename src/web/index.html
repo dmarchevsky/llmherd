@@ -163,7 +163,6 @@
             <label><input type="radio" name="client-filter" value="registered"><span>Registered</span></label>
             <label><input type="radio" name="client-filter" value="unregistered"><span>Unregistered</span></label>
           </div>
-          <label class="check" id="autopin-wrap"><input type="checkbox" id="client-autopin"> Label autopin</label>
           <button class="btn" id="client-expand" data-action="expand-clients">Expand all</button>
           <button class="btn btn-primary" data-action="new-client">+ New client</button>
         </div>
@@ -175,14 +174,19 @@
         <code>X-Redact-Log</code> header. Requests send their key as
         <code>Authorization: Bearer &lt;key&gt;</code> or <code>X-Api-Key: &lt;key&gt;</code>.</p>
       <div class="Box" id="client-list"></div>
-    </section>
-
-    <section class="page" id="page-blocked">
-      <h1>Blocked</h1>
-      <div class="grid3">
-        <div class="Box bx-pad"><div class="Box-header"><h2>Disabled clients</h2></div><div id="blocked-clients"></div></div>
-        <div class="Box bx-pad"><div class="Box-header"><h2>Blocked ids</h2></div><div id="blocked-users"></div></div>
-        <div class="Box bx-pad"><div class="Box-header"><h2>IP addresses</h2></div><div id="blocked-ips"></div></div>
+      <div class="section-h blocked-h"><h2>Blocked</h2><span class="Counter" id="blocked-count" hidden></span></div>
+      <div class="grid2">
+        <div class="Box bx-pad"><div class="Box-header"><h2>Blocked IDs</h2></div><div id="blocked-users"></div></div>
+        <div class="Box bx-pad"><div class="Box-header"><h2>Blocked IP addresses</h2></div><div id="blocked-ips"></div></div>
+      </div>
+      <div class="section-h"><h2>Settings</h2></div>
+      <div class="Box bx-pad">
+        <div class="set-row first">
+          <div class="set-l"><label for="client-autopin">Label autopin</label>
+            <div class="set-help">A key no client owns that reads <code>&lt;client&gt;:&lt;label&gt;</code> enrols itself as that enabled client's key with that label, so devices enrol their own keys. On, anyone who knows a client name can get a key; off, only keys given out here are known.</div>
+          </div>
+          <div class="set-c"><label class="switch" id="autopin-wrap"><input type="checkbox" id="client-autopin"><span></span></label></div>
+        </div>
       </div>
     </section>
 

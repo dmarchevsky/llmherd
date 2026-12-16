@@ -36,6 +36,15 @@ addEventListener('load', () => {
       document.querySelector('.brand-collapse').getAttribute('aria-label'));
   }, 1300);
 
+  // rail-signout-visible: collapsed, the identity line hides but the only
+  // logout control stays on one line.
+  setTimeout(() => {
+    const so = document.querySelector('.signout');
+    const one = vis(so) && so.offsetHeight < 26;
+    A('rail-signout-visible', one && !vis(document.getElementById('whoami')),
+      so.offsetHeight + 'px');
+  }, 1600);
+
   // rail-persist: the choice is stored for the next page load.
   setTimeout(() => {
     A('rail-persist', localStorage.getItem('omq.navCollapsed') === '1',
