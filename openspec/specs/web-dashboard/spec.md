@@ -6,7 +6,12 @@ The operator's dashboard at `/ui`: how it is gated, what it edits live (settings
 
 ## Where it lives
 
-`src/web.rs` serves the page and its JSON under `/ui` and `/ui/api/*`, with the Primer stylesheet and app bundle beside it; `src/web/overview.rs` builds the Overview payload and `src/web/` holds the single-page app (`index.html`, `app.js`, `app.css`, `demo.js` for `?demo`). The queue level a mark shows is decided in `src/dispatcher.rs` and pinned through the operator endpoint in `src/web.rs`.
+`src/web/` holds the single-page app: `index.html` carries the `<aside
+class="nav">` side rail (brand row, section links, foot), `app.css`
+sizes it through the `.shell` grid column and the nav gradient, and
+`app.js` renders nav badges and routes `#page` links. The phone layout
+turns the same rail into an off-canvas drawer via `body.nav-open`. The
+sign-in page `login.html` renders its own brand line in the login card.
 
 ## Requirements
 
@@ -275,3 +280,47 @@ A `#blocked` address SHALL open the Clients page, as the merged `#users` link al
 
 - **WHEN** the operator follows a `#blocked` link
 - **THEN** the Clients page opens with the Blocked section below the client list
+
+### Requirement: The side rail collapses to an icon column
+
+On viewports wider than the phone breakpoint the side rail SHALL offer a
+collapse toggle. Collapsed, the rail SHALL show the section links as
+centred icons only (still routing to their pages, each carrying the
+section name as tooltip and accessible name) and SHALL stay collapsed
+across reloads.
+Expanded is the default. The phone drawer SHALL keep its current
+behaviour.
+
+#### Scenario: Collapse keeps navigation usable
+
+- **WHEN** the operator collapses the rail and clicks the package icon
+- **THEN** the app shows the Models page and the icon still marks the
+  active section
+
+#### Scenario: The collapsed choice survives a reload
+
+- **WHEN** the operator collapses the rail and reloads the page
+- **THEN** the rail comes back collapsed
+
+#### Scenario: Tooltips name the collapsed icons
+
+- **WHEN** the pointer rests on a collapsed nav icon
+- **THEN** the section name shows, and the link's accessible name is
+  that section name
+
+### Requirement: The sign-in page shows the llmherd mark
+
+The sign-in card SHALL show the llmherd logo image beside the word
+**llmherd**, the same mark the sidebar brand uses, instead of the
+**◆** text glyph. The mark file SHALL load without a session.
+
+#### Scenario: Sign-in carries the mark
+
+- **WHEN** the operator opens the sign-in page
+- **THEN** the card head shows the llmherd logo image next to the
+  product name
+
+#### Scenario: The mark loads before sign-in
+
+- **WHEN** an anonymous browser requests `/ui/logo.png`
+- **THEN** it gets the image, not the login redirect
