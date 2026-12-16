@@ -4907,7 +4907,11 @@ const actions = {
     const r = await act('POST', 'config/reload', {}, r => `model config reloaded: ${r.models} model(s), applying`);
     if (!r) return;
     try { settingsChanged(await api('GET', 'settings')); }
-    catch { /* a round-trip miss: the next poll re-reads the view anyway */ }
+    catch {
+      // A round-trip miss: mark the form stale so the next poll redraws it
+      // from whatever the poll then reads back.
+      S.formShown = false;
+    }
   },
 
   'toggle-backend': el => {
@@ -5296,7 +5300,7 @@ function route() {
   const was = S.page;
   let page = (location.hash.slice(1) || 'overview').split('?')[0];
   // `#settings/<slug>` deep-links a Settings tab; an unknown slug falls back
-  // to the first tab (as a bare `#settings` always opens it).
+  // to the first tab. A bare `#settings` keeps the tab last open.
   if (page.startsWith('settings/')) {
     const slug = page.slice(9);
     S.setTab = SET_GROUPS.some(g => g[0] === slug) ? slug : SET_GROUPS[0][0];

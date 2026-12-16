@@ -70,4 +70,19 @@ addEventListener('load', () => {
     A('settings-audit-saved', Array.isArray(hosts) && hosts.join(',') === 'a.com,b.com' && val('audit_watch_floor') === 0.7,
       `hosts ${JSON.stringify(hosts)}, floor ${val('audit_watch_floor')}`);
   }, 6500);
+
+  // An unknown tab slug falls back to the first tab, and the Reload config
+  // button (mocked here) re-reads and redraws the form under the open tab.
+  setTimeout(() => { location.hash = '#settings/bogus'; route(); }, 6900);
+  setTimeout(() => {
+    A('settings-tabs-bogus-slug', !!$('#set-form [data-row="timeout"]') && $('input[data-tab="limits"]').checked,
+      'unknown slug opens Limits');
+    document.querySelector('#set-tools [data-action="reload-config"]').click();
+  }, 7300);
+  setTimeout(() => {
+    const flashes = document.querySelectorAll('#toasts .flash');
+    const flash = flashes[flashes.length - 1];
+    A('settings-reload-click', !!flash && /config reloaded/.test(flash.textContent)
+      && !!$('#set-form [data-row="timeout"]'), flash ? flash.textContent : 'no toast');
+  }, 8600);
 });
