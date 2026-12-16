@@ -224,6 +224,22 @@ function labelCells(root) {
 
 const isPhone = () => matchMedia('(max-width: 720px)').matches;
 
+/* The collapsed rail is a per-browser view choice, stored like the other
+   ones (omq.lv, omq.reqShow). Desktop only: a phone gets the off-canvas
+   drawer, whose opening nav-close already owns. */
+function railCollapsed() {
+  try { return localStorage.getItem('omq.navCollapsed') === '1'; } catch { return false; }
+}
+function setRailCollapsed(on) {
+  document.body.classList.toggle('nav-collapsed', on);
+  const b = $('.brand-collapse');
+  const label = on ? 'Expand menu' : 'Collapse menu';
+  b.innerHTML = ico(on ? 'chevron-right' : 'chevron-left');
+  b.setAttribute('aria-label', label);
+  b.title = label;
+  try { localStorage.setItem('omq.navCollapsed', on ? '1' : '0'); } catch { /* storage blocked */ }
+}
+
 function setNav(open) {
   document.body.classList.toggle('nav-open', open);
   $('#nav-toggle').setAttribute('aria-expanded', String(open));
@@ -4933,6 +4949,7 @@ const actions = {
     location.href = 'login';
   },
   'nav-open': () => setNav(true),
+  'nav-collapse': () => setRailCollapsed(!document.body.classList.contains('nav-collapsed')),
   'nav-close': () => setNav(false),
   'edit-client': el => clientDialog(S.clients.find(c => c.name === el.dataset.name)),
   'toggle-client': el => {
@@ -5286,6 +5303,7 @@ function start() {
   // Octicons: turn the `data-i` placeholders of index.html into SVGs once,
   // before the first render replaces the dynamic areas.
   window.hydrateIcons();
+  if (railCollapsed() && !isPhone()) setRailCollapsed(true);
   if (!DEMO) {
     api('GET', 'me').then(d => { $('#whoami').textContent = d.user ? `Signed in as ${d.user}` : ''; }).catch(() => {});
   }

@@ -8,6 +8,12 @@ Entries before the rename keep the names that were current at the time.
 
 ### Added
 
+- **The side rail collapses.** The chevron in the sidebar's brand row shrinks
+  the rail to a 60 px icon column: section labels, counters and the version
+  hide, each section keeps its centred icon (the name shows on hover), and
+  the mark and **Sign out** stay. The choice is remembered per browser and
+  applies on desktop; a phone keeps the off-canvas drawer. The sign-in card
+  shows the llmherd mark instead of the ◆ glyph.
 - **Label autopin** (`settings.label_autopin`, off by default; the **Label
   autopin** switch on the Clients page): a presented key that no client owns
   and reads `<client>:<label>` — an enabled client's name, a colon, a label —
