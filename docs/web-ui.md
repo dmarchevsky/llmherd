@@ -159,4 +159,6 @@ The **Models** page decides which models the proxy serves. Rules are case-insens
 
 The dashboard is built on [Primer](https://primer.style), GitHub's design system: shared components (buttons, forms, boxes, tables, labels, counters, toasts) use Primer Product UI styles, every icon is an Octicon, and light and dark follow the system through Primer's colour modes (`data-color-mode="auto"` on `<html>`). Queue-stage colours, client identity hues, priority hues and the dark sidebar are deliberate app hues of their own — Primer has no token for what they mean.
 
+The side rail collapses to an icon column: the chevron in the brand row hides the section labels, counters and version, so the page wins the width back; the mark and **Sign out** stay, and hovering an icon names its section. The choice is remembered per browser (localStorage) and applies on desktop only — a phone keeps the off-canvas drawer.
+
 Nothing loads from the internet: the styles and icons are vendored into the binary. `tools/vendor_primer.sh` regenerates `src/web/vendor/primer.css` and `src/web/vendor/icons.js` from pinned upstream packages (`@primer/css` 19.8.2, `@primer/primitives` 8.2.3, `@primer/octicons` 19.43.0) — run it, then commit the diff. The CSS adds roughly 750 KB (minified) to the binary. The app itself needs no node build step.
