@@ -100,6 +100,8 @@ addEventListener('load', () => {
   setTimeout(() => {
     A('usage-scope-controls-gone', !$('#us-period') && !$('#us-dates') && !$('#us-user')
       && !$('#us-model') && !$('#us-backend'), 'period, dates and selects are gone');
+    A('usage-scope-filter-btn', $('#ov-filters').style.display !== 'none',
+      'the Filters button is on the Usage top bar');
     const bits = scopeBits().join(' · ');
     const chip = $('#us-chips .us-chip');
     A('usage-scope-chip', !!chip && chip.textContent === bits, chip ? chip.textContent : 'no chip');
@@ -149,6 +151,8 @@ addEventListener('load', () => {
     const chip = $('#rv-scope');
     A('reviews-scope-chip', !chip.hidden && chip.textContent.includes('1 clients')
       && chip.textContent.includes('All time'), chip.textContent);
+    A('reviews-scope-filter-btn', $('#ov-filters').style.display !== 'none',
+      'the Filters button is on the Reviews top bar');
   }, 8900);
   setTimeout(() => $('#rv-scope').click(), 9200);
   setTimeout(() => {

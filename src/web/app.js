@@ -5536,9 +5536,10 @@ function route() {
   // it is a request to open that log, so it is left for maybeOpenDeepLink.
   if (was !== S.page && !deepPending && $('#dlg-log').open) lvHashWrite();
   $$('.nav nav a').forEach(a => a.classList.toggle('active', a.dataset.page === S.page));
-  // The Filters scope covers the Overview panels and the Logs list, so the
-  // button is on the top bar wherever the scope it carries applies.
-  $('#ov-filters').style.display = S.page === 'overview' || S.page === 'logs' ? '' : 'none';
+  // The Filters scope covers the Overview panels, the Logs list, the Usage
+  // totals and the Reviews list, so the button is on the top bar wherever
+  // the scope it carries applies.
+  $('#ov-filters').style.display = ['overview', 'logs', 'usage', 'reviews'].includes(S.page) ? '' : 'none';
   // The link's own text, without its icon and counter spans.
   $('#top-title').textContent = [...$(`.nav nav a[data-page="${S.page}"]`).childNodes]
     .filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join('').trim();
