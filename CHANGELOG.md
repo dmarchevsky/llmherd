@@ -29,6 +29,13 @@ Entries before the rename keep the names that were current at the time.
 
 ### Changed
 
+- **The Models page folded into Backends.** Each backend's expanded row now
+  lists its models one per row with a serve switch: switching one off hides
+  it on that backend alone (an exact-name rule scoped to it), on serves it
+  again. The sidebar loses the Models item; the mode and the glob rules live
+  in a **Model policy** dialog opened from the Backends header, whose
+  counter says how many models are hidden. An old `#models` link opens
+  Backends.
 - **The Settings page is tabs now.** Six tabs — Limits, Routing, Security,
   Audit, Review, Logging — replace one long scroll; edits from several tabs
   share one draft and one Save, and `#settings/<tab>` opens a tab directly.
