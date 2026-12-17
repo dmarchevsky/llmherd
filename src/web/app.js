@@ -1103,7 +1103,7 @@ function wireTimeline() {
       const w0 = parseFloat(getComputedStyle(tl).getPropertyValue('--tl-lab')) || 156;
       const x0 = e.clientX, max = tl.clientWidth / 2;
       S.tlDrag = true;
-      rz.setPointerCapture(e.pointerId);
+      try { rz.setPointerCapture(e.pointerId); } catch { /* a scripted event has no active pointer */ }
       rz.onpointermove = ev => {
         S.tlLab = Math.round(Math.max(110, Math.min(max, w0 + ev.clientX - x0)));
         tl.style.setProperty('--tl-lab', S.tlLab + 'px');
