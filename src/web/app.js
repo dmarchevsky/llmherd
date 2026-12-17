@@ -347,29 +347,40 @@ async function api(method, path, body) {
 
 /** The Logs window in its `since` form: everything the filter window covers,
  *  at whatever length that takes — the list is the window, retention is the
- *  only limit. The change-tag dance rides along: a poll that changed nothing
- *  is a 304 and returns null, and the caller keeps the list it already has.
- *  (Not routed through api(): a 304 has no body, and api() reads bodies.) */
+ *  only limit. A calendar period asks from its local midnight; a custom
+ *  interval asks from its own start and trims the tail in the browser (the
+ *  endpoint has no `until`). The change-tag dance rides along: a poll that
+ *  changed nothing is a 304 and returns null, and the caller keeps the list it
+ *  already has. (Not routed through api(): a 304 has no body, and api() reads
+ *  bodies.) */
 let logsTag = null, logsTagWin = null;
 async function fetchLogs() {
-  const win = S.filters.win || '';
-  const winMs_ = winMs(win);
-  const since = Math.floor(nowish() - winMs_);
-  if (DEMO) return window.DemoApi.handle('GET', `logs?since=${since}&win=${winMs_}`);
+  const f = S.filters, win = f.win || '';
+  let span = null, tag = win;
+  if (FCALENDAR.includes(win) || win === 'custom') {
+    span = scopeSpan();
+    // The custom ends are part of the window's identity: two different picks
+    // that happen to be the same length are different questions.
+    if (win === 'custom') tag = `custom|${span.from}|${span.to}`;
+  }
+  const winMs_ = span ? span.to - span.from : winMs(win);
+  const since = Math.floor(span ? span.from : nowish() - winMs(win));
+  const ask = `logs?since=${since}&win=${winMs_}`;
+  if (DEMO) return window.DemoApi.handle('GET', ask);
   const headers = { 'X-Llmherd-UI': '1' };
   // Keyed on the window, not on `since`: `since` slides forward every poll, and
   // a tag that has to be re-fetched because it was asked one second later is
   // worthless. The server's tag describes the window's content (rows in it and
   // their newest stamp), so "unchanged since you last asked for THIS window" is
   // exactly what a 304 means here. Any other window re-asks from scratch.
-  if (logsTag && logsTagWin === win) headers['If-None-Match'] = logsTag;
-  const res = await fetch(`api/logs?since=${since}&win=${winMs_}`, { headers });
+  if (logsTag && logsTagWin === tag) headers['If-None-Match'] = logsTag;
+  const res = await fetch(`api/${ask}`, { headers });
   if (res.status === 401) { toLogin(); throw new Error('sign in required'); }
   if (res.status === 304) return null;              // nothing changed; keep the list
   const text = await res.text();
   if (!res.ok) throw await responseError(res, text);
   logsTag = res.headers.get('ETag');
-  logsTagWin = win;
+  logsTagWin = tag;
   return JSON.parse(text);
 }
 
@@ -613,9 +624,14 @@ function scopeSpan() {
  *  one actor in this list), and priority simply has nothing to bite on. */
 const logScoped = r => {
   const e = r.in || r.out || r.solo || {};
-  const cl = S.filters.clients;
+  const f = S.filters;
+  // The endpoint answers from the window's start onward and knows no end, so a
+  // custom interval trims its own tail here: a row stamped after the picked
+  // end is outside the question that was asked.
+  const past = f.win === 'custom' && msEnd(f.to) && e.at_ms > f.to;
+  const cl = f.clients;
   const who = !cl.length || cl.includes(e.user) || cl.some(v => v.split('\t')[0] === e.user);
-  return who && modelSel(e.model) && backendSel(e.backend);
+  return !past && who && modelSel(e.model) && backendSel(e.backend);
 };
 /** The scope in words, narrowed to the axes a log row can answer for (no key,
  *  no priority) — and empty when nothing the list honours is actually scoped, so
@@ -2606,7 +2622,7 @@ function renderLogs() {
   // An event-count note must never appear again — the list is the window.
   const meta = S.logsMeta;
   const chainShort = meta && all.length && meta.chain_start_ms != null
-    && meta.chain_start_ms > nowish() - winMs(S.filters.win)
+    && meta.chain_start_ms > scopeSpan().from
     ? `<div class="capnote">The window asks for ${winLabel(S.filters.win)}; the log reaches back to `
       + `${fmtTime(meta.chain_start_ms)} — that is everything still on disk. Anything the log can no longer `
       + `open is dimmed and says why. `
