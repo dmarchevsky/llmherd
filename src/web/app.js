@@ -9,11 +9,10 @@
 
 const POLL_MS = 1000;
 const MODEL_LIMIT = 12;      // models shown per expanded backend before "show all"
-// The Usage page's periods and groupings, in the order its controls show them
+// The Usage page's groupings, in the order its controls show them
 // (`what` fills "Tokens by …", `head` titles the table's first column, `panel`
 // titles the table panel). Declared here because `S` reads them through
 // storedUsage() below.
-const US_PERIOD_LABEL = { '24h': 'Last 24 h', week: 'This week', month: 'This month', all: 'All time', custom: 'Custom range' };
 // The queue identity is a `client` here, on the Clients page and in the metrics
 // label alike; the endpoint keeps its `user` / `userkey` grouping names.
 const US_GROUP_LABEL = {
@@ -23,7 +22,6 @@ const US_GROUP_LABEL = {
   backend: { what: 'backend', head: 'Backend', panel: 'Backends' },
   day: { what: 'day', head: 'Day', panel: 'Days' },
 };
-const usDateOk = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
 // The calendar periods the Filters dialog offers beside the rolling presets.
 // Declared here because `S` reads them through storedFilters() below.
 const FCALENDAR = ['week', 'month', 'all'];
@@ -45,7 +43,7 @@ const S = {
   modelPolicy: null,         // { mode, rules } from api/models
   overview: null,            // api/overview for the chosen window and filters
   filters: storedFilters(),  // the filter modal's selection (time, identity, lists)
-  us: storedUsage(),         // Usage page: period, grouping, custom range, filters
+  us: storedUsage(),         // Usage page: how rows group and split (the scope is shared Filters)
   usage: null,               // api/usage: the payload the Usage page renders
   reqShow: storedReqShow(),  // the Activity list: active rows only, or the window too
   tlGroup: storedTlGroup(),  // the Activity graph: rows grouped by backend, or by user
@@ -125,34 +123,18 @@ function storedTlLab() {
   return null;
 }
 
-/** A custom range that is empty or backwards gets the last 7 days, both ends
- *  included — picking "Custom…" and loading a torn stored range share this. */
-function usPrefillWeek(s) {
-  const today = new Date();
-  s.to = usIso(today);
-  s.from = usIso(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6));
-}
-
-/** The Usage page's choice from the last visit (per browser). Anything the
- *  server would not answer (an old period id, a torn date, a non-string) falls
- *  back to the default, so one bad stored value never breaks the poll. */
+/** The Usage page's grouping choice from the last visit (per browser). The
+ *  period, custom dates and entity filters it used to store live in the shared
+ *  Filters now: an older stored shape simply folds to the defaults. */
 function storedUsage() {
-  const d = { period: 'month', group: 'user', split: '', from: '', to: '', user: '', model: '', backend: '' };
+  const d = { group: 'user', split: '' };
   try {
     const j = JSON.parse(localStorage.getItem('omq.us') || 'null');
     if (j && typeof j === 'object') {
-      const s = { ...d, ...j };
-      if (!Object.keys(US_PERIOD_LABEL).includes(s.period)) s.period = d.period;
-      if (!Object.keys(US_GROUP_LABEL).includes(s.group)) s.group = d.group;
-      if (s.split !== 'day') s.split = '';      // day is the only split there is
-      s.from = usDateOk(s.from) ? s.from : '';
-      s.to = usDateOk(s.to) ? s.to : '';
-      for (const k of ['user', 'model', 'backend']) if (typeof s[k] !== 'string') s[k] = '';
-      // A stored custom range without both dates would ask for nothing and
-      // title itself "Custom range" over month numbers: fill it here too,
-      // exactly as picking "Custom…" does (the last 7 days).
-      if (s.period === 'custom' && (!s.from || !s.to)) usPrefillWeek(s);
-      return s;
+      return {
+        group: Object.keys(US_GROUP_LABEL).includes(j.group) ? j.group : d.group,
+        split: j.split === 'day' ? 'day' : '',   // day is the only split there is
+      };
     }
   } catch { /* storage blocked */ }
   return d;
@@ -597,6 +579,14 @@ const clientSel = (c, k) => {
 };
 const modelSel = m => !S.filters.models.length || S.filters.models.includes(m);
 const backendSel = b => !S.filters.backends.length || S.filters.backends.includes(hostOf(b || ''));
+/** Is this name inside the client scope when no key label is known (a log
+ *  row, a review summary)? A bare entry matches every key of its client; a
+ *  `name\tlabel` entry matches that client too — the keys of one client are
+ *  one actor in these lists. */
+const clientNamed = c => {
+  const s = S.filters.clients;
+  return !s.length || s.includes(c) || s.some(v => v.split('\t')[0] === c);
+};
 /** Display identity: `client`, or `client:key` in label mode — the server's
  *  own naming for lanes, client stats and capacity segments. */
 const fmtWho = o => (S.filters.mode === 'key' && o.key && o.key !== 'none') ? `${o.client}:${o.key}` : o.client;
@@ -633,14 +623,13 @@ const logScoped = r => {
   // custom interval trims its own tail here: a row stamped after the picked
   // end is outside the question that was asked.
   const past = f.win === 'custom' && msEnd(f.to) && e.at_ms > f.to;
-  const cl = f.clients;
-  const who = !cl.length || cl.includes(e.user) || cl.some(v => v.split('\t')[0] === e.user);
-  return !past && who && modelSel(e.model) && backendSel(e.backend);
+  return !past && clientNamed(e.user) && modelSel(e.model) && backendSel(e.backend);
 };
-/** The scope in words, narrowed to the axes a log row can answer for (no key,
- *  no priority) — and empty when nothing the list honours is actually scoped, so
- *  the chip never advertises a filter that has no effect on this page. */
-const logBits = () => {
+/** The scope in words, narrowed to the axes a log or usage row can answer for
+ *  (no key, no priority) — and empty when nothing the page honours is actually
+ *  scoped, so the chip never advertises a filter that has no effect here.
+ *  The Logs and Usage scope chips both draw from it. */
+const scopeBits = () => {
   const f = S.filters;
   if (f.win === '15m' && !f.clients.length && !f.models.length && !f.backends.length) return [];
   return filterBits().filter(b => b !== 'client+label' && !/\bpriority\b/.test(b));
@@ -2005,14 +1994,6 @@ async function setModelMode(mode) {
 const US_BAR_ROWS = 10;
 /** Which filter a row of this grouping sets when clicked (`day` sets none). */
 const US_ROW_DIM = { user: 'user', userkey: 'user', model: 'model', backend: 'backend' };
-const US_DIMS = ['user', 'model', 'backend'];
-/** What each filter dimension is called on this page (the wire names stay). */
-const US_DIM_LABEL = { user: 'client', model: 'model', backend: 'backend' };
-
-/** A backend's label is `name · address`; the chips and titles use the short
- *  name alone, the way the rest of the UI shows a named backend. */
-const usShort = s => String(s).split(' · ')[0];
-const usCap = s => s[0].toUpperCase() + s.slice(1);
 
 /** `2025-12-01` as `Dec 1` for the bar labels and the range title; anything
  *  else comes back as it was. Parsed by hand so a date never shifts by a
@@ -2023,45 +2004,37 @@ function usDayLabel(d) {
   return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
-/** A local date as `YYYY-MM-DD`, for the date pickers. */
-function usIso(d) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-/** The one request the Usage page needs. A custom range without both dates
- *  asks for the month instead: the server answers `400` to a half-picked
- *  range, and a bad query would take the whole poll down with it. */
+/** The one request the Usage page needs: the shared Filters scope. A calendar
+ *  period (or `24 h`) asks the ledger under its own name; a rolling preset or
+ *  a custom interval resolves client-side to explicit millisecond ends — the
+ *  ledger buckets by hour, and the summary title names the interval asked
+ *  for. A torn custom state never reaches here: storage and the modal both
+ *  fall back to the default window. */
 function usagePath() {
-  const u = S.us;
-  // A range that is torn or backward never goes to the server (it would only
-  // answer 400): the page asks for the month instead, and usTitle says so.
-  const both = usDateOk(u.from) && usDateOk(u.to) && u.from <= u.to;
-  const period = u.period === 'custom' ? (both ? `custom&from=${u.from}&to=${u.to}` : 'month') : u.period;
-  let p = `usage?period=${period}&group=${u.group}`;
+  const u = S.us, f = S.filters;
+  const period = f.win === '24h' || FCALENDAR.includes(f.win) ? f.win : null;
+  const span = period ? null : scopeSpan();
+  let p = period ? `usage?period=${period}&group=${u.group}`
+    : `usage?period=custom&group=${u.group}&from=${span.from}&to=${span.to}`;
   // Day grouping split by day is the same answer twice, so the page never asks.
   if (u.split && u.group !== 'day') p += `&by=${u.split}`;
-  for (const d of US_DIMS) if (u[d]) p += `&${d}=${encodeURIComponent(u[d])}`;
-  return p;
+  // The same list shape the Overview sends: a `name\tkey-label` entry travels
+  // encoded, and the server matches it against the row's user + key.
+  const q = (name, sel) => !sel.length ? '' : `&${name}=${sel.map(v => v === FNONE ? '' : encodeURIComponent(v)).join(',')}`;
+  return p + q('user', f.clients) + q('model', f.models) + q('backend', f.backends);
 }
 
 const saveUsage = () => { try { localStorage.setItem('omq.us', JSON.stringify(S.us)); } catch { /* storage blocked */ } };
 
-/** The summary panel's title: the period as asked, then every filter that is on. */
-function usTitle() {
-  const u = S.us;
-  const full = u.period === 'custom' && usDateOk(u.from) && usDateOk(u.to) && u.from <= u.to;
-  // Matches what usagePath actually asked for — a broken range shows month.
-  let t = full ? `${usDayLabel(u.from)} – ${usDayLabel(u.to)}` : US_PERIOD_LABEL[u.period === 'custom' ? 'month' : u.period];
-  for (const d of US_DIMS) if (u[d]) t += ` · ${US_DIM_LABEL[d]} ${usShort(u[d])}`;
-  return t;
-}
+/** The summary panel's title: the live shared scope in words. */
+const usTitle = () => filterBits().join(' · ');
 
-/** The one explanation under the controls: where each period starts, and where
- *  a long tail of ids goes. */
+/** The one explanation under the controls: where the shared periods start,
+ *  and where a long tail of ids goes. */
 function usHint() {
   const month = new Date().toLocaleDateString('en-US', { month: 'short' });
-  return `Token totals survive restarts and updates. <b>This month</b> counts from ${month} 1, 00:00;`
-    + ` <b>This week</b> from Monday 00:00; <b>Last 24 h</b> is exact to the hour bucket.`
+  return `Token totals survive restarts and updates. The period and the client, model and backend scope come from the top-bar <b>Filters</b>:`
+    + ` <b>This month</b> counts from ${month} 1, 00:00; <b>This week</b> from Monday 00:00; figures are exact to the hour bucket.`
     + ` Churning client names beyond the caps fold into <b>other</b>. <b>Split by day</b>`
     + ` breaks the same figures down per local calendar day.`;
 }
@@ -2242,27 +2215,16 @@ const usTrunc = u => (u.rows_total > u.rows.length
   ? `<p class="us-note">biggest ${fmtNum(u.rows.length)} of ${fmtNum(u.rows_total)} rows — everything else counts in the figures above.</p>`
   : '');
 
-/** One filter select: its options plus the "All …" first choice. The current
- *  value is kept even when the period no longer holds it, so the choice the
- *  operator made never silently disappears. */
-function usSelect(dim, all) {
-  const sel = $(`#us-${dim}`);
-  const cur = S.us[dim];
-  const list = S.usage?.options?.[dim === 'user' ? 'users' : dim === 'model' ? 'models' : 'backends'] || [];
-  const opts = cur && !list.includes(cur) ? [cur, ...list] : list;
-  const key = `${all}\u0000${opts.join('\u0000')}`;
-  if (sel._opts !== key) {
-    sel._opts = key;
-    sel.innerHTML = `<option value="">${esc(all)}</option>${opts.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('')}`;
-  }
-  if (sel.value !== cur) sel.value = cur;
-}
+/** Which shared list a clicked usage dimension writes into. */
+const US_PICK_LIST = { user: 'clients', model: 'models', backend: 'backends' };
 
-/** A row or a bar clicked: that dimension is filtered to this one value. */
+/** A row or a bar clicked: the matching shared list narrows to that one
+ *  value, so the whole dashboard follows what the chart just showed. */
 function usPick(el) {
-  if (!el?.dataset.usDim) return;
-  S.us[el.dataset.usDim] = el.dataset.usVal || '';
-  saveUsage();
+  const list = US_PICK_LIST[el?.dataset.usDim];
+  if (!list) return;
+  S.filters[list] = el.dataset.usVal ? [el.dataset.usVal] : [];
+  saveFilters();
   poll();
 }
 
@@ -2275,22 +2237,17 @@ function renderUsage() {
   const head = US_GROUP_LABEL[group];
   // Mirror the stored choice onto the static controls; assigning `checked` /
   // `value` only when it differs keeps a focused control alone.
-  $$('#us-period input').forEach(r => { if (r.checked !== (r.value === S.us.period)) r.checked = r.value === S.us.period; });
   $$('#us-group input').forEach(r => { if (r.checked !== (r.value === group)) r.checked = r.value === group; });
   // Splitting the day grouping by day adds nothing, so the control is not shown.
   $('#us-split').hidden = group === 'day';
   $('#us-split-lab').hidden = group === 'day';
   $$('#us-split input').forEach(r => { if (r.checked !== (r.value === S.us.split)) r.checked = r.value === S.us.split; });
-  $('#us-dates').hidden = S.us.period !== 'custom';
-  for (const [id, key] of [['#us-from', 'from'], ['#us-to', 'to']]) {
-    const el = $(id);
-    if (el.value !== S.us[key]) el.value = S.us[key];
-  }
-  usSelect('user', 'All clients');
-  usSelect('model', 'All models');
-  usSelect('backend', 'All backends');
-  setHTML($('#us-chips'), US_DIMS.filter(d => S.us[d]).map(d =>
-    `<span class="chip on us-chip" data-us-dim="${d}" title="Clear this filter">${usCap(US_DIM_LABEL[d])}: ${esc(usShort(S.us[d]))} ${ico('x')}</span>`).join(''));
+  // The scope chip mirrors the Logs page: the live scope in words, and it
+  // opens the dialog the scope comes from.
+  const bits = scopeBits();
+  setHTML($('#us-chips'), bits.length
+    ? `<span class="chip on us-chip" title="Filters — click to change">${esc(bits.join(' · '))}</span>`
+    : '');
   setHTML($('#us-hint'), usHint());
   setHTML($('#us-sum-h'), esc(usTitle()));
   // A split chart draws the newest days only, so its title names what it drew.
@@ -2609,7 +2566,7 @@ function renderLogs() {
   // The scope prints where it bites: an Overview panel visibly shrinks, a log
   // list just stops showing rows, so say what is holding them back.
   const chip = $('#log-scope');
-  const bits = logBits();
+  const bits = scopeBits();
   chip.hidden = !bits.length;
   chip.textContent = bits.join(' · ');
   // Priority alone leaves this list untouched, so it neither fills the chip nor
@@ -4071,6 +4028,7 @@ function rvConvName(r) {
 function rvVisible() {
   const q = ($('#rv-filter').value || '').trim().toLowerCase();
   const show = $('#rv-show input:checked')?.value || 'all';
+  const span = scopeSpan();
   return S.reviews.filter(r => {
     const open = r.status === 'queued' || r.status === 'running';
     if (show === 'open' && !open) return false;
@@ -4078,6 +4036,10 @@ function rvVisible() {
     // Attention: what the standing rules say is worth reading. A manual review
     // has no verdict, so it never shows up here.
     if (show === 'attention' && !(r.auto && r.status === 'done' && r.attention === true)) return false;
+    // The shared Filters scope: the chosen interval, and the same client /
+    // model / backend rules the Logs list applies (a review knows no key label).
+    if (!(r.created_ms >= span.from && r.created_ms <= span.to)) return false;
+    if (!clientNamed(r.user) || !modelSel(r.model) || !backendSel(r.backend)) return false;
     if (!q) return true;
     return [r.conv_key, r.label, r.user, r.prompt_name, r.model, r.backend, r.status, r.rule_name]
       .some(v => String(v ?? '').toLowerCase().includes(q));
@@ -4116,6 +4078,11 @@ function rvMeta(r) {
 
 function renderReviews() {
   const cfg = S.reviewCfg;
+  // The scope chip mirrors the Logs page: what the shared Filters currently
+  // hold the list to, and it opens the dialog on click.
+  const rchip = $('#rv-scope');
+  rchip.hidden = !filtersActive();
+  rchip.textContent = filterBits().join(' · ');
   let banner = '';
   if (S.reviewsEnabled === false) {
     banner = `<div class="note warn-note">Reviews are switched off in <a href="#settings">Settings</a>: queued reviews wait until they are on again.</div>`;
@@ -5389,19 +5356,8 @@ $('#ov-tl-group').addEventListener('change', e => {
   render();
 });
 // The Usage page's controls are view state like the other choices, and each
-// change is one request for the numbers it asks for.
-$$('#us-period input').forEach(r => {
-  r.checked = S.us.period === r.value;
-  r.addEventListener('change', () => {
-    S.us.period = r.value;
-    // A custom range the picker has never filled gets the last week, so the
-    // first custom ask is a real range instead of a date picker half empty.
-    if (r.value === 'custom' && (!usDateOk(S.us.from) || !usDateOk(S.us.to) || S.us.from > S.us.to)) usPrefillWeek(S.us);
-    saveUsage();
-    render();
-    poll();
-  });
-});
+// change is one request for the numbers it asks for. The period and the
+// entity scope are not here — they come from the shared Filters dialog.
 $$('#us-group input').forEach(r => {
   r.checked = S.us.group === r.value;
   r.addEventListener('change', () => {
@@ -5420,23 +5376,13 @@ $$('#us-split input').forEach(r => {
     poll();
   });
 });
-US_DIMS.forEach(d => $(`#us-${d}`).addEventListener('change', e => {
-  S.us[d] = e.target.value;
-  saveUsage();
-  render();
-  poll();
-}));
-[['#us-from', 'from'], ['#us-to', 'to']].forEach(([sel, key]) => $(sel).addEventListener('change', e => {
-  S.us[key] = e.target.value;
-  saveUsage();
-  // Half a range or a backward one asks for nothing: the server needs both
-  // dates in order, so the page waits instead of failing the request.
-  if (usDateOk(S.us.from) && usDateOk(S.us.to) && S.us.from <= S.us.to) poll();
-}));
-// Rows and bars carry the filter they set; the chips clear the one they show.
+// Rows and bars narrow the shared scope to what was clicked; the scope chip
+// opens the dialog the scope comes from — as the Logs and Reviews chips do.
 $('#us-chart').addEventListener('click', e => usPick(e.target.closest('[data-us-dim]')));
 $('#us-table').addEventListener('click', e => usPick(e.target.closest('[data-us-dim]')));
-$('#us-chips').addEventListener('click', e => usPick(e.target.closest('[data-us-dim]')));
+$('#us-chips').addEventListener('click', openFilters);
+$('#log-scope').addEventListener('click', openFilters);
+$('#rv-scope').addEventListener('click', openFilters);
 // The Filters modal writes the scope on Apply (Esc/Cancel discard the edits).
 $('#dlg-filters').addEventListener('close', e => {
   if (e.target.returnValue === 'ok') {

@@ -420,10 +420,6 @@ dialog p { color: var(--fgColor-muted); margin: 0 0 14px; }
    grey cache, blue waiting/prefill, teal decode. --- */
 #us-tools { margin-bottom: 16px; }
 .us-lab { font-size: 13px; }
-#us-dates { display: inline-flex; align-items: center; gap: 8px; }
-#us-dates[hidden] { display: none; }
-#us-dates input { font-size: 12.5px; }
-#page-usage select { min-width: 0; }
 .us-stats { margin: 4px 0 6px; }
 .us-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .us-chips:empty { display: none; }
@@ -669,6 +665,8 @@ pre.content {
 .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .chip { font: 11.5px var(--mono); padding: 1px 7px; border-radius: 9px; background: var(--bgColor-muted); border: 1px solid var(--borderColor-default); color: var(--fgColor-muted); white-space: nowrap; }
 .chip.off { text-decoration: line-through; color: var(--bad); background: var(--bad-soft); border-color: transparent; }
+/* The Logs, Reviews and Usage scope chips all open the Filters dialog. */
+#log-scope, #rv-scope { cursor: pointer; }
 /* The scope chip on the Logs toolbar: it is only ever drawn while the Filters
    scope is doing something, so it wears the same accent as the button that set
    it rather than the grey of an ordinary chip. */

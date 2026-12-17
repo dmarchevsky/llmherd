@@ -70,20 +70,6 @@
     <section class="page" id="page-usage">
       <div class="page-h">
         <h1>Usage</h1>
-        <div class="page-tools">
-          <div class="seg" id="us-period" role="radiogroup" aria-label="Period">
-            <label><input type="radio" name="us-period" value="24h"><span>Last 24 h</span></label>
-            <label><input type="radio" name="us-period" value="week"><span>This week</span></label>
-            <label><input type="radio" name="us-period" value="month"><span>This month</span></label>
-            <label><input type="radio" name="us-period" value="all"><span>All time</span></label>
-            <label><input type="radio" name="us-period" value="custom"><span>Custom…</span></label>
-          </div>
-          <span id="us-dates" hidden>
-            <input class="form-control" type="date" id="us-from" aria-label="From date">
-            <span class="dim">→</span>
-            <input class="form-control" type="date" id="us-to" aria-label="To date">
-          </span>
-        </div>
       </div>
       <div class="page-tools" id="us-tools">
         <span class="dim us-lab">Group by</span>
@@ -99,9 +85,6 @@
           <label><input type="radio" name="us-split" value=""><span>Nothing</span></label>
           <label><input type="radio" name="us-split" value="day"><span>Day</span></label>
         </div>
-        <select class="form-select" id="us-user" aria-label="Client filter"></select>
-        <select class="form-select" id="us-model" aria-label="Model filter"></select>
-        <select class="form-select" id="us-backend" aria-label="Backend filter"></select>
         <span class="us-chips" id="us-chips"></span>
       </div>
       <p class="hint" id="us-hint"></p>
@@ -202,6 +185,7 @@
           </div>
           <button class="btn" data-action="rv-prompts" title="The prompts a review can start from">Prompts…</button>
           <button class="btn" data-action="rv-autorules" title="Rules that review finished conversations on their own">Auto-reviews…</button>
+          <span class="chip" id="rv-scope" hidden></span>
         </div>
       </div>
       <p class="hint">Send a conversation here with <b><span class="octi-ph" data-i="pencil"></span> Review</b> in the conversation viewer. A review runs only on an idle
@@ -234,7 +218,7 @@
 <dialog id="dlg-filters">
   <form method="dialog">
     <h3>Filters</h3>
-    <p>Applies to every Overview panel and to the Logs list.</p>
+    <p>Applies to the Overview panels, the Logs list, the Usage totals and the Reviews list.</p>
     <div id="f-time"></div>
     <div id="f-mode"></div>
     <div class="ftwo"><div id="f-clients"></div><div id="f-backends"></div></div>
