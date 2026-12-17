@@ -365,8 +365,8 @@ async function fetchLogs() {
   }
   const winMs_ = span ? span.to - span.from : winMs(win);
   const since = Math.floor(span ? span.from : nowish() - winMs(win));
-  const ask = `logs?since=${since}&win=${winMs_}`;
-  if (DEMO) return window.DemoApi.handle('GET', ask);
+  const q = `since=${since}&win=${winMs_}`;
+  if (DEMO) return window.DemoApi.handle('GET', `logs?${q}`);
   const headers = { 'X-Llmherd-UI': '1' };
   // Keyed on the window, not on `since`: `since` slides forward every poll, and
   // a tag that has to be re-fetched because it was asked one second later is
@@ -374,7 +374,7 @@ async function fetchLogs() {
   // their newest stamp), so "unchanged since you last asked for THIS window" is
   // exactly what a 304 means here. Any other window re-asks from scratch.
   if (logsTag && logsTagWin === tag) headers['If-None-Match'] = logsTag;
-  const res = await fetch(`api/${ask}`, { headers });
+  const res = await fetch(`api/logs?${q}`, { headers });
   if (res.status === 401) { toLogin(); throw new Error('sign in required'); }
   if (res.status === 304) return null;              // nothing changed; keep the list
   const text = await res.text();
@@ -398,14 +398,17 @@ async function act(method, path, body, okText) {
 }
 
 /** The Overview request: window and filter scope (see the Filters modal).
- *  A rolling preset sends its own name; a calendar period sends `24 h`, the
- *  most the Overview may ever draw; a custom interval sends its ends and reads
- *  the clamped ones back off the answer. */
+ *  A rolling preset sends its own name, a calendar period sends `24 h` — the
+ *  most the Overview may ever draw — and a custom interval sends its ends and
+ *  reads the clamped ones back off the answer. */
 function overviewPath() {
   const f = S.filters;
-  let p = f.win === 'custom' && msEnd(f.from) && msEnd(f.to) && f.to > f.from
-    ? `overview?from=${f.from}&to=${f.to}`
-    : `overview?window=${encodeURIComponent(FCALENDAR.includes(f.win) ? '24h' : f.win)}`;
+  // A torn custom interval, which neither storage nor the modal lets through,
+  // asks for the default window instead of a range nothing can name.
+  const win = FCALENDAR.includes(f.win) ? '24h'
+    : f.win === 'custom' ? (msEnd(f.from) && msEnd(f.to) && f.to > f.from ? null : '15m')
+      : f.win;
+  let p = win === null ? `overview?from=${f.from}&to=${f.to}` : `overview?window=${encodeURIComponent(win)}`;
   if (f.mode === 'key') p += '&mode=key';
   // An FNONE selection sends the empty value — the server reads "no entries"
   // as a scope that matches nothing.
@@ -617,6 +620,7 @@ function scopeSpan() {
   }
   return { from: now - winMs(f.win), to: now };
 }
+
 /** Does this log round sit inside the Overview scope? A round's identity is the
  *  side that carries it (IN wins). A captured row knows no API-key label and no
  *  priority, so the two axes a log cannot answer for are not applied here: a
