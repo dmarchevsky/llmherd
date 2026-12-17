@@ -44,7 +44,7 @@ pub struct UserRow {
     pub processed: usize,
     pub dropped: usize,
     pub ip: Option<IpAddr>,
-    /// The id is a registered client's name.
+    /// The id is a registered tenant's name.
     pub registered: bool,
 }
 
@@ -125,12 +125,12 @@ pub struct StateSnapshot {
     /// Request-log records dropped because the log channel was full.
     pub reqlog_dropped: u64,
     pub blocked_ips: HashSet<IpAddr>,
-    /// Blocked user ids plus disabled registered clients (blocking a client
+    /// Blocked user ids plus disabled registered tenants (blocking a tenant
     /// disables it, so both read as "blocked" here).
     pub blocked_users: HashSet<String>,
-    /// The disabled clients among `blocked_users`.
-    pub disabled_clients: HashSet<String>,
-    /// Per client, the highest priority level anything of theirs sits at right
+    /// The disabled tenants among `blocked_users`.
+    pub disabled_tenants: HashSet<String>,
+    /// Per tenant, the highest priority level anything of theirs sits at right
     /// now (`"high"` / `"top"`). What the dashboard marks, so the marker says what the
     /// board is doing rather than what was pinned once and has since drained.
     pub live_priority: Vec<(String, &'static str)>,
@@ -149,8 +149,8 @@ pub struct StateSnapshot {
     pub model_policy: Arc<crate::model_policy::Policy>,
 }
 
-/// Keep the highest level seen for one client (`top` beats `high`, `normal`
-/// is not stored at all — an absent client is an ordinary one).
+/// Keep the highest level seen for one tenant (`top` beats `high`, `normal`
+/// is not stored at all — an absent tenant is an ordinary one).
 fn note_priority(best: &mut HashMap<String, (&'static str, u8)>, user: &str, level: &'static str) {
     let rank = if level == "top" {
         2
@@ -188,11 +188,11 @@ pub fn capture(state: &Arc<AppState>, log_limit: usize) -> StateSnapshot {
             .collect()
     };
     // Taken on its own, after the per-user locks are released.
-    let (registered, disabled_clients): (HashSet<String>, HashSet<String>) = {
-        let clients = state.clients.lock_or_recover();
+    let (registered, disabled_tenants): (HashSet<String>, HashSet<String>) = {
+        let tenants = state.tenants.lock_or_recover();
         (
-            clients.names().into_iter().collect(),
-            clients.disabled_names().into_iter().collect(),
+            tenants.names().into_iter().collect(),
+            tenants.disabled_names().into_iter().collect(),
         )
     };
     for u in &mut users {
@@ -201,8 +201,8 @@ pub fn capture(state: &Arc<AppState>, log_limit: usize) -> StateSnapshot {
     let reqlog_dropped = state.convlog.dropped_count();
     let blocked_ips = state.blocked_ips.lock_or_recover().clone();
     let mut blocked_users = state.blocked_users.lock_or_recover().clone();
-    blocked_users.extend(disabled_clients.iter().cloned());
-    // Queued and running requests, per client, reduced to the level they carry.
+    blocked_users.extend(disabled_tenants.iter().cloned());
+    // Queued and running requests, per tenant, reduced to the level they carry.
     let live_priority: Vec<(String, &'static str)> = {
         let mut best: HashMap<String, (&'static str, u8)> = HashMap::new();
         for (user, queue) in state.queues.lock_or_recover().iter() {
@@ -211,7 +211,7 @@ pub fn capture(state: &Arc<AppState>, log_limit: usize) -> StateSnapshot {
             }
         }
         for run in state.runs.list() {
-            note_priority(&mut best, &run.client, run.priority);
+            note_priority(&mut best, &run.tenant, run.priority);
         }
         best.into_iter()
             .map(|(user, (level, _))| (user, level))
@@ -277,7 +277,7 @@ pub fn capture(state: &Arc<AppState>, log_limit: usize) -> StateSnapshot {
         reqlog_dropped,
         blocked_ips,
         blocked_users,
-        disabled_clients,
+        disabled_tenants,
         live_priority,
         backends,
         backend_waste,

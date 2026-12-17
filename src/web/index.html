@@ -19,7 +19,7 @@
       <a href="#overview" data-page="overview" aria-label="Overview" title="Overview"><span class="octi-ph nav-ico" data-i="dashboard"></span><span class="lbl">Overview</span></a>
       <a href="#usage" data-page="usage" aria-label="Usage" title="Usage"><span class="octi-ph nav-ico" data-i="graph"></span><span class="lbl">Usage</span></a>
       <a href="#backends" data-page="backends" aria-label="Backends" title="Backends"><span class="octi-ph nav-ico" data-i="server"></span><span class="lbl">Backends</span></a>
-      <a href="#clients" data-page="clients" aria-label="Clients" title="Clients"><span class="octi-ph nav-ico" data-i="key"></span><span class="lbl">Clients</span><span class="Counter" id="nav-clients"></span></a>
+      <a href="#tenants" data-page="tenants" aria-label="Tenants" title="Tenants"><span class="octi-ph nav-ico" data-i="key"></span><span class="lbl">Tenants</span><span class="Counter" id="nav-tenants"></span></a>
       <a href="#logs" data-page="logs" aria-label="Logs" title="Logs"><span class="octi-ph nav-ico" data-i="log"></span><span class="lbl">Logs</span><span class="Counter" id="nav-logs"></span></a>
       <a href="#reviews" data-page="reviews" aria-label="Reviews" title="Reviews"><span class="octi-ph nav-ico" data-i="code-review"></span><span class="lbl">Reviews</span><span class="Counter" id="nav-reviews"></span></a>
       <a href="#settings" data-page="settings" aria-label="Settings" title="Settings"><span class="octi-ph nav-ico" data-i="gear"></span><span class="lbl">Settings</span><span class="Counter" id="nav-settings"></span></a>
@@ -37,7 +37,7 @@
       <button class="nav-toggle" id="nav-toggle" data-action="nav-open" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false"><span class="octi-ph" data-i="three-bars"></span></button>
       <span class="top-title" id="top-title">Overview</span>
       <div class="stats" id="stats"></div>
-      <button class="btn" id="ov-filters" data-action="filters" title="Time, clients, backends and models">Filters<span class="fdot" id="f-dot" hidden></span></button>
+      <button class="btn" id="ov-filters" data-action="filters" title="Time, tenants, backends and models">Filters<span class="fdot" id="f-dot" hidden></span></button>
     </header>
 
     <section class="page" id="page-overview">
@@ -64,7 +64,7 @@
         </div>
         <div id="ov-now"></div></div>
       <div class="Box bx-pad"><div class="Box-header"><h2>Backends</h2><a href="#backends" class="more">Manage <span class="octi-ph" data-i="chevron-right"></span></a></div><div class="tscroll" id="ov-backends"></div></div>
-      <div class="Box bx-pad"><div class="Box-header"><h2>Clients</h2><a href="#clients" class="more">All clients <span class="octi-ph" data-i="chevron-right"></span></a></div><div class="tscroll" id="ov-clients"></div></div>
+      <div class="Box bx-pad"><div class="Box-header"><h2>Tenants</h2><a href="#tenants" class="more">All tenants <span class="octi-ph" data-i="chevron-right"></span></a></div><div class="tscroll" id="ov-tenants"></div></div>
     </section>
 
     <section class="page" id="page-usage">
@@ -74,8 +74,8 @@
       <div class="page-tools" id="us-tools">
         <span class="dim us-lab">Group by</span>
         <div class="seg" id="us-group" role="radiogroup" aria-label="Group by">
-          <label><input type="radio" name="us-group" value="user"><span>Client</span></label>
-          <label><input type="radio" name="us-group" value="userkey"><span>Client + label</span></label>
+          <label><input type="radio" name="us-group" value="user"><span>Tenant</span></label>
+          <label><input type="radio" name="us-group" value="userkey"><span>Tenant + label</span></label>
           <label><input type="radio" name="us-group" value="model"><span>Model</span></label>
           <label><input type="radio" name="us-group" value="backend"><span>Backend</span></label>
           <label><input type="radio" name="us-group" value="day"><span>Day</span></label>
@@ -113,26 +113,26 @@
       <div class="Box" id="backends"></div>
     </section>
 
-    <section class="page" id="page-clients">
+    <section class="page" id="page-tenants">
       <div class="page-h">
-        <h1>Clients</h1>
+        <h1>Tenants</h1>
         <div class="page-tools">
-          <div class="seg" id="client-filter" role="radiogroup" aria-label="Show">
-            <label><input type="radio" name="client-filter" value="all" checked><span>All</span></label>
-            <label><input type="radio" name="client-filter" value="registered"><span>Registered</span></label>
-            <label><input type="radio" name="client-filter" value="unregistered"><span>Unregistered</span></label>
+          <div class="seg" id="tenant-filter" role="radiogroup" aria-label="Show">
+            <label><input type="radio" name="tenant-filter" value="all" checked><span>All</span></label>
+            <label><input type="radio" name="tenant-filter" value="registered"><span>Registered</span></label>
+            <label><input type="radio" name="tenant-filter" value="unregistered"><span>Unregistered</span></label>
           </div>
-          <button class="btn" id="client-expand" data-action="expand-clients">Expand all</button>
-          <button class="btn btn-primary" data-action="new-client">+ New client</button>
+          <button class="btn" id="tenant-expand" data-action="expand-tenants">Expand all</button>
+          <button class="btn btn-primary" data-action="new-tenant">+ New tenant</button>
         </div>
       </div>
-      <p class="hint"><b>Registered</b> clients authenticate with their API keys and keep their settings across restarts.
+      <p class="hint"><b>Registered</b> tenants authenticate with their API keys and keep their settings across restarts.
         <b>Unregistered</b> ids come from <code>X-User-ID</code> (or the client's IP) and are shown while active.
-        Open a client to manage its keys. A client or key marked <span class="Label Label--attention">redacted</span> keeps its log
+        Open a tenant to manage its keys. A tenant or key marked <span class="Label Label--attention">redacted</span> keeps its log
         entries but stores no request/response text; any single request can opt out the same way by sending the
         <code>X-Redact-Log</code> header. Requests send their key as
         <code>Authorization: Bearer &lt;key&gt;</code> or <code>X-Api-Key: &lt;key&gt;</code>.</p>
-      <div class="Box" id="client-list"></div>
+      <div class="Box" id="tenant-list"></div>
       <div class="section-h blocked-h"><h2>Blocked</h2><span class="Counter" id="blocked-count" hidden></span></div>
       <div class="grid2">
         <div class="Box bx-pad"><div class="Box-header"><h2>Blocked IDs</h2></div><div id="blocked-users"></div></div>
@@ -141,10 +141,10 @@
       <div class="section-h"><h2>Settings</h2></div>
       <div class="Box bx-pad">
         <div class="set-row first">
-          <div class="set-l"><label for="client-autopin">Label autopin</label>
-            <div class="set-help">A key no client owns that reads <code>&lt;client&gt;:&lt;label&gt;</code> enrols itself as that enabled client's key with that label, so devices enrol their own keys. On, anyone who knows a client name can get a key; off, only keys given out here are known.</div>
+          <div class="set-l"><label for="tenant-autopin">Label autopin</label>
+            <div class="set-help">A key no tenant owns that reads <code>&lt;tenant&gt;:&lt;label&gt;</code> enrols itself as that enabled tenant's key with that label, so devices enrol their own keys. On, anyone who knows a tenant name can get a key; off, only keys given out here are known.</div>
           </div>
-          <div class="set-c"><label class="switch" id="autopin-wrap"><input type="checkbox" id="client-autopin"><span></span></label></div>
+          <div class="set-c"><label class="switch" id="autopin-wrap"><input type="checkbox" id="tenant-autopin"><span></span></label></div>
         </div>
       </div>
     </section>
@@ -176,7 +176,7 @@
       <div class="page-h">
         <h1>Reviews</h1>
         <div class="toolbar">
-          <input class="form-control" type="search" id="rv-filter" placeholder="Filter by conversation, client, prompt, model…" autocomplete="off">
+          <input class="form-control" type="search" id="rv-filter" placeholder="Filter by conversation, tenant, prompt, model…" autocomplete="off">
           <div class="seg" id="rv-show" role="radiogroup" aria-label="Reviews shown">
             <label><input type="radio" name="rv-show" value="all" checked><span>All</span></label>
             <label><input type="radio" name="rv-show" value="open"><span>Pending</span></label>
@@ -221,7 +221,7 @@
     <p>Applies to the Overview panels, the Logs list, the Usage totals and the Reviews list.</p>
     <div id="f-time"></div>
     <div id="f-mode"></div>
-    <div class="ftwo"><div id="f-clients"></div><div id="f-backends"></div></div>
+    <div class="ftwo"><div id="f-tenants"></div><div id="f-backends"></div></div>
     <div id="f-models"></div>
     <div id="f-priority"></div>
     <div class="dlg-actions">
@@ -233,16 +233,16 @@
   </form>
 </dialog>
 
-<dialog id="dlg-client">
-  <form method="dialog" data-form="client">
-    <h3 data-title>New client</h3>
+<dialog id="dlg-tenant">
+  <form method="dialog" data-form="tenant">
+    <h3 data-title>New tenant</h3>
     <label>Name <input class="form-control" name="name" required pattern="[A-Za-z0-9._\-]{1,64}" placeholder="e.g. codex-laptop" autocomplete="off"></label>
-    <p class="field-hint">Letters, digits, <code>. _ -</code>. Requests with this client's keys queue under this name.</p>
+    <p class="field-hint">Letters, digits, <code>. _ -</code>. Requests with this tenant's keys queue under this name.</p>
     <label>Note <input class="form-control" name="note" placeholder="optional" autocomplete="off"></label>
     <label class="check" data-only="edit"><input type="checkbox" name="disabled"> Disabled — its keys are rejected with 403</label>
-    <label class="check" data-only="edit"><input type="checkbox" name="redact_log"> Redact log — do not save request/response text for this client</label>
+    <label class="check" data-only="edit"><input type="checkbox" name="redact_log"> Redact log — do not save request/response text for this tenant</label>
     <p class="field-hint" data-only="edit">Log entries are still written — user, model, backend, status, size, session,
-      timing — only the captured body text is left out, here and for every key of this client. Any single request can
+      timing — only the captured body text is left out, here and for every key of this tenant. Any single request can
       opt out the same way by sending the <code>X-Redact-Log</code> header. Lines already in the
       log file keep what they stored.</p>
     <div class="dlg-actions"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn btn-primary" data-submit>Create</button></div>
@@ -252,7 +252,7 @@
 <dialog id="dlg-key">
   <form method="dialog" data-form="key">
     <h3>Add API key</h3>
-    <label>Client <select class="form-select" name="client"></select></label>
+    <label>Tenant <select class="form-select" name="tenant"></select></label>
     <div class="seg">
       <label><input type="radio" name="mode" value="generate" checked><span>Generate</span></label>
       <label><input type="radio" name="mode" value="manual"><span>Enter key</span></label>
@@ -272,7 +272,7 @@
     <p class="field-hint">The key string itself never changes — <b>Delete</b> it and hand out a new one.</p>
     <label>Label <input class="form-control" name="label" placeholder="optional, e.g. laptop" autocomplete="off"></label>
     <label class="check"><input type="checkbox" name="redact_log"> Redact log — do not save request/response text for this key</label>
-    <p class="field-hint">A key can only switch capture off: if its client is marked
+    <p class="field-hint">A key can only switch capture off: if its tenant is marked
       <span class="Label Label--attention">redacted</span>, its keys stay covered whatever they say here. The <code>X-Redact-Log</code>
       header likewise hides a single request only.</p>
     <div class="dlg-actions"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn btn-primary">Save</button></div>
@@ -282,7 +282,7 @@
 <dialog id="dlg-key-created">
   <form method="dialog">
     <h3>Key created</h3>
-    <p>Key for <b data-client></b>. It stays visible on the client page too.</p>
+    <p>Key for <b data-tenant></b>. It stays visible on the tenant page too.</p>
     <div class="keybox"><code data-key></code><button type="button" class="btn btn-sm btn-icon" data-action="copy-created" title="Copy the key" aria-label="Copy the key"><span class="octi-ph" data-i="copy"></span></button></div>
     <div class="dlg-actions"><button value="ok" class="btn btn-primary">Done</button></div>
   </form>
@@ -376,7 +376,7 @@
     <h3 data-title>New auto-review rule</h3>
     <label>Name <input class="form-control" name="name" maxlength="80" autocomplete="off"></label>
     <label>Backend <select class="form-select" name="backend" data-any="Any backend"></select></label>
-    <label>Client <select class="form-select" name="client" data-any="Any client"></select></label>
+    <label>Tenant <select class="form-select" name="tenant" data-any="Any tenant"></select></label>
     <label>Label pattern <input class="form-control" name="label" spellcheck="false" autocomplete="off" placeholder="e.g. ci-* — matched against the conversation label"></label>
     <p class="field-hint"><code>*</code> matches anything, <code>?</code> one character; case-insensitive. A conversation without a label never matches a pattern.</p>
     <label>Prompt <select class="form-select" name="prompt_id"></select></label>
@@ -443,7 +443,7 @@
     </select></label>
     <label class="check"><input type="checkbox" name="redact_log"> Redact log — do not save response text from this backend</label>
     <p class="field-hint">Log entries stay — user, model, status, size, timing — only the captured response text is
-      left out. A request's own text is logged before a backend is chosen, so it is covered by the client/key
+      left out. A request's own text is logged before a backend is chosen, so it is covered by the tenant/key
       setting, not by this one.</p>
     <div class="test-row"><button type="button" class="btn btn-sm" data-action="test-backend">Test connection</button><span class="test-result" data-test></span></div>
     <div class="dlg-actions"><button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn btn-primary" data-submit>Add backend</button></div>

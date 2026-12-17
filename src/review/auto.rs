@@ -1,6 +1,6 @@
 //! Standing rules that turn finished conversations into reviews.
 //!
-//! A rule watches conversations that match its filters (backend, client, label)
+//! A rule watches conversations that match its filters (backend, tenant, label)
 //! and reviews each one — or a batch of them in one call — after the
 //! conversation has gone quiet for its cooldown. The conversation is considered
 //! over at `cooldown` after its last turn: agent sessions pause for minutes at
@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 
-use crate::clients::now_ms;
+use crate::tenants::now_ms;
 use crate::convlog::ConvSummary;
 use crate::dispatcher::AppState;
 use crate::lock::LockExt;
@@ -73,7 +73,7 @@ pub fn matches(rule: &AutoRule, s: &ConvSummary) -> bool {
     {
         return false;
     }
-    if !rule.client.is_empty() && s.user != rule.client {
+    if !rule.tenant.is_empty() && s.user != rule.tenant {
         return false;
     }
     if !rule.label.is_empty()
@@ -307,7 +307,7 @@ mod tests {
             name: "rule".into(),
             enabled: true,
             backend: String::new(),
-            client: String::new(),
+            tenant: String::new(),
             label: String::new(),
             prompt_id: "default".into(),
             model: "m".into(),
@@ -356,8 +356,8 @@ mod tests {
             "a scheme on the recorded backend is ignored"
         );
         assert!(!matches(&rule(|r| r.backend = "backup".into()), &c));
-        assert!(matches(&rule(|r| r.client = "alice".into()), &c));
-        assert!(!matches(&rule(|r| r.client = "bob".into()), &c));
+        assert!(matches(&rule(|r| r.tenant = "alice".into()), &c));
+        assert!(!matches(&rule(|r| r.tenant = "bob".into()), &c));
         assert!(matches(&rule(|r| r.label = "ci-*".into()), &conv(|c| c.session_label = Some("ci-build".into()))));
         assert!(
             !matches(&rule(|r| r.label = "ci-*".into()), &c),

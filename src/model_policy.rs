@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::clients::{StoreError, now_ms, random_hex, read_store_or_migrate, write_store_atomic};
+use crate::tenants::{StoreError, now_ms, random_hex, read_store_or_migrate, write_store_atomic};
 
 pub const DEFAULT_MODELS_FILE: &str = "models.yaml";
 
@@ -57,7 +57,7 @@ pub struct Rule {
     /// Created by a model's on/off switch (an exact name) rather than typed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_toggle: bool,
-    #[serde(default, skip_serializing_if = "crate::clients::is_zero_ms")]
+    #[serde(default, skip_serializing_if = "crate::tenants::is_zero_ms")]
     pub created_at_ms: u64,
 }
 

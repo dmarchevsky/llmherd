@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use llmherd::{admin, audit, auth, clients, config, control, dispatcher, metrics, model_policy, settings, web};
+use llmherd::{admin, audit, auth, tenants, config, control, dispatcher, metrics, model_policy, settings, web};
 
 use llmherd::control::{admin_model_load, admin_model_unload, admin_models_state};
 use llmherd::dispatcher::{AppState, proxy_handler, run_worker};
@@ -80,7 +80,7 @@ fn unauthorized_response() -> Response {
 
 /// Optional API-key auth middleware. If no key is configured (`api_key` is
 /// None), all requests pass through untouched. When one is, the request must
-/// present it or the key of an enabled client.
+/// present it or the key of an enabled tenant.
 async fn auth_middleware(
     State((api_key, state)): State<(Option<String>, Arc<AppState>)>,
     request: Request,
@@ -94,14 +94,14 @@ async fn auth_middleware(
         return unauthorized_response();
     };
 
-    let client_ok = || {
+    let tenant_key_ok = || {
         state
-            .clients
+            .tenants
             .lock_or_recover()
             .resolve(&provided)
             .is_some_and(|c| !c.disabled)
     };
-    if auth::constant_time_eq(&provided, &expected) || client_ok() {
+    if auth::constant_time_eq(&provided, &expected) || tenant_key_ok() {
         next.run(request).await
     } else {
         unauthorized_response()
@@ -218,7 +218,7 @@ async fn main() {
         pinned_by.insert("metrics_token", name.to_string());
     }
 
-    // Store files (clients, model rules) and the request log live next to
+    // Store files ((tenant store, model rules)) and the request log live next to
     // appconf.yaml unless a path says otherwise. See `settings::store_path`.
     let config_dir = settings::config_dir(&args.model_config);
     let mut resolved = std::collections::BTreeMap::new();
@@ -291,7 +291,7 @@ async fn main() {
     // Clamped to the container's own memory: a queue that can outgrow the box
     // holding it is not a limit (see `config::queue_budget`).
     let max_queued_bytes = config::queue_budget(eff.max_queued_bytes.unwrap_or(512 * 1024 * 1024));
-    let clients_file = store_file("clients_file", eff.clients_file.clone(), clients::DEFAULT_CLIENTS_FILE);
+    let tenants_file = store_file("tenants_file", eff.tenants_file.clone(), tenants::DEFAULT_TENANTS_FILE);
     let models_file = store_file("models_file", eff.models_file.clone(), model_policy::DEFAULT_MODELS_FILE);
     // The request log follows the same store-file rule: a relative path (the
     // default bare name included) resolves from the appconf.yaml folder, so
@@ -438,14 +438,14 @@ async fn main() {
         info!("{note}");
     }
 
-    // A clients file that exists but cannot be read is fatal: running with an
-    // empty store would answer every keyed client as a stranger, and the
+    // A tenants file that exists but cannot be read is fatal: running with an
+    // empty store would answer every keyed tenant as a stranger, and the
     // first change made in the web UI would overwrite the file.
-    match clients::ClientStore::load(&clients_file) {
+    match tenants::TenantStore::load(&tenants_file) {
         Ok(store) => {
-            info!("Loaded {} client(s) from {}", store.len(), clients_file);
-            *state.clients.lock_or_recover() = store;
-            state.apply_client_store();
+            info!("Loaded {} tenant(s) from {}", store.len(), tenants_file);
+            *state.tenants.lock_or_recover() = store;
+            state.apply_tenant_store();
         }
         Err(e) => {
             eprintln!("Error: {e}");
@@ -659,7 +659,7 @@ async fn main() {
     // why rather than find it out from a failing curl.
     info!(
         "Admin API (/admin/*): {}",
-        admin_gate.describe(state.clients.lock_or_recover().len())
+        admin_gate.describe(state.tenants.lock_or_recover().len())
     );
 
     let mut app = Router::new()
@@ -734,7 +734,7 @@ async fn main() {
     // The admin API (model load/unload control) — never proxied to backends,
     // and deliberately outside the proxy's own key rule: it answers to the
     // admin gate instead (see `admin.rs`), which knows the dashboard login and
-    // treats a client key as a last resort rather than as the norm.
+    // treats a tenant key as a last resort rather than as the norm.
     app = app.merge(
         Router::new()
             .route("/admin/models", get(admin_models_state))

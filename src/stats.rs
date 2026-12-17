@@ -55,9 +55,9 @@ pub struct Timing {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finished {
     pub at_ms: u64,
-    pub client: String,
+    pub tenant: String,
     /// API key label (or id), `none` for keyless traffic — the per-key identity
-    /// the Overview's client+label mode groups by.
+    /// the Overview's tenant+label mode groups by.
     pub key: String,
     pub model: String,
     /// Metrics label of the backend; `None` when it was never dispatched.
@@ -108,7 +108,7 @@ pub fn key_or_none(label: &Option<String>) -> String {
 
 impl Finished {
     /// Failures the operator should look at. Client disconnects and blocked
-    /// clients are not errors of the proxy or its backends.
+    /// tenants are not errors of the proxy or its backends.
     pub fn is_error(&self) -> bool {
         matches!(
             self.outcome,
@@ -128,7 +128,7 @@ impl Finished {
     fn to_journal(&self) -> JournalLine {
         JournalLine {
             at_ms: self.at_ms,
-            client: self.client.clone(),
+            tenant: self.tenant.clone(),
             key: self.key.clone(),
             model: self.model.clone(),
             backend: self.backend.clone(),
@@ -154,7 +154,10 @@ impl Finished {
 #[derive(Serialize, Deserialize)]
 struct JournalLine {
     at_ms: u64,
-    client: String,
+    /// Written as `tenant`; journals written before the rename carry `client`
+    /// and load through the alias.
+    #[serde(alias = "client")]
+    tenant: String,
     key: String,
     model: String,
     backend: Option<String>,
@@ -181,13 +184,16 @@ impl JournalLine {
         let leak = |s: String| -> &'static str {
             if s.is_empty() { "" } else { Box::leak(s.into_boxed_str()) }
         };
+        // Journals written before the rename stored the outcome string
+        // `client_gone`; replay surfaces the current name.
+        let outcome = if self.outcome == "client_gone" { "tenant_gone".to_string() } else { self.outcome };
         Finished {
             at_ms: self.at_ms,
-            client: self.client,
+            tenant: self.tenant,
             key: self.key,
             model: self.model,
             backend: self.backend,
-            outcome: leak(self.outcome),
+            outcome: leak(outcome),
             session: self.session,
             session_label: self.session_label,
             priority: leak(self.priority),
@@ -403,14 +409,14 @@ impl Stats {
         q.range(start..).cloned().collect()
     }
 
-    /// The finished requests that could parent a compaction from this client
-    /// (see [`crate::link`]): same client, same API key, same model (so the
+    /// The finished requests that could parent a compaction from this tenant
+    /// (see [`crate::link`]): same tenant, same API key, same model (so the
     /// parent's affinity key is the right one to inherit), inside the linking
     /// window, and not themselves compactions. Collected here rather than by
     /// cloning the window because the request path calls it on every summary.
     pub fn compaction_candidates(
         &self,
-        client: &str,
+        tenant: &str,
         key: &str,
         model: &str,
         self_conversation: Option<&str>,
@@ -422,7 +428,7 @@ impl Stats {
             .rev()
             .take_while(|f| f.at_ms >= cutoff)
             .filter(|f| {
-                f.client == client
+                f.tenant == tenant
                     && f.key == key
                     && f.model == model
                     && f.kind != Some(crate::classify::KIND_COMPACTION)
@@ -555,7 +561,7 @@ pub struct Agg {
     busy_secs: f64,
 }
 
-/// What the Overview shows for a group: a backend, a client, or everything.
+/// What the Overview shows for a group: a backend, a tenant, or everything.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Summary {
     pub requests: u64,
@@ -646,10 +652,10 @@ pub fn buckets<T>(from_ms: u64, to_ms: u64, items: impl IntoIterator<Item = (u64
 mod tests {
     use super::*;
 
-    fn fin(at_ms: u64, client: &str, backend: &str, outcome: &'static str, timing: Timing) -> Finished {
+    fn fin(at_ms: u64, tenant: &str, backend: &str, outcome: &'static str, timing: Timing) -> Finished {
         Finished {
             at_ms,
-            client: client.into(),
+            tenant: tenant.into(),
             key: "none".into(),
             model: "llama3".into(),
             backend: Some(backend.into()),
@@ -677,7 +683,7 @@ mod tests {
     ) -> Finished {
         Finished {
             at_ms,
-            client: "pi".into(),
+            tenant: "pi".into(),
             key: "main".into(),
             model: "qwen".into(),
             backend: Some("gpu1".into()),
@@ -713,8 +719,8 @@ mod tests {
         ));
         s.record(sess(now - 1_000, "thread-a", "normal", None));
         s.record(Finished {
-            client: "other".into(),
-            ..sess(now - 500, "other-client", "normal", None)
+            tenant: "other".into(),
+            ..sess(now - 500, "other-tenant", "normal", None)
         });
         s.record(Finished {
             key: "second-key".into(),
@@ -875,7 +881,7 @@ mod tests {
             fin(2, "dm", "gpu:1", "ok", ok(3.0, 10.0, 400)),
             fin(3, "n8n", "gpu:1", "backend_error", Timing { duration: Some(2.0), ..Default::default() }),
             fin(4, "n8n", "cpu:2", "ok", Timing { status: Some(500), ..Default::default() }),
-            fin(5, "n8n", "cpu:2", "client_gone", Timing::default()),
+            fin(5, "n8n", "cpu:2", "tenant_gone", Timing::default()),
         ];
         let by_backend = group_by(&items, |f| f.backend.clone());
         let gpu = by_backend["gpu:1"].clone().summary();
@@ -888,8 +894,8 @@ mod tests {
         let cpu = by_backend["cpu:2"].clone().summary();
         assert_eq!((cpu.requests, cpu.errors, cpu.gen_p50), (2, 1, None));
 
-        let by_client = group_by(&items, |f| Some(f.client.clone()));
-        let dm = by_client["dm"].clone().summary();
+        let by_tenant = group_by(&items, |f| Some(f.tenant.clone()));
+        let dm = by_tenant["dm"].clone().summary();
         assert_eq!((dm.prompt_tokens, dm.completion_tokens, dm.wait_p95), (200, 600, Some(1.0)));
     }
 
@@ -965,8 +971,29 @@ mod tests {
         s2.attach_journal(path).expect("re-attach");
         let all = s2.finished_since(0);
         assert_eq!(all.iter().map(|f| f.at_ms).collect::<Vec<_>>(), vec![now - 2_000, now - 1_000]);
-        assert_eq!((all[0].client.as_str(), all[0].outcome, all[0].timing.ttft), ("ada", "ok", Some(1.5)));
-        assert_eq!((all[1].client.as_str(), all[1].outcome), ("dm", "backend_error"));
+        assert_eq!((all[0].tenant.as_str(), all[0].outcome, all[0].timing.ttft), ("ada", "ok", Some(1.5)));
+        assert_eq!((all[1].tenant.as_str(), all[1].outcome), ("dm", "backend_error"));
+    }
+
+    /// A journal written before the rename carries `client` for the account
+    /// field and the outcome string `client_gone`; replay loads the field
+    /// through the alias and normalizes the outcome to `tenant_gone`.
+    #[test]
+    fn journal_replay_normalizes_the_legacy_client_gone_outcome() {
+        let path = tmpj("legacy.jsonl");
+        let now = now_ms();
+        let mut rec =
+            serde_json::to_value(fin(now - 1_000, "old", "gpu1", "client_gone", Timing::default()).to_journal())
+                .unwrap();
+        let obj = rec.as_object_mut().unwrap();
+        let tenant = obj.remove("tenant").unwrap();
+        obj.insert("client".into(), tenant);
+        std::fs::write(&path, format!("{}\n", rec)).unwrap();
+        let s = Stats::default();
+        s.attach_journal(path).expect("attach");
+        let all = s.finished_since(0);
+        assert_eq!(all.len(), 1);
+        assert_eq!((all[0].tenant.as_str(), all[0].outcome), ("old", "tenant_gone"));
     }
 
     /// Rids restart at 1 every boot; the replayed records carry ids the kept

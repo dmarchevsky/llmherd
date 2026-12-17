@@ -72,7 +72,7 @@ The Logs list SHALL return the whole requested time window (no row-count limit),
 
 ### Requirement: The Usage page totals tokens by grouping, filters and period
 
-The dashboard SHALL have a Usage page that totals tokens for a chosen period — rolling last 24 h, current week (from Monday 00:00), current calendar month, all-time, or a custom date range — grouping rows by client, client + key label, model, backend or day, with client, model and backend filters that combine with the grouping. The page SHALL call the queue identity `client`, the word the rest of the dashboard uses; the endpoint keeps its `user` and `userkey` grouping names.
+The dashboard SHALL have a Usage page that totals tokens for a chosen period — rolling last 24 h, current week (from Monday 00:00), current calendar month, all-time, or a custom date range — grouping rows by tenant, tenant + key label, model, backend or day, with tenant, model and backend filters that combine with the grouping. The page SHALL call the queue identity `tenant`, the word the rest of the dashboard uses; the endpoint keeps its `user` and `userkey` grouping names.
 
 #### Scenario: Combined query sums what it shows
 
@@ -87,7 +87,7 @@ The dashboard SHALL have a Usage page that totals tokens for a chosen period —
 #### Scenario: The page names the identity client
 
 - **WHEN** the operator opens the Usage page
-- **THEN** its grouping control, its filter selects, its filter chips and its table header say client, and no control on the page says user
+- **THEN** its grouping control, its filter selects, its filter chips and its table header say tenant, and no control on the page says user
 
 ### Requirement: Dashboard shows the all-time token total
 
@@ -100,12 +100,12 @@ The dashboard top bar SHALL show the all-time token total as one figure, refresh
 
 ### Requirement: The Usage page splits a grouping by day
 
-The Usage page SHALL offer a day split for the client, client + label, model and backend groupings. `GET /ui/api/usage` SHALL answer a `by=day` query with one row per entity per local calendar day and a separate list of per-day totals. The page SHALL show the period in one chart — one bar per entity per day, the five largest entities plus a `rest` bar — and one table whose figures sum to the summary, drawing at most its newest 31 days. An unknown `by` value SHALL answer `400`.
+The Usage page SHALL offer a day split for the tenant, tenant + label, model and backend groupings. `GET /ui/api/usage` SHALL answer a `by=day` query with one row per entity per local calendar day and a separate list of per-day totals. The page SHALL show the period in one chart — one bar per entity per day, the five largest entities plus a `rest` bar — and one table whose figures sum to the summary, drawing at most its newest 31 days. An unknown `by` value SHALL answer `400`.
 
 #### Scenario: Tokens per client per day
 
-- **WHEN** the operator groups by client and turns the day split on
-- **THEN** one chart shows a group of bars per day — one bar per client, the five largest of the period plus a `rest` bar — and the table lists one row per client per day (client, day, in, cached, out, total, requests)
+- **WHEN** the operator groups by tenant and turns the day split on
+- **THEN** one chart shows a group of bars per day — one bar per tenant, the five largest of the period plus a `rest` bar — and the table lists one row per tenant per day (tenant, day, in, cached, out, total, requests)
 
 #### Scenario: A long range draws the newest days
 
@@ -148,11 +148,11 @@ The day split SHALL return at most 500 entity-day rows, biggest first, and the t
 
 ### Requirement: The Overview marks a conversation's priority beside its name
 
-The Overview SHALL show a conversation's priority mark before its name — after the client swatch in a Requests lane label, and immediately before the session name in a Now conversation header — so a long name clips on the right instead of pushing the mark out of the column. A mark that is a control keeps its click action where it moves. A request that belongs to no session carries no mark.
+The Overview SHALL show a conversation's priority mark before its name — after the tenant swatch in a Requests lane label, and immediately before the session name in a Now conversation header — so a long name clips on the right instead of pushing the mark out of the column. A mark that is a control keeps its click action where it moves. A request that belongs to no session carries no mark.
 
 #### Scenario: A long name keeps its mark
 
-- **WHEN** a lane's client or session name is too long for the label column
+- **WHEN** a lane's tenant or session name is too long for the label column
 - **THEN** the mark still shows at the left of the name and the name is the thing clipped at the right edge
 
 #### Scenario: The header mark still cycles
@@ -186,7 +186,7 @@ Each priority level SHALL carry its own shape as well as its own colour: `low` a
 
 ### Requirement: Shared components render as Primer Product UI
 
-The dashboard's shared components — buttons, form controls, panels, tables, status labels, counters, toasts and dialogs — SHALL render with Primer Product UI styles. The neutral surface, text and border colours and the light and dark themes SHALL come from Primer colour tokens, with the dark theme following the system automatically. App-specific hues that carry queue meaning (stage colours, client identity swatches, priority colours) are exempt and keep their own tokens beside the Primer ones.
+The dashboard's shared components — buttons, form controls, panels, tables, status labels, counters, toasts and dialogs — SHALL render with Primer Product UI styles. The neutral surface, text and border colours and the light and dark themes SHALL come from Primer colour tokens, with the dark theme following the system automatically. App-specific hues that carry queue meaning (stage colours, tenant identity swatches, priority colours) are exempt and keep their own tokens beside the Primer ones.
 
 #### Scenario: The dark theme follows the system
 
@@ -240,34 +240,6 @@ The compiled Primer stylesheet with its colour tokens, and the Octicon path data
 - **WHEN** someone asks which Primer and Octicons versions ship
 - **THEN** the regen script names the pinned package versions
 
-### Requirement: The Clients page carries a Blocked section
-
-The dashboard SHALL show blocked IDs and blocked IP addresses as a Blocked section at the bottom of the Clients page — one panel per list, each row keeping its Unblock action — with a count beside the section heading equal to the two lists' total. A disabled or blocked client SHALL need no list of its own: the Clients row carries its badge and its Block or Unblock action. The sidebar SHALL have no Blocked item. An empty list SHALL keep its empty-state line.
-
-#### Scenario: Blocked entries show under Clients
-
-- **WHEN** the operator opens the Clients page while an id and an IP are blocked
-- **THEN** the Blocked section lists both, under heads **Blocked IDs** and **Blocked IP addresses**, with working Unblock actions, and the heading's count is the two lists' total
-
-#### Scenario: A disabled client needs no second list
-
-- **WHEN** a registered client is disabled
-- **THEN** it shows in the client list with its badge and its Unblock action, and the Blocked section holds no client rows
-
-#### Scenario: Nothing is blocked
-
-- **WHEN** no id or IP is blocked
-- **THEN** both panels show their empty-state lines and the heading shows no count
-
-### Requirement: The Clients page carries a Clients settings section
-
-Added mid-stage, on the operator's check. The Clients page SHALL end with a Settings section holding the **Label autopin** toggle and a short standing explanation of what it does — not in the page toolbar and not only in a tooltip. The row SHALL be shaped like a row of the Settings screen: name with its help text beside the control.
-
-#### Scenario: Autopin has its place and its words
-
-- **WHEN** the operator opens the Clients page
-- **THEN** below the Blocked section a Settings head sits over a panel whose row carries the Label autopin **toggle** and two sentences on what enrolling a `client:label` key means
-
 ### Requirement: Vendored icons hold all their paths
 
 Added mid-stage, found on the operator's check. The vendored icon bundle SHALL carry every path of a multi-path octicon, so no glyph renders a fragment (the copy-key button once showed a bare corner).
@@ -276,15 +248,6 @@ Added mid-stage, found on the operator's check. The vendored icon bundle SHALL c
 
 - **WHEN** the dashboard draws the copy-key button on a key row
 - **THEN** the icon shows the full two-sheet copy glyph, as do the other multi-path icons in the bundle
-
-### Requirement: An old Blocked link opens the Clients page
-
-A `#blocked` address SHALL open the Clients page, as the merged `#users` link already does, so old bookmarks and pasted links land on the section instead of falling back to the Overview.
-
-#### Scenario: A stale link lands on the section
-
-- **WHEN** the operator follows a `#blocked` link
-- **THEN** the Clients page opens with the Blocked section below the client list
 
 ### Requirement: The side rail collapses to an icon column
 
@@ -346,7 +309,7 @@ The Settings page SHALL present its settings as tabs (Limits, Routing, Security,
 
 ### Requirement: Settings page offers every editable setting
 
-Every setting the settings API accepts for editing SHALL have a control on the page: client priority and label autopin in Routing, Activity history hours and the history record cap in Logging, the audit watch floor, guard model and extra watch hosts in Audit, and the review per-message budget and review concurrency in Review. Every startup-only key SHALL carry a human label in the read-only block.
+Every setting the settings API accepts for editing SHALL have a control on the page: tenant priority and label autopin in Routing, Activity history hours and the history record cap in Logging, the audit watch floor, guard model and extra watch hosts in Audit, and the review per-message budget and review concurrency in Review. Every startup-only key SHALL carry a human label in the read-only block.
 
 #### Scenario: A new knob saves into its section
 
@@ -375,7 +338,7 @@ The top bar SHALL carry no Reload config button. The Settings page SHALL offer *
 ### Requirement: A backend's models carry the serve switch
 
 The expanded model list of a backend SHALL show one model per row, in the
-same second-level row style as a client's key rows, and every row SHALL
+same second-level row style as a tenant's key rows, and every row SHALL
 carry a serve/hide switch: off writes an exact-name hide rule scoped to that
 backend, on removes it. A hidden row SHALL be dimmed with a struck name and
 the switch off, and its Load or Unload action SHALL still work. The sidebar
@@ -504,3 +467,40 @@ cannot fit; each pill SHALL keep the tooltip its segment carried.
 - **THEN** its row shows the text state instead of pills, and a waiting
   request any backend could take lists on the shared "any backend" row as
   dashed pills like the others
+
+### Requirement: The Tenants page carries a Blocked section
+
+The dashboard SHALL show blocked IDs and blocked IP addresses as a Blocked section at the bottom of the Tenants page — one panel per list, each row keeping its Unblock action — with a count beside the section heading equal to the two lists' total. A disabled or blocked tenant SHALL need no list of its own: the Tenants row carries its badge and its Block or Unblock action. The sidebar SHALL have no Blocked item. An empty list SHALL keep its empty-state line.
+
+#### Scenario: Blocked entries show under Tenants
+
+- **WHEN** the operator opens the Tenants page while an id and an IP are blocked
+- **THEN** the Blocked section lists both, under heads **Blocked IDs** and **Blocked IP addresses**, with working Unblock actions, and the heading's count is the two lists' total
+
+#### Scenario: A disabled tenant needs no second list
+
+- **WHEN** a registered tenant is disabled
+- **THEN** it shows in the tenant list with its badge and its Unblock action, and the Blocked section holds no tenant rows
+
+#### Scenario: Nothing is blocked
+
+- **WHEN** no id or IP is blocked
+- **THEN** both panels show their empty-state lines and the heading shows no count
+
+### Requirement: The Tenants page carries a Tenants settings section
+
+The Tenants page SHALL end with a Settings section holding the **Label autopin** toggle and a short standing explanation of what it does — not in the page toolbar and not only in a tooltip. The row SHALL be shaped like a row of the Settings screen: name with its help text beside the control.
+
+#### Scenario: Autopin has its place and its words
+
+- **WHEN** the operator opens the Tenants page
+- **THEN** below the Blocked section a Settings head sits over a panel whose row carries the Label autopin **toggle** and two sentences on what enrolling a `tenant:label` key means
+
+### Requirement: An old Blocked link opens the Tenants page
+
+A `#blocked` address SHALL open the Tenants page, as the merged `#users` link already does, so old bookmarks and pasted links land on the section instead of falling back to the Overview. A `#clients` address from before the tenant rename SHALL open the Tenants page too.
+
+#### Scenario: A stale link lands on the section
+
+- **WHEN** the operator follows a `#blocked` or `#clients` link
+- **THEN** the Tenants page opens with the Blocked section below the tenant list

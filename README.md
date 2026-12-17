@@ -25,11 +25,11 @@ A few machines with GPUs, several people and a handful of coding agents all poin
 - **Smart routing** — requests go only to backends that serve the model, preferring the one where it is already loaded. Ollama and OpenAI-style APIs on one port; model lists are merged from every backend.
 - **Warm caches** — sticky sessions keep a conversation on the backend that holds its context, and cache-aware scheduling stops agents from evicting each other on every turn.
 - **Live dashboard** — see each backend's capacity, every conversation's waiting, prefill and decode on a timeline, and open any conversation as a readable transcript.
-- **Clients and keys** — hand out API keys per client, block or prioritise them, hide models, load and unload models, all from the web UI.
+- **Tenants and keys** — hand out API keys per tenant, block or prioritise them, hide models, load and unload models, all from the web UI.
 - **Conversation log and review** — a compact per-conversation log, with optional redaction, one-click LLM review of any conversation that runs only when the hardware is idle, and standing auto-review rules that watch finished conversations and flag what needs attention.
 - **Security audit** — flags prompt injection, exfiltration and similar patterns in agent traffic. It only marks them and never blocks anything.
-- **Prometheus metrics** — requests, tokens, latency, queue depth and cache waste, per client and per model.
-- **Token usage statistics** — the Usage page totals input, cached and output tokens by client, model, backend or day, for the last 24 h, this week, this month, all time or a chosen date range, and any grouping can be split per day. The figures live in `llmherd-usage.json`, in the same folder as the Activity journal, so restarts and updates do not reset them.
+- **Prometheus metrics** — requests, tokens, latency, queue depth and cache waste, per tenant and per model.
+- **Token usage statistics** — the Usage page totals input, cached and output tokens by tenant, model, backend or day, for the last 24 h, this week, this month, all time or a chosen date range, and any grouping can be split per day. The figures live in `llmherd-usage.json`, in the same folder as the Activity journal, so restarts and updates do not reset them.
 
 ## Quick start
 
@@ -64,14 +64,14 @@ It listens on `127.0.0.1:11435` by default. See [Deployment](docs/deployment.md)
 
 ## Point your clients at it
 
-Use llmherd wherever you'd use the Ollama or OpenAI base URL. Tell it who is asking with an API key (create one under **Clients** in the web UI) or an `X-User-ID` header:
+Use llmherd wherever you'd use the Ollama or OpenAI base URL. Tell it who is asking with an API key (create one under **Tenants** in the web UI) or an `X-User-ID` header:
 
 ```bash
 # Ollama API
 curl http://localhost:11435/api/chat -H "X-User-ID: alice" \
   -d '{"model": "qwen3:32b", "messages": [{"role": "user", "content": "Hello!"}]}'
 
-# OpenAI API, with a client key and a readable session name
+# OpenAI API, with a tenant key and a readable session name
 curl http://localhost:11435/v1/chat/completions \
   -H "Authorization: Bearer omq-…" -H "X-Session-Name: refactor-auth" \
   -d '{"model": "qwen3:32b", "messages": [{"role": "user", "content": "Hello!"}]}'
@@ -86,7 +86,7 @@ Without a key or `X-User-ID`, requests queue per client IP address.
 | [Configuration](docs/configuration.md) | `appconf.yaml`, command-line flags, environment variables, model aliases, decision-model backends |
 | [Deployment](docs/deployment.md) | Docker, Docker Compose, systemd, logging |
 | [API](docs/api.md) | endpoints, request headers, authentication, model load/unload admin API |
-| [Web UI](docs/web-ui.md) | the dashboard pages, clients and API keys, model filtering, settings |
+| [Web UI](docs/web-ui.md) | the dashboard pages, tenants and API keys, model filtering, settings |
 | [Routing and scheduling](docs/scheduling.md) | load balancing, fair share, sticky sessions, priorities, cache-aware hold-back, context compaction |
 | [Request log](docs/request-log.md) | the conversation log format, redaction, retention, export |
 | [Conversation review](docs/review.md) | sending conversations to an LLM for review |

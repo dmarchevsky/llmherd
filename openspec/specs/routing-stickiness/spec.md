@@ -31,7 +31,7 @@ Among eligible backends the proxy SHALL prefer ones where the model is already l
 
 ### Requirement: Sticky session keys
 
-With `settings.sticky_routing` (`off` | `header` | `prompt` (default) | `identity`) the proxy SHALL key a conversation by the `X-Session-Id` header or `prompt_cache_key` (`header`), plus a fingerprint of the first turn (`prompt`), plus the client id (`identity`). The fingerprint SHALL ignore whitespace, field order and a leading `system` turn, hash at most the first 16 KiB, treat a different model as a different conversation, and be computed only for completion routes.
+With `settings.sticky_routing` (`off` | `header` | `prompt` (default) | `identity`) the proxy SHALL key a conversation by the `X-Session-Id` header or `prompt_cache_key` (`header`), plus a fingerprint of the first turn (`prompt`), plus the tenant id (`identity`). The fingerprint SHALL ignore whitespace, field order and a leading `system` turn, hash at most the first 16 KiB, treat a different model as a different conversation, and be computed only for completion routes.
 
 #### Scenario: Untouched client gets affinity for free
 

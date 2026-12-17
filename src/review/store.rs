@@ -235,7 +235,7 @@ impl Prompts {
     /// unreadable file is kept as it is and the library runs in memory, so a
     /// typo never costs the operator their prompts.
     pub fn load(path: PathBuf) -> Self {
-        match crate::clients::read_store_or_migrate::<PromptFile>(&path) {
+        match crate::tenants::read_store_or_migrate::<PromptFile>(&path) {
             Ok(Some(file)) => {
                 let mut p = Self { path: Some(path), file };
                 if p.seed() {
@@ -276,7 +276,7 @@ impl Prompts {
 
     fn save(&self) {
         if let Some(path) = &self.path
-            && let Err(e) = crate::clients::write_store_atomic(path, &self.file)
+            && let Err(e) = crate::tenants::write_store_atomic(path, &self.file)
         {
             warn!("review: could not save {}: {e}", path.display());
         }
@@ -398,9 +398,10 @@ pub struct AutoRule {
     /// The backend that served the conversation (its label), case-insensitive.
     #[serde(default)]
     pub backend: String,
-    /// The client that owns the conversation, exact name.
-    #[serde(default)]
-    pub client: String,
+    /// The tenant that owns the conversation, exact name. Written as
+    /// `tenant:`; old rule files carry `client:` and load through the alias.
+    #[serde(default, alias = "client")]
+    pub tenant: String,
     /// Glob (`*`, `?`) over the conversation label; an unlabeled conversation
     /// never matches a set pattern.
     #[serde(default)]
@@ -428,7 +429,7 @@ impl AutoRule {
     pub fn validate(&mut self) -> Result<(), String> {
         self.name = self.name.trim().to_string();
         self.backend = self.backend.trim().to_string();
-        self.client = self.client.trim().to_string();
+        self.tenant = self.tenant.trim().to_string();
         self.label = self.label.trim().to_string();
         self.model = self.model.trim().to_string();
         if self.name.is_empty() || self.name.chars().count() > 80 {
@@ -446,9 +447,9 @@ impl AutoRule {
     /// A human line of what the rule watches, for the UI.
     pub fn watches(&self) -> String {
         let backend = if self.backend.is_empty() { "any backend" } else { &self.backend };
-        let client = if self.client.is_empty() { "any client" } else { &self.client };
+        let tenant = if self.tenant.is_empty() { "any tenant" } else { &self.tenant };
         let label = if self.label.is_empty() { "any label" } else { &self.label };
-        format!("{backend} · {client} · {label}")
+        format!("{backend} · {tenant} · {label}")
     }
 }
 
@@ -472,7 +473,7 @@ impl Rules {
     }
 
     pub fn load(path: PathBuf) -> Self {
-        match crate::clients::read_store_or_migrate::<RuleFile>(&path) {
+        match crate::tenants::read_store_or_migrate::<RuleFile>(&path) {
             Ok(Some(file)) => Self { path: Some(path), file },
             Ok(None) => Self { path: Some(path), file: RuleFile::default() },
             Err(e) => {
@@ -484,7 +485,7 @@ impl Rules {
 
     fn save(&self) {
         if let Some(path) = &self.path
-            && let Err(e) = crate::clients::write_store_atomic(path, &self.file)
+            && let Err(e) = crate::tenants::write_store_atomic(path, &self.file)
         {
             warn!("review: could not save {}: {e}", path.display());
         }
@@ -614,7 +615,7 @@ mod tests {
             name: name.into(),
             enabled: true,
             backend: String::new(),
-            client: "alice".into(),
+            tenant: "alice".into(),
             label: String::new(),
             prompt_id: "default".into(),
             model: String::new(),

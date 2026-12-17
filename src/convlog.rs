@@ -1,7 +1,7 @@
-//! Conversation log: the turns of each client session in a size-rotated JSONL
+//! Conversation log: the turns of each tenant session in a size-rotated JSONL
 //! chain.
 //!
-//! A conversation — the turns of one client's session — is assembled in memory
+//! A conversation — the turns of one tenant's session — is assembled in memory
 //! with absolute unix-ms timestamps. Notes arrive on the request path and only
 //! touch memory (a mutex update, like the rest of the bookkeeping in this
 //! crate); a background task encodes and appends lines and rotates the file, so
@@ -24,7 +24,7 @@
 //! body: a 64-turn agent session was a 20 MB line written 35 times, and 50
 //! slots of 10 MB held 37 minutes of traffic with under 25 MB of distinct text.
 //!
-//! When body-text capture is switched off for a client, key or backend, no text
+//! When body-text capture is switched off for a tenant, key or backend, no text
 //! is ever handed to the store; the turn still records its timeline, sizes,
 //! status and per-message roles, so the log says what happened even when it
 //! cannot say what was said.
@@ -134,7 +134,7 @@ pub struct MsgMeta {
 /// (or a turn that died before reaching them) stay absent.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StageMs {
-    /// Request body received and put in the client's queue.
+    /// Request body received and put in the tenant's queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<u64>,
     /// Handed to a backend.
@@ -209,7 +209,7 @@ pub struct Turn {
     pub backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
-    /// `ok`, `timeout`, `client_gone`, …; absent while the turn is running.
+    /// `ok`, `timeout`, `tenant_gone`, …; absent while the turn is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,7 +244,7 @@ pub struct Turn {
     pub msgs_base: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msgs_keep: Option<usize>,
-    /// True when text capture was switched off for this turn's client, key or
+    /// True when text capture was switched off for this turn's tenant, key or
     /// backend: the entry is complete, only the text is deliberately absent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redacted: bool,
@@ -276,11 +276,11 @@ pub struct TurnText {
     pub resp: Option<String>,
 }
 
-/// One conversation: the turns of one client session, oldest turn first.
+/// One conversation: the turns of one tenant session, oldest turn first.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Conv {
     pub v: u64,
-    /// Store key: `client#session`, or `client·rid` when the request carries no
+    /// Store key: `tenant#session`, or `tenant·rid` when the request carries no
     /// conversation tag.
     pub key: String,
     pub user: String,
@@ -441,11 +441,11 @@ pub struct Resp {
 }
 
 /// Which conversation a web request names. A conversation tag is a hash of the
-/// client's own conversation id, so the tag alone identifies it; `user` narrows
-/// it when the caller knows the client, and `rid` jumps straight to a request.
+/// caller's own conversation id, so the tag alone identifies it; `user` narrows
+/// it when the caller knows the tenant, and `rid` jumps straight to a request.
 #[derive(Default)]
 pub struct Find<'a> {
-    /// The store key verbatim (`client#session`): what a viewer holds once it
+    /// The store key verbatim ((`tenant#session`)): what a viewer holds once it
     /// has a conversation, and what reload re-reads by.
     pub key: Option<&'a str>,
     pub session: Option<&'a str>,
@@ -2409,7 +2409,7 @@ mod tests {
             "llmherd_convlog_{}_{}_{}",
             std::process::id(),
             name.replace('.', "_"),
-            crate::clients::random_hex(4)
+            crate::tenants::random_hex(4)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2591,7 +2591,7 @@ mod tests {
         turn(&log, "carol#c1", 3, 9000, "{\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"user\",\"content\":\"b\"}]}");
         until("the resumed turn flushed", || log.store.lock_or_recover().entries.values().all(|e| !e.dirty)).await;
         handle.abort();
-        // Session-less requests of one client share a day file.
+        // Session-less requests of one tenant share a day file.
         assert_eq!(
             session_files(&path),
             vec!["1970-01-01/carol__c1.jsonl", "1970-01-01/dave__d1.jsonl", "1970-01-01/dave__oneshot.jsonl"]
@@ -2719,7 +2719,7 @@ mod tests {
 
     /// Deleting a conversation removes its own files, hides what it left in a
     /// shared one-shot file and in the legacy chain, and stays deleted across
-    /// a restart — while the client's other one-shots stay.
+    /// a restart — while the tenant's other one-shots stay.
     #[tokio::test]
     async fn delete_removes_a_conversation_everywhere() {
         let path = tmp("delete");
@@ -3110,7 +3110,7 @@ mod tests {
     /// row unopenable while looking like a broken viewer.
     #[tokio::test]
     async fn start_creates_the_log_directory_when_it_is_missing() {
-        let dir = std::env::temp_dir().join(format!("omq-convdir-{}", crate::clients::random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("omq-convdir-{}", crate::tenants::random_hex(6)));
         let path = dir.join("nested").join("conv.jsonl");
         let _ = std::fs::remove_dir_all(&dir);
         let (log, _h) = ConvLogger::start(

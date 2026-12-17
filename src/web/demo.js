@@ -64,12 +64,12 @@
 
   const state = {
     version: '0.8.1',
-    blocked: { users: ['ip-192.168.6.77'], ips: ['192.168.6.77', '10.8.0.14'], clients: ['old-intern'] },
+    blocked: { users: ['ip-192.168.6.77'], ips: ['192.168.6.77', '10.8.0.14'], tenants: ['old-intern'] },
   };
 
   let keySeq = 1;
   const key = (k, label, created, used, redact) => ({ id: `k${keySeq++}`, key: k, label, created_at_ms: created, last_used_ms: used, redact_log: !!redact });
-  const clients = [
+  const tenants = [
     { name: 'codex-laptop', note: 'Codex CLI on the work laptop', disabled: false, created_at_ms: now - 21 * day,
       keys: [key('omq-7f3a9c41d2e8b6057a1c9e3f4b2d8a60', 'laptop', now - 21 * day, now - 4000),
              key('codex-review-2026', 'auto-review', now - 6 * day, now - 3 * min, true)] },
@@ -285,13 +285,13 @@
       ],
     },
     {
-      // Text capture is switched off for this client: the record is complete,
+      // Text capture is switched off for this tenant: the record is complete,
       // only the bodies are deliberately absent.
       v: 2, key: 'n8n-agents#b7c2d9', user: 'n8n-agents', session: 'b7c2d9', model: 'BGE-M3',
       backend: 'http://192.168.255.224:8001', priority: 'normal', redacted: true,
       start_ms: now - 95_000, end_ms: now - 3_000,
       turns: [
-        // The thread behind this client filled up, and its client asked for a
+        // The thread behind this tenant filled up, and its client asked for a
         // summary: 71k tokens read, about a thousand written back. Its text is
         // not stored like the rest here — but the request was still recognized
         // as what it is, because the marker was read from the body in memory,
@@ -345,22 +345,22 @@
   const SAMPLE_RESPONSE = JSON.stringify({
     id: 'chatcmpl-8f2a', object: 'chat.completion', model: 'Qwen3.8-27B',
     choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant',
-      content: 'Moved the key lookup to the top of proxy_handler so a blocked client is matched by its client name, and added `client_key_sets_queue_user`.' } }],
+      content: 'Moved the key lookup to the top of proxy_handler so a blocked tenant is matched by its tenant name, and added `tenant_key_sets_queue_user`.' } }],
     usage: { prompt_tokens: 431, completion_tokens: 481, total_tokens: 912 },
   });
 
   const err = (msg) => { throw new Error(msg); };
   const delay = (v) => new Promise(r => setTimeout(() => r(structuredClone(v)), 60));
-  const findClient = (n) => clients.find(c => c.name === n) || err(`no client '${n}'`);
-  const allKeys = () => clients.flatMap(c => c.keys.map(k => ({ c, k })));
+  const findTenant = (n) => tenants.find(t => t.name === n) || err(`no tenant '${n}'`);
+  const allKeys = () => tenants.flatMap(c => c.keys.map(k => ({ c, k })));
   const NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
-  const isClient = (id) => clients.some(c => c.name === id);
-  const clientList = () => clients.map(c => ({ ...c }));
-  // Mirror the server: a client's block state is its disabled flag.
+  const isTenant = (id) => tenants.some(t => t.name === id);
+  const tenantList = () => tenants.map(t => ({ ...t }));
+  // Mirror the server: a tenant's block state is its disabled flag.
   const syncDisabled = () => {
-    state.blocked.clients = clients.filter(c => c.disabled).map(c => c.name);
-    users.forEach(u => { if (u.registered) u.blocked = clients.find(c => c.name === u.id)?.disabled ?? false; });
+    state.blocked.tenants = tenants.filter(t => t.disabled).map(t => t.name);
+    users.forEach(u => { if (u.registered) u.blocked = tenants.find(t => t.name === u.id)?.disabled ?? false; });
   };
 
   // Model policy (mirrors src/model_policy.rs: hide rules win; allow rules
@@ -389,14 +389,14 @@
 
   // Runs in progress: tokens grow with time like a streaming backend.
   const demoRuns = [
-    { client: 'codex-laptop', key: 'laptop', model: 'Qwen3.8-Flash-Next', backend: '192.168.6.11:8731', started: now - 94_000, ttfb: 2.4, rate: 38.5, waited: 0.4, est: 21_000, session: 'a3f19c', label: 'refactor-auth', prio: 'top', rid: 911 },
-    { client: 'openwebui', key: 'webui', model: 'Qwen3.8-27B', backend: '192.168.255.224:8000', started: now - 21_000, ttfb: 6.8, rate: 11.2, waited: 2.1, est: 44_000, session: '7e04d2', label: 'gitlab-runner', prio: 'high', rid: 912 },
-    { client: 'n8n-agents', key: 'prod', model: 'llama3.3:70b', backend: 'gpu-box.lan:11434', started: now - 3_000, ttfb: null, rate: 0, waited: 12.6, est: 3_200, session: null, rid: 913 },
+    { tenant: 'codex-laptop', key: 'laptop', model: 'Qwen3.8-Flash-Next', backend: '192.168.6.11:8731', started: now - 94_000, ttfb: 2.4, rate: 38.5, waited: 0.4, est: 21_000, session: 'a3f19c', label: 'refactor-auth', prio: 'top', rid: 911 },
+    { tenant: 'openwebui', key: 'webui', model: 'Qwen3.8-27B', backend: '192.168.255.224:8000', started: now - 21_000, ttfb: 6.8, rate: 11.2, waited: 2.1, est: 44_000, session: '7e04d2', label: 'gitlab-runner', prio: 'high', rid: 912 },
+    { tenant: 'n8n-agents', key: 'prod', model: 'llama3.3:70b', backend: 'gpu-box.lan:11434', started: now - 3_000, ttfb: null, rate: 0, waited: 12.6, est: 3_200, session: null, rid: 913 },
   ];
   const runView = () => demoRuns.map(r => {
     const elapsed = (Date.now() - r.started) / 1000;
     const gen = r.ttfb == null ? 0 : Math.max(0, elapsed - r.ttfb);
-    return { client: r.client, key: r.key, model: r.model, backend: r.backend, elapsed_secs: elapsed,
+    return { tenant: r.tenant, key: r.key, model: r.model, backend: r.backend, elapsed_secs: elapsed,
       state: r.ttfb != null && elapsed >= r.ttfb ? 'generating' : 'prefill', waited_secs: r.waited,
       ttfb_secs: r.ttfb, ttft_secs: r.ttfb, tokens: Math.floor(gen * r.rate), tokens_per_sec: gen >= 1 ? r.rate : null,
       est_prompt_tokens: r.est, session: r.session,
@@ -424,14 +424,14 @@
   const noise = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
   // `backends`: indexes of the backends that can serve the model.
   const demoQueue = [
-    { client: 'codex-laptop', model: 'Qwen3.8-Flash-Next', since: now - 38_000, pos: 1, backends: [0], est: 18_000, session: 'a3f19c', label: 'refactor-auth', prio: 'top' },
-    { client: 'codex-laptop', model: 'Qwen3.8-Flash-Next', since: now - 21_000, pos: 2, backends: [0], est: 9_500, session: 'a3f19c', label: 'refactor-auth', prio: 'top' },
-    { client: 'codex-laptop', model: 'Qwen3.8-Flash-Next', since: now - 4_000, pos: 3, backends: [0], est: 2_400, session: 'a3f19c', label: 'refactor-auth', prio: 'top' },
-    { client: 'openwebui', model: 'Qwen3.8-27B', since: now - 9_000, pos: 1, backends: [1], est: 40_000, session: '7e04d2', label: 'gitlab-runner', prio: 'high' },
-    { client: 'grafana-alerts', model: 'Gemma-4-E4B', since: now - 2_000, pos: 1, backends: [2], est: 800 },
-    { client: 'n8n-agents', model: 'BGE-M3', since: now - 17_000, pos: 1, backends: [3], est: 5_000, session: 'b7c2d9', label: 'nightly-eval' },
-    { client: 'n8n-agents', model: 'BGE-M3', since: now - 50_000, pos: 2, backends: [3], est: 3_000, session: 'c9d4a1', label: 'sync-index', prio: 'low' },
-    { client: 'anonymous', model: 'unknown', since: now - 6_000, pos: 1, backends: [], est: 1_200 },
+    { tenant: 'codex-laptop', model: 'Qwen3.8-Flash-Next', since: now - 38_000, pos: 1, backends: [0], est: 18_000, session: 'a3f19c', label: 'refactor-auth', prio: 'top' },
+    { tenant: 'codex-laptop', model: 'Qwen3.8-Flash-Next', since: now - 21_000, pos: 2, backends: [0], est: 9_500, session: 'a3f19c', label: 'refactor-auth', prio: 'top' },
+    { tenant: 'codex-laptop', model: 'Qwen3.8-Flash-Next', since: now - 4_000, pos: 3, backends: [0], est: 2_400, session: 'a3f19c', label: 'refactor-auth', prio: 'top' },
+    { tenant: 'openwebui', model: 'Qwen3.8-27B', since: now - 9_000, pos: 1, backends: [1], est: 40_000, session: '7e04d2', label: 'gitlab-runner', prio: 'high' },
+    { tenant: 'grafana-alerts', model: 'Gemma-4-E4B', since: now - 2_000, pos: 1, backends: [2], est: 800 },
+    { tenant: 'n8n-agents', model: 'BGE-M3', since: now - 17_000, pos: 1, backends: [3], est: 5_000, session: 'b7c2d9', label: 'nightly-eval' },
+    { tenant: 'n8n-agents', model: 'BGE-M3', since: now - 50_000, pos: 2, backends: [3], est: 3_000, session: 'c9d4a1', label: 'sync-index', prio: 'low' },
+    { tenant: 'anonymous', model: 'unknown', since: now - 6_000, pos: 1, backends: [], est: 1_200 },
   ];
   // Per backend over 15 minutes: requests, errors, first token p50/p95, gen tok/s, prefill tok/s.
   const BACKEND_STATS = {
@@ -441,8 +441,8 @@
     '192.168.255.224:8002': [3, 3, null, null, null, null],
     'gpu-box.lan:11434': [96, 1, 1.2, 6.8, 17.9, 480],
   };
-  // Per client: requests, errors, first token p50, wait p95, gen tok/s, tokens in, tokens out, slot seconds.
-  const CLIENT_STATS = {
+  // Per tenant: requests, errors, first token p50, wait p95, gen tok/s, tokens in, tokens out, slot seconds.
+  const TENANT_STATS = {
     'codex-laptop': [142, 1, 0.9, 41.0, 51.4, 1_240_000, 96_000, 2100],
     'openwebui': [118, 0, 0.6, 3.1, 29.4, 880_000, 141_000, 1650],
     'n8n-agents': [61, 4, 4.2, 12.0, 17.0, 210_000, 22_000, 850],
@@ -453,8 +453,8 @@
   function overviewView(path) {
     const q = new URLSearchParams(path.split('?')[1] || '');
     const w = q.get('window');
-    // The Overview client filter, mirrored from overview.rs.
-    const only = q.get('client') || null;
+    // The Overview tenant filter, mirrored from overview.rs.
+    const only = q.get('tenant') || null;
     const secs = { '5m': 300, '1h': 3600 }[w] || 900;
     const scale = secs / 900;
     const t = Date.now(), from = t - secs * 1000;
@@ -469,7 +469,7 @@
     const BE_WASTE = { 0: [2, 220], 1: [19, 6840], 2: [8, 1300] };
     const CL_WASTE = { 'codex-laptop': [21, 0.21], 'openwebui': [4, 0.04] };
     const queue = demoQueue.map(q => ({
-      client: q.client, model: q.model, pos: q.pos, backends: q.backends, session: q.session,
+      tenant: q.tenant, model: q.model, pos: q.pos, backends: q.backends, session: q.session,
       session_label: q.label, priority: q.prio || 'normal',
       waited_secs: (t - q.since) / 1000, est_prompt_tokens: q.est, rid: 920 + q.pos,
     }));
@@ -487,17 +487,17 @@
         spark: b.online ? Array.from({ length: 30 }, (_, i) => (gen_p50 || 0) * (0.6 + 0.6 * noise(i + label.length)) * b.max) : Array(30).fill(0),
       };
     });
-    const totalBusy = Object.values(CLIENT_STATS).reduce((a, c) => a + c[7], 0);
-    const clientRows = Object.entries(CLIENT_STATS).map(([id, c]) => {
+    const totalBusy = Object.values(TENANT_STATS).reduce((a, c) => a + c[7], 0);
+    const tenantRows = Object.entries(TENANT_STATS).map(([id, c]) => {
       const u = users.find(x => x.id === id) || { queued: 0, processing: 0, registered: false };
       return {
-        id, registered: u.registered, running: demoRuns.filter(r => r.client === id).length,
-        queued: queue.filter(q => q.client === id).length,
+        id, registered: u.registered, running: demoRuns.filter(r => r.tenant === id).length,
+        queued: queue.filter(q => q.tenant === id).length,
         requests: Math.round(c[0] * scale), errors: Math.round(c[1] * scale), ttft_p50: c[2], ttft_p95: c[2] * 3,
         wait_p95: c[3], gen_p50: c[4], prefill_tps: null,
         prompt_tokens: Math.round(c[5] * scale), completion_tokens: Math.round(c[6] * scale),
         busy_secs: c[7] * scale, share: c[7] / totalBusy,
-        // Per-client demo waste: the eviction-prone clients pay for it.
+        // Per-tenant demo waste: the eviction-prone tenants pay for it.
         waste_pct: CL_WASTE[id]?.[0] ?? null,
         waste_secs: CL_WASTE[id] ? Math.round(c[7] * CL_WASTE[id][1] * scale) : 0,
       };
@@ -505,11 +505,11 @@
     const requests = be.reduce((a, b) => a + b.requests, 0);
     const errors = be.reduce((a, b) => a + b.errors, 0);
 
-    // Swimlanes: running/waiting per client per bucket, from noise waves that
+    // Swimlanes: running/waiting per tenant per bucket, from noise waves that
     // keep their shape between polls (noise hashes its input).
     const LANE_W = { 300: 10, 3600: 60 }[secs] ?? 30; // seconds, as in overview.rs
     const LANE_N = Math.round(secs / LANE_W);
-    const LANE_CLIENTS = {
+    const LANE_TENANTS = {
       '192.168.6.11:8731': ['codex-laptop', 'openwebui'],
       '192.168.255.224:8000': ['openwebui', 'n8n-agents'],
       '192.168.255.224:8001': ['grafana-alerts'],
@@ -517,30 +517,30 @@
     };
     const lanes = [];
     for (const r of be) {
-      const clients = LANE_CLIENTS[r.label] || [];
+      const ltenants = LANE_TENANTS[r.label] || [];
       if (!r.requests && !queue.some(q => q.backends.length === 1 && q.backends[0] === r.idx)) continue;
       const buckets = Array.from({ length: LANE_N }, (_, i) => {
         const wave = Math.max(0, Math.sin(i / LANE_N * Math.PI * 1.2 - 0.4));
         const segs = [];
-        clients.forEach((c, ci) => {
+        ltenants.forEach((c, ci) => {
           const run = Math.min(r.max, Math.round(wave * (0.8 + 1.4 * ci) + noise(i * 7 + ci * 31 + r.idx) * 1.1));
           const wt = i > LANE_N - 7 ? Math.round(noise(i + 4 * ci + r.idx)) : 0;
-          if (run || wt) segs.push({ client: c, running: run, waiting: wt });
+          if (run || wt) segs.push({ tenant: c, running: run, waiting: wt });
         });
         return segs;
       });
       // What waits right now lands on the last bucket.
       for (const q of queue.filter(q => q.backends.length === 1 && q.backends[0] === r.idx)) {
         const last = buckets.at(-1);
-        let s = last.find(s => s.client === q.client);
-        if (!s) { s = { client: q.client, running: 0, waiting: 0 }; last.push(s); }
+        let s = last.find(s => s.tenant === q.tenant);
+        if (!s) { s = { tenant: q.tenant, running: 0, waiting: 0 }; last.push(s); }
         s.waiting += 1;
       }
       const peak_run = Math.max(0, ...buckets.map(bs => bs.reduce((a, s) => a + s.running, 0)));
       const peak_wait = Math.max(0, ...buckets.map(bs => bs.reduce((a, s) => a + s.waiting, 0)));
       const markers = [];
-      if (r.errors > 1) markers.push({ at_ms: from + 0.31 * secs * 1000, outcome: 'backend_error', status: 500, client: clients[0] || 'anon', model: '—' });
-      if (r.errors > 3) markers.push({ at_ms: from + 0.62 * secs * 1000, outcome: 'timeout', status: null, client: clients[0] || 'anon', model: '—' });
+      if (r.errors > 1) markers.push({ at_ms: from + 0.31 * secs * 1000, outcome: 'backend_error', status: 500, tenant: ltenants[0] || 'anon', model: '—' });
+      if (r.errors > 3) markers.push({ at_ms: from + 0.62 * secs * 1000, outcome: 'timeout', status: null, tenant: ltenants[0] || 'anon', model: '—' });
       lanes.push({ idx: r.idx, label: r.label, online: r.online, free: r.free, max: r.max, requests: r.requests, peak_run, peak_wait, buckets, markers });
     }
 
@@ -554,7 +554,7 @@
       const completion = err ? 0 : Math.round(40 + noise(i + 5) * 900);
       return {
         at_ms: t - (30 + i * (secs / 10)) * 1000,
-        client: ['codex-laptop', 'openwebui', 'n8n-agents', 'dm-desktop'][i % 4],
+        tenant: ['codex-laptop', 'openwebui', 'n8n-agents', 'dm-desktop'][i % 4],
         model: ['Qwen3.8-Flash-Next', 'Qwen3.8-27B', 'BGE-M3', 'llama3.3:70b'][i % 4],
         backend: ['192.168.6.11:8731', '192.168.255.224:8000', 'gpu-box.lan:11434'][i % 3],
         outcome: err ? 'backend_error' : 'ok', error: err, status: err ? 500 : 200,
@@ -604,7 +604,7 @@
     const base = t - 260_000;
     const cmpRows = [
       {
-        at_ms: base + 101_000, client: 'codex-laptop', model: 'Qwen3.8-Flash-Next',
+        at_ms: base + 101_000, tenant: 'codex-laptop', model: 'Qwen3.8-Flash-Next',
         backend: '192.168.6.11:8731', outcome: 'ok', error: false, status: 200,
         waited_secs: 0.4, session: 'a3f19c', session_label: 'refactor-auth', priority: 'top',
         kind: 'compaction', link: 'recency', rid: 941,
@@ -613,7 +613,7 @@
         stage: { queue: base + 101_000, dispatch: base + 101_400, first_token: base + 102_500, end: base + 104_100 },
       },
       {
-        at_ms: base, client: 'codex-laptop', model: 'Qwen3.8-Flash-Next',
+        at_ms: base, tenant: 'codex-laptop', model: 'Qwen3.8-Flash-Next',
         backend: '192.168.6.11:8731', outcome: 'ok', error: false, status: 200,
         waited_secs: 1.2, session: 'a3f19c', session_label: 'refactor-auth', priority: 'top',
         // The interesting pair: 70k read in, 1k written out — and the next turn
@@ -624,7 +624,7 @@
         stage: { queue: base, dispatch: base + 1_200, first_token: base + 15_400, end: base + 25_200 },
       },
       {
-        at_ms: base + 118_000, client: 'openwebui', model: 'llama3.3:70b',
+        at_ms: base + 118_000, tenant: 'openwebui', model: 'llama3.3:70b',
         backend: 'gpu-box.lan:11434', outcome: 'ok', error: false, status: 200,
         waited_secs: 0.2, session: 'c9d104', priority: 'normal',
         // No candidate in the window: honest, and the UI has to say `unlinked`.
@@ -634,7 +634,7 @@
         stage: { queue: base + 118_000, dispatch: base + 118_200, first_token: base + 127_800, end: base + 135_200 },
       },
       {
-        at_ms: base + 132_000, client: 'codex-laptop', model: 'Qwen3.8-Flash-Next',
+        at_ms: base + 132_000, tenant: 'codex-laptop', model: 'Qwen3.8-Flash-Next',
         backend: '192.168.6.11:8731', outcome: 'ok', error: false, status: 200,
         waited_secs: 0.6, session: 'a3f19c', session_label: 'refactor-auth', priority: 'top',
         kind: 'post-compact', rid: 943,
@@ -661,16 +661,16 @@
         compactions: new Set(recent.filter(r => r.kind === 'compaction')
           .map(r => r.session ?? `rid:${r.rid}`)).size,
         pins: [...demoPins],
-        priority_sessions: new Set([...demoRuns, ...demoQueue].filter(r => ['high', 'top'].includes(r.prio || 'normal')).map(r => r.session || r.client)).size,
+        priority_sessions: new Set([...demoRuns, ...demoQueue].filter(r => ['high', 'top'].includes(r.prio || 'normal')).map(r => r.session || r.tenant)).size,
       },
-      backends: be, clients: clientRows, queue, lanes, recent,
+      backends: be, tenants: tenantRows, queue, lanes, recent,
     };
     if (only) {
-      view.recent = recent.filter(r => r.client === only);
-      view.queue = queue.filter(x => x.client === only);
-      view.clients = clientRows.filter(c => c.id === only);
-      for (const l of lanes) l.buckets = l.buckets.map(bs => bs.filter(s => s.client === only));
-      view.status.running = demoRuns.filter(r => r.client === only).length;
+      view.recent = recent.filter(r => r.tenant === only);
+      view.queue = queue.filter(x => x.tenant === only);
+      view.tenants = tenantRows.filter(c => c.id === only);
+      for (const l of lanes) l.buckets = l.buckets.map(bs => bs.filter(s => s.tenant === only));
+      view.status.running = demoRuns.filter(r => r.tenant === only).length;
       view.status.queued = view.queue.length;
       view.status.done = view.recent.filter(r => r.outcome === 'ok').length;
     }
@@ -748,9 +748,9 @@ Success — the fix is right and verified; two small inefficiencies.`;
   let reviewSeq = 6;
   // The standing auto-review rules, as the Auto-reviews dialog lists them.
   const autoRules = [
-    { id: 'agent-sessions-nightly', name: 'Agent sessions nightly', enabled: true, backend: '', client: 'codex-laptop', label: '',
+    { id: 'agent-sessions-nightly', name: 'Agent sessions nightly', enabled: true, backend: '', tenant: 'codex-laptop', label: '',
       prompt_id: 'default', model: '', cooldown_mins: 30, batch: 4 },
-    { id: 'security-pass-work', name: 'Security pass on work', enabled: false, backend: 'gpu-box.lan:11434', client: 'n8n-agents', label: 'ci-*',
+    { id: 'security-pass-work', name: 'Security pass on work', enabled: false, backend: 'gpu-box.lan:11434', tenant: 'n8n-agents', label: 'ci-*',
       prompt_id: 'tool-use', model: 'llama3.3:70b', cooldown_mins: 120, batch: 1 },
   ];
   const reviewSummary = r => { const { result, prompt_text, ...rest } = r; return { ...rest, has_result: result != null }; };
@@ -771,7 +771,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
       F('model_aliases', { 'codex-auto-review': 'Qwen3.8-Flash-Next' }, 'file'), F('ip_identity', true, 'default'),
       F('label_autopin', false, 'default'),
       F('sticky_routing', 'prompt', 'default'), F('sticky_ttl', 1800, 'default'), F('sticky_lag', 0, 'default'),
-      F('sticky_max_entries', 10000, 'default'), F('client_priority', 'global', 'default'),
+      F('sticky_max_entries', 10000, 'default'), F('tenant_priority', 'global', 'default'),
       F('allow_all_routes', false, 'file'), F('metrics_token', null, 'default'), F('log_content_limit', 1048576, 'default'),
       F('history_hours', 24, 'default'), F('history_max_records', 50000, 'default'),
       F('audit_mode', 'full', 'file'), F('audit_flag_threshold', 0.85, 'default'), F('audit_watch_floor', 0.6, 'default'),
@@ -788,7 +788,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
     startup: [
       F('host', '0.0.0.0', 'file', false), F('port', 11435, 'file', false),
       F('request_log_path', '/data/llmherd-requests.jsonl', 'file', false), F('request_log_max_total_bytes', 1024 * MiB, 'default', false),
-      F('request_log_max_days', 30, 'default', false), F('clients_file', '/config/clients.yaml', 'default', false),
+      F('request_log_max_days', 30, 'default', false), F('tenants_file', '/config/tenants.yaml', 'default', false),
       F('models_file', '/config/models.yaml', 'default', false),
     ],
     restart_pending: [],
@@ -1049,7 +1049,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
         me = { ...me, password_source: 'admin.json', password_changed_at_ms: Date.now() };
         return delay({ changed_at_ms: me.password_changed_at_ms });
       }
-      if (method === 'GET' && p === 'clients') return delay(clientList());
+      if (method === 'GET' && p === 'tenants') return delay(tenantList());
       // The real endpoint answers the window (`since`) with an envelope; the
       // demo keeps every sample inside its own window, so the shape is what the
       // UI has to cope with, not a second filter implementation.
@@ -1116,7 +1116,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
         if (!(body.batch >= 1 && body.batch <= 10)) err('the batch size must be between 1 and 10');
         if (!(body.cooldown_mins >= 5 && body.cooldown_mins <= 1440)) err('the cooldown must be between 5 and 1440 minutes');
         if (body.prompt_id && !reviewLib.prompts.some(x => x.id === body.prompt_id)) err(`no prompt '${body.prompt_id}'`);
-        const known = { enabled: true, backend: '', client: '', label: '', prompt_id: '', model: '', cooldown_mins: 30, batch: 1 };
+        const known = { enabled: true, backend: '', tenant: '', label: '', prompt_id: '', model: '', cooldown_mins: 30, batch: 1 };
         let r = body.id ? autoRules.find(x => x.id === body.id) || err(`no rule '${body.id}'`) : null;
         if (r) Object.assign(r, known, body);
         else {
@@ -1195,12 +1195,12 @@ Success — the fix is right and verified; two small inefficiencies.`;
         const [, id, op] = seg;
         const u = users.find(x => x.id === id);
         if (op === 'block') {
-          if (isClient(id)) { findClient(id).disabled = true; syncDisabled(); }
+          if (isTenant(id)) { findTenant(id).disabled = true; syncDisabled(); }
           else { u.blocked = true; state.blocked.users.push(id); }
         }
         if (op === 'block-ip' && u.ip) state.blocked.ips.push(u.ip);
         if (op === 'unblock') {
-          if (isClient(id)) { findClient(id).disabled = false; syncDisabled(); }
+          if (isTenant(id)) { findTenant(id).disabled = false; syncDisabled(); }
           u.blocked = false;
           state.blocked.users = state.blocked.users.filter(x => x !== id);
           state.blocked.ips = state.blocked.ips.filter(x => x !== u.ip);
@@ -1208,7 +1208,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
         return delay({});
       }
       if (method === 'POST' && p === 'blocked/unblock') {
-        if (body.kind === 'client') { findClient(body.value).disabled = false; syncDisabled(); return delay({}); }
+        if (body.kind === 'tenant') { findTenant(body.value).disabled = false; syncDisabled(); return delay({}); }
         const list = body.kind === 'ip' ? 'ips' : 'users';
         state.blocked[list] = state.blocked[list].filter(x => x !== body.value);
         users.forEach(u => { if (u.id === body.value) u.blocked = false; });
@@ -1227,25 +1227,25 @@ Success — the fix is right and verified; two small inefficiencies.`;
         return delay({ model: body.model });
       }
 
-      if (method === 'POST' && p === 'clients') {
-        if (!NAME_RE.test(body.name)) err('invalid client name');
-        if (clients.some(c => c.name === body.name)) err(`client '${body.name}' already exists`);
-        clients.push({ name: body.name, note: body.note, disabled: false, created_at_ms: Date.now(), keys: [] });
+      if (method === 'POST' && p === 'tenants') {
+        if (!NAME_RE.test(body.name)) err('invalid tenant name');
+        if (tenants.some(t => t.name === body.name)) err(`tenant '${body.name}' already exists`);
+        tenants.push({ name: body.name, note: body.note, disabled: false, created_at_ms: Date.now(), keys: [] });
         users.forEach(u => { if (u.id === body.name) u.registered = true; });
         return delay({});
       }
-      if (seg[0] === 'clients' && seg.length === 2) {
-        const c = findClient(seg[1]);
+      if (seg[0] === 'tenants' && seg.length === 2) {
+        const c = findTenant(seg[1]);
         if (method === 'DELETE') {
-          clients.splice(clients.indexOf(c), 1);
+          tenants.splice(tenants.indexOf(c), 1);
           users.forEach(u => { if (u.id === c.name) u.registered = false; });
           syncDisabled();
           return delay({});
         }
         if (method === 'PATCH') {
           if (body.name !== undefined && body.name !== c.name) {
-            if (!NAME_RE.test(body.name)) err('invalid client name');
-            if (clients.some(x => x.name === body.name)) err(`client '${body.name}' already exists`);
+            if (!NAME_RE.test(body.name)) err('invalid tenant name');
+            if (tenants.some(x => x.name === body.name)) err(`tenant '${body.name}' already exists`);
             // The server moves live state to the new name.
             users.forEach(u => { if (u.id === c.name) u.id = body.name; });
             c.name = body.name;
@@ -1256,11 +1256,11 @@ Success — the fix is right and verified; two small inefficiencies.`;
           return delay({});
         }
       }
-      if (method === 'POST' && seg[0] === 'clients' && seg[2] === 'keys') {
-        const c = findClient(seg[1]);
+      if (method === 'POST' && seg[0] === 'tenants' && seg[2] === 'keys') {
+        const c = findTenant(seg[1]);
         const k = body.key ?? genKey();
         if (k.length < 8 || k.length > 256 || /\s/.test(k)) err('key must be 8–256 characters with no whitespace');
-        if (allKeys().some(x => x.k.key === k)) err('that key is already assigned to a client');
+        if (allKeys().some(x => x.k.key === k)) err('that key is already assigned to a tenant');
         const nk = key(k, body.label, Date.now(), 0, body.redact_log);
         c.keys.push(nk);
         return delay(nk);

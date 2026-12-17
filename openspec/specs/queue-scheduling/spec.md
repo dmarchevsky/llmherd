@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Who runs next: caller identity and per-client queues, fair-share dispatch, priority levels, memory and concurrency bounds, cache-aware ordering, and recognition of context-compaction calls.
+Who runs next: caller identity and per-tenant queues, fair-share dispatch, priority levels, memory and concurrency bounds, cache-aware ordering, and recognition of context-compaction calls.
 
 ## Where it lives
 
@@ -10,23 +10,9 @@ Who runs next: caller identity and per-client queues, fair-share dispatch, prior
 
 ## Requirements
 
-### Requirement: Per-client queues with identity fallback
-
-Each caller SHALL be identified by client API key, else `X-User-ID`, else the source address as `ip-<address>` (`settings.ip_identity`; with it off, keyless callers share `anonymous`). Each identity SHALL have its own FIFO queue capped at 100 waiting requests; beyond the cap the proxy SHALL answer `429`.
-
-#### Scenario: Queue overflow refuses
-
-- **WHEN** more than 100 requests from one identity are waiting in its queue
-- **THEN** further requests are answered `429` instead of growing the queue
-
-#### Scenario: Keyless callers queue by address
-
-- **WHEN** requests arrive with no key and no `X-User-ID` and `ip_identity` is on
-- **THEN** each source address gets its own queue keyed `ip-<address>`
-
 ### Requirement: Fair-share dispatch
 
-A client's turn SHALL be decided by a recent-load score that every dispatch adds to and that halves every 5 minutes; requests SHALL be charged at dispatch regardless of outcome, so a client whose requests always fail cannot keep jumping the queue.
+A tenant's turn SHALL be decided by a recent-load score that every dispatch adds to and that halves every 5 minutes; requests SHALL be charged at dispatch regardless of outcome, so a tenant whose requests always fail cannot keep jumping the queue.
 
 #### Scenario: Idle user returns on fair terms
 
@@ -44,12 +30,12 @@ Request bodies SHALL be capped per request by `settings.max_body_bytes` (default
 
 ### Requirement: Session priority levels
 
-`X-Session-Priority: high` SHALL move a conversation first inside its own client's queue only; `top` SHALL be considered first on the whole board and may take one extra dispatch on a warm-but-full backend; `low` SHALL queue last inside its own client and defer between clients. Priority claims SHALL count only for authenticated requests, SHALL be clamped by `settings.client_priority`, and an operator pin SHALL beat the client's claim in both directions.
+`X-Session-Priority: high` SHALL move a conversation first inside its own tenant's queue only; `top` SHALL be considered first on the whole board and may take one extra dispatch on a warm-but-full backend; `low` SHALL queue last inside its own tenant and defer between tenants. Priority claims SHALL count only for authenticated requests, SHALL be clamped by `settings.tenant_priority`, and an operator pin SHALL beat the tenant's claim in both directions.
 
 #### Scenario: high stays inside its own queue
 
 - **WHEN** a session claims `high`
-- **THEN** it jumps its own client's queue but no other client moves
+- **THEN** it jumps its own tenant's queue but no other tenant moves
 
 #### Scenario: Keyless claim ignored
 
@@ -58,7 +44,7 @@ Request bodies SHALL be capped per request by `settings.max_body_bytes` (default
 
 #### Scenario: low lines up behind normal inside its client
 
-- **WHEN** one client queues a `low` task ahead of a normal task
+- **WHEN** one tenant queues a `low` task ahead of a normal task
 - **THEN** the normal task dispatches first
 
 ### Requirement: Fail-fast for unsatisfiable requests
@@ -111,7 +97,7 @@ When the finished turn's prompt was at least 8k tokens, the response did not end
 
 ### Requirement: Large first prompts give way to warm turns
 
-A request of at least 32k estimated prompt tokens (body bytes / 4) from a conversation with no cache record SHALL be ordered after cache-hot turns — between clients and inside one client's queue — for at most 16 dispatches, the same yield budget as the cold hold-back. A `top` request never waits.
+A request of at least 32k estimated prompt tokens (body bytes / 4) from a conversation with no cache record SHALL be ordered after cache-hot turns — between tenants and inside one tenant's queue — for at most 16 dispatches, the same yield budget as the cold hold-back. A `top` request never waits.
 
 #### Scenario: New session does not evict the working set
 
@@ -144,7 +130,7 @@ The proxy SHALL recognize context-summarization calls by known client prompt sen
 
 ### Requirement: Low priority defers to normal work
 
-A client whose next queued task is `low` SHALL be dispatched only when no other client waits with a normal-or-above task, or none of those can route at the moment. A `low` claim SHALL survive every `settings.client_priority` mode — it is deference, not privilege — and SHALL buy none of `top`'s privileges. A session-less `low` task that has waited 30 minutes SHALL be scheduled as `normal`, so it can never starve; a `low` task that belongs to a session never ages — the session gate decides when it runs.
+A tenant whose next queued task is `low` SHALL be dispatched only when no other tenant waits with a normal-or-above task, or none of those can route at the moment. A `low` claim SHALL survive every `settings.tenant_priority` mode — it is deference, not privilege — and SHALL buy none of `top`'s privileges. A session-less `low` task that has waited 30 minutes SHALL be scheduled as `normal`, so it can never starve; a `low` task that belongs to a session never ages — the session gate decides when it runs.
 
 A `low` session SHALL be gated as a whole:
 
@@ -154,12 +140,12 @@ A `low` session SHALL be gated as a whole:
 
 #### Scenario: scheduled work costs no one a turn
 
-- **WHEN** one client waits with `low` while another client waits with a normal task
-- **THEN** the normal client is dispatched first and the `low` task keeps waiting
+- **WHEN** one tenant waits with `low` while another tenant waits with a normal task
+- **THEN** the normal tenant is dispatched first and the `low` task keeps waiting
 
 #### Scenario: low takes the free capacity
 
-- **WHEN** every waiting task of every other client cannot currently be routed (no eligible backend), and the backend is quiet enough for the low gate
+- **WHEN** every waiting task of every other tenant cannot currently be routed (no eligible backend), and the backend is quiet enough for the low gate
 - **THEN** the `low` task dispatches instead of leaving capacity idle
 
 #### Scenario: aged session-less low takes a normal turn
@@ -177,3 +163,16 @@ A `low` session SHALL be gated as a whole:
 - **WHEN** a normal request waits for a backend on which an admitted low session is running
 - **THEN** the low session's current answer finishes, and its next requests wait at least 30 minutes and until the backend is quiet again
 
+### Requirement: Per-tenant queues with identity fallback
+
+Each caller SHALL be identified by tenant API key, else `X-User-ID`, else the source address as `ip-<address>` (`settings.ip_identity`; with it off, keyless callers share `anonymous`). Each identity SHALL have its own FIFO queue capped at 100 waiting requests; beyond the cap the proxy SHALL answer `429`.
+
+#### Scenario: Queue overflow refuses
+
+- **WHEN** more than 100 requests from one identity are waiting in its queue
+- **THEN** further requests are answered `429` instead of growing the queue
+
+#### Scenario: Keyless callers queue by address
+
+- **WHEN** requests arrive with no key and no `X-User-ID` and `ip_identity` is on
+- **THEN** each source address gets its own queue keyed `ip-<address>`

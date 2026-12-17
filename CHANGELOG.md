@@ -38,6 +38,21 @@ Entries before the rename keep the names that were current at the time.
 
 ### Changed
 
+- **Clients are now tenants.** The account term "client" meant two things —
+  the registered account behind an API key, and whatever software calls the
+  proxy — so the account is renamed to **tenant** everywhere: the dashboard
+  **Tenants** page and its keys, `/ui/api/tenants*` with `tenant` JSON
+  fields and the `tenant` block kind, config keys `tenants_file` (default
+  store `tenants.yaml`) and `tenant_priority`, metrics `llmherd_tenant_*`
+  with the `tenant` label and the `tenant_gone` outcome, and the docs.
+  **Upgrading:** rename the two config keys — an old one is ignored and
+  logged at startup — or the store file's default path moves; an existing
+  `clients.yaml` is renamed to `tenants.yaml` automatically once (an
+  explicit `clients_file` path must be re-set by hand), and old journals and
+  rule files still load. Dashboards and alerts that use `llmherd_client_*`
+  or the `client=` label must switch to `tenant`. Calls to the proxy are
+  unchanged: `X-User-ID`, `X-Api-Key`/`Authorization`, the `X-Session-*`
+  headers and `omq-` keys keep working.
 - **The Models page folded into Backends.** Each backend's expanded row now
   lists its models one per row with a serve switch: switching one off hides
   it on that backend alone (an exact-name rule scoped to it), on serves it
