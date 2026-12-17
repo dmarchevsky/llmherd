@@ -5537,9 +5537,10 @@ function route() {
   if (was !== S.page && !deepPending && $('#dlg-log').open) lvHashWrite();
   $$('.nav nav a').forEach(a => a.classList.toggle('active', a.dataset.page === S.page));
   // The Filters scope covers the Overview panels, the Logs list, the Usage
-  // totals and the Reviews list, so the button is on the top bar wherever
-  // the scope it carries applies.
-  $('#ov-filters').style.display = ['overview', 'logs', 'usage', 'reviews'].includes(S.page) ? '' : 'none';
+  // totals and the Reviews list. Off those pages the button is invisible but
+  // stays laid out — a display:none button would shrink the top bar and the
+  // page would jump height on every nav.
+  $('#ov-filters').classList.toggle('f-off', !['overview', 'logs', 'usage', 'reviews'].includes(S.page));
   // The link's own text, without its icon and counter spans.
   $('#top-title').textContent = [...$(`.nav nav a[data-page="${S.page}"]`).childNodes]
     .filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join('').trim();

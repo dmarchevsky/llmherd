@@ -100,8 +100,9 @@ addEventListener('load', () => {
   setTimeout(() => {
     A('usage-scope-controls-gone', !$('#us-period') && !$('#us-dates') && !$('#us-user')
       && !$('#us-model') && !$('#us-backend'), 'period, dates and selects are gone');
-    A('usage-scope-filter-btn', $('#ov-filters').style.display !== 'none',
+    A('usage-scope-filter-btn', getComputedStyle($('#ov-filters')).visibility === 'visible',
       'the Filters button is on the Usage top bar');
+    window.__tbH = $('.topbar').offsetHeight;
     const bits = scopeBits().join(' · ');
     const chip = $('#us-chips .us-chip');
     A('usage-scope-chip', !!chip && chip.textContent === bits, chip ? chip.textContent : 'no chip');
@@ -151,7 +152,7 @@ addEventListener('load', () => {
     const chip = $('#rv-scope');
     A('reviews-scope-chip', !chip.hidden && chip.textContent.includes('1 clients')
       && chip.textContent.includes('All time'), chip.textContent);
-    A('reviews-scope-filter-btn', $('#ov-filters').style.display !== 'none',
+    A('reviews-scope-filter-btn', getComputedStyle($('#ov-filters')).visibility === 'visible',
       'the Filters button is on the Reviews top bar');
   }, 8900);
   setTimeout(() => $('#rv-scope').click(), 9200);
@@ -184,4 +185,13 @@ addEventListener('load', () => {
       && rows.every(r => r.textContent.includes('codex-laptop')),
       `${rows.length} rows: a rolling preset gates clients, not the list's age`);
   }, 11500);
+
+  // --- topbar-equal-height: a page the Filters scope does not cover keeps
+  // the same top bar height — the hidden button still holds its box.
+  setTimeout(() => { location.hash = '#backends'; poll(); }, 11900);
+  setTimeout(() => {
+    const h = $('.topbar').offsetHeight;
+    A('topbar-equal-height', !!window.__tbH && h === window.__tbH,
+      `Backends ${h}px vs Usage ${window.__tbH}px`);
+  }, 12700);
 }, { once: true });

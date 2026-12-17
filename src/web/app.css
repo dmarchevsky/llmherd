@@ -377,6 +377,9 @@ dialog .check { margin-bottom: 12px; }
 dialog p { color: var(--fgColor-muted); margin: 0 0 14px; }
 /* --- Filters modal: time row, identity toggle, checkbox lists side by side. --- */
 #ov-filters .fdot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); margin-left: 6px; }
+/* Off the pages the Filters scope covers the button is invisible and inert,
+   but its box keeps the top bar the same height on every page. */
+#ov-filters.f-off { visibility: hidden; pointer-events: none; }
 #ov-filters.on { color: var(--accent); border-color: var(--accent); }
 #dlg-filters { width: min(680px, 94vw); }
 #dlg-filters h3 { margin: 0 0 2px; }
