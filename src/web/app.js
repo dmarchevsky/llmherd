@@ -45,6 +45,9 @@ const S = {
   us: storedUsage(),         // Usage page: period, grouping, custom range, filters
   usage: null,               // api/usage: the payload the Usage page renders
   reqShow: storedReqShow(),  // the Activity list: active rows only, or the window too
+  tlGroup: storedTlGroup(),  // the Activity graph: rows grouped by backend, or by user
+  tlLab: storedTlLab(),      // the Activity name column in px (null = stylesheet default)
+  tlDrag: false,             // true while the name column is being dragged
   hoverKey: null,            // Activity: the conversation the pointer is on (graph ⇄ list)
   collapsed: storedCollapsed(),// conversation headers the operator folded shut
   pins: {},                // session tag -> operator-pinned priority level
@@ -87,6 +90,23 @@ function storedReqShow() {
     if (localStorage.getItem('omq.reqShow') === 'all') return 'all';
   } catch { /* storage blocked */ }
   return 'active';
+}
+
+/** The Activity grouping from the last visit (per browser). */
+function storedTlGroup() {
+  try {
+    if (localStorage.getItem('omq.tlGroup') === 'user') return 'user';
+  } catch { /* storage blocked */ }
+  return 'backend';
+}
+
+/** The Activity name column dragged to, in px; anything unusable is the default. */
+function storedTlLab() {
+  try {
+    const n = +localStorage.getItem('omq.tlLab');
+    return n >= 110 ? n : null;
+  } catch { /* storage blocked */ }
+  return null;
 }
 
 /** A custom range that is empty or backwards gets the last 7 days, both ends
@@ -930,9 +950,13 @@ function renderTimeline(st, ov) {
   }
   for (const r of rows) r.plan = stagePlan(r, now);
   const laneOf = new Map((ov.lanes || []).map(l => [l.idx, l]));
+  // Two ways to stand the rows up: under the backend that served them, or
+  // under the display identity that sent them. The identity is fmtWho, so
+  // key mode splits client:key here the way it does everywhere else.
+  const userMode = S.tlGroup === 'user';
   const groups = new Map();
   for (const r of rows) {
-    const bk = rowBackend(r, ov);
+    const bk = userMode ? { k: 'u' + fmtWho(r.o), name: fmtWho(r.o) } : rowBackend(r, ov);
     if (!groups.has(bk.k)) groups.set(bk.k, { ...bk, last: 0, reqs: 0, run: 0, wait: 0, sess: new Map() });
     const g = groups.get(bk.k);
     g.reqs++;
@@ -946,9 +970,10 @@ function renderTimeline(st, ov) {
   const axis = `<div class="tl-axis">${[0, 1 / 3, 2 / 3].map(tick).join('')}<span style="left:100%">now</span></div>`;
   let hidden = 0;
   const body = [...groups.values()]
-    // Backends alphabetically, so the panel does not rearrange itself every
-    // time a request lands; the pseudo-group ("no free backend") stays last.
-    .sort((a, b) => (a.pseudo - b.pseudo) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+    // Groups alphabetically, so the panel does not rearrange itself every
+    // time a request lands; in backend mode the pseudo-group ("no free
+    // backend") stays last.
+    .sort((a, b) => ((a.pseudo || 0) - (b.pseudo || 0)) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
     .map(g => {
       // Same order as Details: sessions are ordered by when they **started**
       // (newest start first) — a stable position that ongoing traffic inside a
@@ -958,16 +983,21 @@ function renderTimeline(st, ov) {
         .sort((a, b) => b.start - a.start);
       const shown = sess.slice(0, TL_ROWS);
       hidden += sess.length - shown.length;
-      const lane = g.idx != null ? laneOf.get(g.idx) : null;
+      const lane = !userMode && g.idx != null ? laneOf.get(g.idx) : null;
       // Nothing but the name stands on the canvas — what the backend is doing
       // now rides on the header's tooltip, next to the time it is read against.
       const tip = [`${shown.length} session${shown.length === 1 ? '' : 's'}`, `${g.reqs} req`]
         .concat(g.run ? [`${g.run} running`] : [], g.wait ? [`${g.wait} waiting`] : [],
           lane ? [`peak ${lane.peak_run}/${lane.max}`] : [],
           g.free != null ? [`${g.free} free`] : []).join(' · ');
-      return `<div class="tl-grp" title="${esc(tip)}">`
-        + `<span class="sdot ${g.online ? 'on' : 'off'}"></span><span class="bk-name">${esc(g.name)}</span>`
-        + (g.online ? '' : '<span class="off-tag">offline</span>') + '</div>'
+      // A user group is keyed by its identity swatch; a backend group by its
+      // status dot, offline tag included.
+      const head = userMode
+        ? `<div class="tl-grp" title="${esc(tip)}">${swatch(g.name)}<span class="bk-name">${esc(g.name)}</span></div>`
+        : `<div class="tl-grp" title="${esc(tip)}">`
+          + `<span class="sdot ${g.online ? 'on' : 'off'}"></span><span class="bk-name">${esc(g.name)}</span>`
+          + (g.online ? '' : '<span class="off-tag">offline</span>') + '</div>';
+      return head
         + shown.map(s => tlRow(s.rs, pctOf, span)).join('');
     }).join('');
   const foot = hidden ? `+${hidden} older session${hidden === 1 ? '' : 's'} hidden` : '';
@@ -5178,6 +5208,7 @@ $('#client-autopin').addEventListener('change', async e => {
 });
 $('#model-mode').addEventListener('change', e => setModelMode(e.target.value));
 $(`#ov-req-show input[value="${S.reqShow}"]`).checked = true;
+$(`#ov-tl-group input[value="${S.tlGroup}"]`).checked = true;
 ['input', 'change'].forEach(t => $('#set-form').addEventListener(t, onSettingsInput));
 $('#set-tools').addEventListener('change', e => {
   const t = e.target.closest('input[data-tab]');
@@ -5190,6 +5221,13 @@ window.addEventListener('beforeunload', e => { if (S.draft.size) e.preventDefaul
 $('#ov-req-show').addEventListener('change', e => {
   S.reqShow = e.target.value;
   try { localStorage.setItem('omq.reqShow', S.reqShow); } catch { /* storage blocked */ }
+  render();
+});
+// The Activity graph grouping is the same kind of per-browser view choice.
+$('#ov-tl-group').addEventListener('change', e => {
+  if (!e.target.matches('input')) return;
+  S.tlGroup = e.target.value;
+  try { localStorage.setItem('omq.tlGroup', S.tlGroup); } catch { /* storage blocked */ }
   render();
 });
 // The Usage page's controls are view state like the other choices, and each
