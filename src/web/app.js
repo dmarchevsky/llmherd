@@ -834,12 +834,12 @@ function renderOverview(st) {
 }
 
 /**
- * One row per backend. The capacity row carries solid client-coloured running
- * segments and visible free segments; widths are proportional to the request
- * size (estimated context tokens). When something waits, a slim waiting row
- * sits under the bar on the SAME token scale, so a backlog visibly passes the
- * end of the capacity. CSS clamps every segment to a readable minimum and
- * lets segments shrink, so one giant request cannot push the rest off screen.
+ * One row per backend, named sessions instead of shapes. The capacity row
+ * lists each running session as a squared pill — identity-coloured, led by
+ * the priority mark, labelled the way the Activity rows name it; waiting
+ * requests draw the same pill dashed, and every free slot stands as its own
+ * empty muted pill. The row tries to hold them on one line and wraps only
+ * under crowding; what the old bar segments measured, the tooltips say.
  */
 function renderCapacity(st, ov) {
   const runsAt = new Map();
@@ -850,63 +850,51 @@ function renderCapacity(st, ov) {
     else shared.push(w);
   }
   const label = new Map(ov.backends.map(b => [b.idx, b.name || b.label]));
-  // An unseen-size request is drawn as the average seen one.
+  // An unseen-size request is quoted as the average seen one.
   const sizes = [...(st.runs || []), ...ov.queue].map(x => x.est_prompt_tokens || 0).filter(n => n > 0);
   const avg = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : 1;
-  const pct = (n, scale) => (Math.max(0, n / scale) * 100).toFixed(2) + '%';
-  const waitSeg = (w, style) => `<i class="seg q ${colorClass(fmtWho(w))}" style="${style}" title="${esc(
-    `${fmtWho(w)} · ${w.model}\n~${fmtTok(w.est_prompt_tokens)} tokens · waiting ${fmtDur(w.waited_secs)} · #${w.pos} in its client's queue`
-    + (w.backends.length > 1 ? `\ncan run on ${w.backends.map(i => label.get(i)).join(', ')}` : ''))}"></i>`;
-  const row = (nameCell, barHtml, noteHtml) =>
-    `<div class="cap-row"><div class="cap-name">${nameCell}</div>${barHtml}<div class="cap-note">${noteHtml}</div></div>`;
+  // A pill is named exactly as the timeline names the same conversation.
+  const pillName = o => (o.session_label ? `#${o.session_label}` : fmtWho(o));
+  const runPill = r => `<b class="cpill ${colorClass(fmtWho(r))}" title="${esc(
+    `${fmtWho(r)} · ${r.model}\n~${fmtTok(r.est_prompt_tokens || avg)} tokens · ${r.state === 'generating' ? 'generating' : 'waiting for first token'} · ${fmtDur(r.elapsed_secs)}${r.tokens_per_sec ? ` · ${r.tokens_per_sec.toFixed(1)} tok/s` : ''}`)}">${priMark(r)}${esc(pillName(r))}</b>`;
+  const waitPill = w => `<b class="cpill q ${colorClass(fmtWho(w))}" title="${esc(
+    `${fmtWho(w)} · ${w.model}\n~${fmtTok(w.est_prompt_tokens || avg)} tokens · waiting ${fmtDur(w.waited_secs)} · #${w.pos} in its client's queue`
+    + (w.backends.length > 1 ? `\ncan run on ${w.backends.map(i => label.get(i)).join(', ')}` : ''))}">${priMark(w)}${esc(pillName(w))}</b>`;
+  // One empty square per free slot; the kv share, when known, rides on the first.
+  const freePills = (n, tip) => Array.from({ length: n },
+    (_, i) => `<b class="cpill free" title="${i === 0 && tip ? tip : 'free slot'}"></b>`).join('');
+  const row = (nameCell, pills, noteHtml) =>
+    `<div class="cap-row"><div class="cap-name">${nameCell}</div><div class="cap-pills">${pills}</div><div class="cap-note">${noteHtml}</div></div>`;
   const rows = ov.backends.map(b => {
     const name = `<span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.label, true)}`;
-    if (!b.online) return row(name, '<div class="q2-bar"><div class="cap-bar"></div></div>', '<span class="st-bad">offline</span>');
-    if (b.loading) return row(name,
-      `<div class="q2-bar"><div class="cap-bar"><i class="seg load" style="flex:1" title="${esc(`${b.loading.verb} ${b.loading.model}`)}"></i></div></div>`,
-      `<span class="st-warn">${esc(b.loading.verb)} ${esc(b.loading.model)}</span>`);
+    if (!b.online) return row(name, '', '<span class="st-bad">offline</span>');
+    if (b.loading) return row(name, '', `<span class="st-warn">${esc(b.loading.verb)} ${esc(b.loading.model)}</span>`);
     const runs = runsAt.get(b.label) || [];
     const waits = waitAt.get(b.idx) || [];
-    // Token budget of the bar: running's estimated tokens plus the free share.
-    // A backend reporting KV usage sizes free from it; otherwise each free
-    // slot is worth the average request size seen on the board.
-    const runTok = runs.reduce((a, r) => a + (r.est_prompt_tokens || avg), 0);
-    let freeTok = Math.max(b.free, 0) * avg;
-    if (b.kv_free_pct != null && b.kv_free_pct > 0 && b.kv_free_pct < 100 && runTok > 0)
-      freeTok = runTok * b.kv_free_pct / (100 - b.kv_free_pct);
-    const freeN = Math.max(b.free, 1);
-    const capTok = Math.max(1, runTok + (b.free > 0 ? freeTok : 0));
-    const waitTok = waits.reduce((a, w) => a + (w.est_prompt_tokens || avg), 0);
-    const scale = Math.max(capTok, waitTok);
-    let bar = runs.map(r => `<i class="seg run ${colorClass(fmtWho(r))}" style="flex:0 1 ${pct(r.est_prompt_tokens || avg, scale)}" title="${esc(
-      `${fmtWho(r)} · ${r.model}\n~${fmtTok(r.est_prompt_tokens)} tokens · ${r.state === 'generating' ? 'generating' : 'waiting for first token'} · ${fmtDur(r.elapsed_secs)}${r.tokens_per_sec ? ` · ${r.tokens_per_sec.toFixed(1)} tok/s` : ''}`)}"></i>`).join('');
-    if (b.free > 0) {
-      bar += `${runs.length ? '<span class="bar-gap"></span>' : ''}`
-        + Array.from({ length: freeN }, () => `<i class="seg free" style="flex:0 1 ${pct(freeTok / freeN, scale)}" title="${b.kv_free_pct != null ? `free · ${b.kv_free_pct}% of the KV cache free` : 'free'}"></i>`).join('');
-    }
-    const q = waits.length ? `<div class="q-track">${waits.map(w => waitSeg(w, `flex:0 1 ${pct(w.est_prompt_tokens || avg, scale)}`)).join('')}</div>` : '';
-    const kv = b.kv_free_pct != null ? `<span title="KV cache ${100 - b.kv_free_pct}% used — the free segments are sized by it">kv ${b.kv_free_pct}% free</span>` : '';
-    return row(name, `<div class="q2-bar"><div class="cap-bar">${bar}</div>${q}</div>`, kv);
+    const kv = b.kv_free_pct != null ? `<span title="KV cache ${100 - b.kv_free_pct}% used — the free pills say how much is left">kv ${b.kv_free_pct}% free</span>` : '';
+    const freeTip = b.kv_free_pct != null ? `free · ${b.kv_free_pct}% of the KV cache free` : '';
+    return row(name,
+      runs.map(runPill).join('') + waits.map(waitPill).join('') + (b.free > 0 ? freePills(b.free, freeTip) : ''),
+      kv);
   }).join('');
   // Requests more than one backend could take (or none lists their model).
   const sharedRow = shared.length ? row(
     '<span class="cap-shared" title="Several backends can serve these models, or none lists them">any backend</span>',
-    `<div class="q2-bar"><div class="q-track">${shared.map(w => waitSeg(w, 'flex:1 1 26px')).join('')}</div></div>`, '') : '';
+    shared.map(waitPill).join(''), '') : '';
   // Legend of the board's colours: everyone Activity shows in the window under
   // the current filters (reqRows is what Activity draws from, so the two never
-  // disagree), plus whoever is on the bar now — the bar draws the whole queue,
-  // which the priority filter would otherwise leave unkeyed. Same identity
-  // (client, or client:keylabel) the rows and segments are coloured by, sorted
-  // by name so a poll never reshuffles it. The stage chips are keyed under
-  // Activity, where they are drawn.
+  // disagree), plus whoever is on the board now — the pills draw the whole
+  // queue, which the priority filter would otherwise leave unkeyed. Same
+  // identity (client, or client:keylabel) the rows and pills are coloured by,
+  // sorted by name so a poll never reshuffles it. The stage chips are keyed
+  // under Activity, where they are drawn.
   const ids = [...new Set([
     ...reqRows(st, ov, true).rows.map(r => fmtWho(r.o)),
     ...(st.runs || []).map(fmtWho), ...ov.queue.map(fmtWho),
   ])]
     .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
     .map(id => `<span>${swatch(id)}${esc(id)}</span>`);
-  const legend = legendRow([...ids, swItem('free', 'free'), swItem('loading', 'loading a model'),
-    '<span class="dim">waiting rows share the bar’s token scale</span>']);
+  const legend = legendRow([...ids, swItem('free', 'free')]);
   setHTML($('#ov-capacity'), ov.backends.length
     ? `<div class="caps">${rows}${sharedRow}</div>${legend}`
     : '<div class="empty">No backends configured</div>');

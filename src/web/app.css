@@ -733,10 +733,7 @@ pre.content {
 .c5 { --c: var(--c5); } .c6 { --c: var(--c6); } .c7 { --c: var(--c7); } .c8 { --c: var(--c8); }
 .cother { --c: var(--c-other); }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--c, var(--c-other)); margin-right: 7px; vertical-align: -1px; }
-.sw.free { background: light-dark(color-mix(in srgb, var(--accent) 12%, var(--bgColor-default)), color-mix(in srgb, var(--accent) 22%, transparent)); border: 1.5px solid light-dark(color-mix(in srgb, var(--accent) 48%, transparent), color-mix(in srgb, var(--accent) 72%, transparent)); }
-.sw.q2 { background: color-mix(in srgb, var(--c, var(--c-other)) 40%, transparent); border: 1.5px dashed var(--c, var(--c-other)); }
-.sw.loading { background: repeating-linear-gradient(135deg, var(--warn) 0 2px, transparent 2px 5px); }
-.sw.run { background: var(--accent); } .sw.que { background: var(--warn); }
+.sw.free { background: light-dark(color-mix(in srgb, var(--accent) 12%, var(--bgColor-default)), color-mix(in srgb, var(--accent) 22%, transparent)); border: 1.5px solid light-dark(color-mix(in srgb, var(--accent) 48%, transparent), var(--accent)); }
 
 .caps { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 8px 16px; align-items: center; }
 .cap-row { display: contents; }
@@ -744,23 +741,24 @@ pre.content {
 .cap-shared { color: var(--fgColor-muted); font-size: 12.5px; padding-left: 16px; }
 .cap-note { text-align: right; color: var(--fgColor-muted); font-size: 13px; white-space: nowrap; }
 .cap-note.kv { color: var(--fgColor-muted); }
-/* Capacity: proportional segments sized by estimated request tokens; the
-   waiting row under the bar shares the bar's scale, so a backlog passes
-   the end of the capacity. */
-.q2-bar { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.cap-bar { display: flex; gap: 4px; min-height: 22px; align-items: stretch; min-width: 0; }
-.cap-bar .seg { border-radius: 5px; min-width: 18px; }
-.cap-bar .seg.run { background: var(--c, var(--c-other)); max-width: 42%; }
-.cap-bar .seg.q { background: color-mix(in srgb, var(--c) 42%, transparent); border: 2px dashed var(--c); max-width: 260px; }
-.cap-bar .seg.load { background: repeating-linear-gradient(135deg, var(--warn) 0 2px, transparent 2px 5px); border: 1.5px solid var(--warn); }
-/* The free slot, visible on purpose: tinted box with a solid accent border,
-   stronger in dark where an outline-only slot used to vanish. */
-.cap-bar .seg.free { background: light-dark(color-mix(in srgb, var(--accent) 12%, var(--bgColor-default)), color-mix(in srgb, var(--accent) 22%, transparent)); border: 1.5px solid light-dark(color-mix(in srgb, var(--accent) 48%, transparent), color-mix(in srgb, var(--accent) 72%, transparent)); }
-.q-track { display: flex; gap: 4px; height: 14px; }
-.q-track:empty { display: none; }
-.q-track .seg { border-radius: 4px; min-width: 10px; }
-.q-track .seg.q { background: color-mix(in srgb, var(--c) 42%, transparent); border: 2px dashed var(--c); }
-.bar-gap { width: 1px; align-self: stretch; background: var(--borderColor-default); margin: 0 4px; }
+/* Capacity: a row of squared pills, one per session. Solid for running, dashed
+   for waiting, an empty square per free slot; identity colour as everywhere.
+   The row takes one line and wraps only when crowded. */
+.cap-pills { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.cpill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+  border-radius: 4px; border: 1.5px solid var(--c, var(--c-other));
+  background: color-mix(in srgb, var(--c, var(--c-other)) 16%, transparent);
+  font: 11.5px var(--mono); color: var(--fgColor-default); min-width: 0;
+  max-width: 170px; overflow: hidden; white-space: nowrap; }
+.cpill.q { border-style: dashed;
+  background: color-mix(in srgb, var(--c, var(--c-other)) 8%, transparent); }
+/* the free slot, visible on purpose: an empty dashed square, stronger in dark
+   where an outline-only slot used to vanish */
+.cpill.free { min-width: 20px; padding: 0 8px; border: 1.5px dashed
+  light-dark(color-mix(in srgb, var(--accent) 48%, transparent), var(--accent));
+  background: light-dark(color-mix(in srgb, var(--accent) 12%, var(--bgColor-default)),
+    color-mix(in srgb, var(--accent) 22%, transparent)); }
+.cpill .pri { flex: 0 0 auto; margin-right: 5px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 12px; font-size: 12px; color: var(--fgColor-muted); }
 .legend span { display: inline-flex; align-items: center; }
 .legend .sw { margin-right: 5px; }
