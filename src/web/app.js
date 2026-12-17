@@ -5279,22 +5279,28 @@ $('#f-reset').addEventListener('click', () => {
 matchMedia('(max-width: 720px)').addEventListener('change', () => render());
 // A model row's switch: serve or hide that model on its own backend. Off writes
 // an exact-name hide rule scoped to the backend; on removes exactly that rule,
-// so a glob rule still keeps the row hidden. On failure the re-render puts the
-// switch back where the policy says it belongs.
+// so a glob rule still keeps the row hidden. A write that fails — or a click a
+// glob outvotes — changes no state, so render() would draw the same markup and
+// setHTML would skip it: drop the cache and redraw, and the switch returns to
+// what the policy says.
 $('#backends').addEventListener('change', async e => {
   const cb = e.target.closest('input[data-serve]');
   if (!cb) return;
   const { url, model } = cb.dataset;
+  const redraw = () => { $('#backends')._html = null; render(); };
   if (!cb.checked) {
-    await act('POST', 'models/rules', { pattern: model, action: 'hide', backends: [url] },
+    const r = await act('POST', 'models/rules', { pattern: model, action: 'hide', backends: [url] },
       `${model} hidden on ${bkName(url)}`);
+    if (!r) redraw();
     return;
   }
   const same = r => r.action === 'hide' && r.pattern.toLowerCase() === model.toLowerCase()
     && r.backends.length === 1 && r.backends[0] === url;
   const rule = (S.modelPolicy?.rules || []).find(same);
-  if (rule) await act('DELETE', `models/rules/${encodeURIComponent(rule.id)}`, undefined, `${model} served on ${bkName(url)}`);
-  else await poll();
+  if (rule) {
+    const r = await act('DELETE', `models/rules/${encodeURIComponent(rule.id)}`, undefined, `${model} served on ${bkName(url)}`);
+    if (!r) redraw();
+  } else redraw();   // nothing to remove (a glob hides the row): redraw from state
 });
 // '+ Add rule' in the policy dialog stacks the rule form on top of it.
 $('#policy-add').addEventListener('click', () => addRuleDialog());

@@ -4,7 +4,7 @@
 //   <chromium> --virtual-time-budget=20000 --window-size=1280,800 \
 //     --screenshot=out.png "file://<copy>/index.html?demo=1"
 // Console prints "ASSERT PASS/FAIL models-fold-*" per check. Every check runs
-// on a timer, so the virtual-time budget must outlast the last step (~13 s).
+// on a timer, so the virtual-time budget must outlast the last step (~16 s).
 addEventListener('load', () => {
   const A = (name, ok, extra) => console.log(`ASSERT ${ok ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
   const GPU = 'http://gpu-box.lan:11434';   // the demo's one backend with a load API
@@ -132,5 +132,27 @@ addEventListener('load', () => {
       && !document.querySelector('[data-page="models"]')
       && !document.querySelector('#nav-models')
       && !document.querySelector('.bk-detail'), 'old Models page and markup gone');
+  });
+
+  // "A glob-hidden model shows through": a glob rule (not an exact-name rule)
+  // hides the row; switching on removes no glob — the row stays hidden.
+  at(13300, () => {
+    act('POST', 'models/rules', { pattern: MODEL + '*', action: 'hide', backends: [GPU] });
+  });
+
+  at(14200, () => { rowFor(GPU, MODEL)?.querySelector('input[data-serve]').click(); });
+
+  at(15000, () => {
+    const glob = (S.modelPolicy.rules || []).find(r => r.action === 'hide' && r.pattern === MODEL + '*');
+    const row = rowFor(GPU, MODEL);
+    A('models-fold-glob-shown', !!glob && row?.classList.contains('is-hidden')
+      && row.querySelector('input[data-serve]').checked === false,
+      `glob kept: ${!!glob}, row hidden: ${row?.classList.contains('is-hidden')}, checked: ${row?.querySelector('input[data-serve]').checked}`);
+    if (glob) act('DELETE', `models/rules/${encodeURIComponent(glob.id)}`);   // clean up
+  });
+
+  at(15800, () => {
+    A('models-fold-glob-cleared', !rowFor(GPU, MODEL)?.classList.contains('is-hidden')
+      && !(S.modelPolicy.rules || []).some(r => r.pattern === MODEL + '*'));
   });
 });
