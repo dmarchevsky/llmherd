@@ -6,13 +6,12 @@ The operator's dashboard at `/ui`: how it is gated, what it edits live (settings
 
 ## Where it lives
 
-`src/web.rs` serves the page and its JSON under `/ui` and `/ui/api/*`,
-with the Primer stylesheet and app bundle beside it; `src/web/` holds
-the single-page app (`index.html`, `app.js`, `app.css`, `demo.js` for
-`?demo`). The Settings form renders from `GET /ui/api/settings`; the
-flat `audit_*`/`review_*` keys fold into their sections in
-`src/web/settings.rs`. Save, undo and source display stay as the
-baseline's "Settings page edits appconf.yaml live" specifies.
+`src/web.rs` serves the page and its JSON under `/ui` and `/ui/api/*`, with
+the Primer stylesheet and app bundle beside it; `src/web/overview.rs` builds
+the Overview payload and `src/web/` holds the single-page app (`index.html`,
+`app.js`, `app.css`, `demo.js` for `?demo`). Model policy rides the Backends
+page: switches in each backend's model list, a Model policy dialog for mode
+and glob rules.
 
 ## Requirements
 
@@ -50,12 +49,17 @@ The Backends page SHALL add backends by probing them first, disable a backend so
 
 ### Requirement: Model filtering rules serve or hide
 
-Model policy SHALL be case-insensitive glob rules (per-all or per-backend) where hide rules always win, an allow mode honors only allow rules while rules of the other kind are kept across mode switches, a hidden model is left out of the merged listings and a request naming it gets an immediate `404 model not found`, and exact-name toggles from the model list add or remove single rules.
+Model policy SHALL be case-insensitive glob rules (per-all or per-backend) where hide rules always win, an allow mode honors only allow rules while rules of the other kind are kept across mode switches, a hidden model is left out of the merged listings and a request naming it gets an immediate `404 model not found`, and exact-name toggles from a backend's model list add or remove a single rule scoped to that backend.
 
 #### Scenario: Hidden model cannot be reached by alias spelling
 
 - **WHEN** `llama3:latest` is hidden and a request asks for `llama3`
 - **THEN** routing-matched visibility applies and the request is refused
+
+#### Scenario: A switched-off model hides only its backend
+
+- **WHEN** a model served by two backends is switched off in one backend's list
+- **THEN** the other backend still serves it, and switching it back on removes only that scoped rule
 
 ### Requirement: The Logs window is time-bounded and journaled
 
@@ -367,3 +371,51 @@ The top bar SHALL carry no Reload config button. The Settings page SHALL offer *
 
 - **WHEN** an operator edits `appconf.yaml` on the server and clicks **Reload config** on the Settings page
 - **THEN** the form shows the file's new values and other live settings still apply without a restart
+
+### Requirement: A backend's models carry the serve switch
+
+The expanded model list of a backend SHALL show one model per row, in the
+same second-level row style as a client's key rows, and every row SHALL
+carry a serve/hide switch: off writes an exact-name hide rule scoped to that
+backend, on removes it. A hidden row SHALL be dimmed with a struck name and
+the switch off, and its Load or Unload action SHALL still work. The sidebar
+SHALL have no Models item and the dashboard no Models page.
+
+#### Scenario: Hide from the list where the model lives
+
+- **WHEN** the operator switches a model off inside a backend's expanded list
+- **THEN** the row dims with its struck name, `/v1/models` drops it on that backend, and no other backend changed
+
+#### Scenario: A glob-hidden model shows through
+
+- **WHEN** a glob hide rule hides a model on a backend and the operator switches that row on
+- **THEN** the exact-name rule (if any) is removed but the glob keeps the model hidden and the row stays dimmed and struck
+
+### Requirement: Model policy opens from the Backends page
+
+The Backends page header SHALL carry a Model policy button opening a dialog
+with the mode segment and the hide/allow rule editor (Add rule with backend
+scope, Remove), behaving as the retired Models page did. A Counter on the
+button SHALL count models hidden or partially hidden across backends and
+show nothing at zero.
+
+#### Scenario: Edit rules without leaving the backends
+
+- **WHEN** the operator opens Model policy, adds a scoped hide rule and switches mode to "Serve only allowed"
+- **THEN** the rule lists update in the dialog, the mode switch honors the same confirmation as before, and the backend chips re-render accordingly
+
+#### Scenario: Nothing hidden
+
+- **WHEN** every model every backend lists is served
+- **THEN** the Model policy button shows no Counter
+
+### Requirement: An old Models link opens the Backends page
+
+A `#models` address SHALL open the Backends page, as the merged `#users`
+link already does, so old bookmarks and pasted links land on the backends
+instead of falling back to the Overview.
+
+#### Scenario: A stale link lands on the backends
+
+- **WHEN** the operator follows a `#models` link
+- **THEN** the Backends page opens
