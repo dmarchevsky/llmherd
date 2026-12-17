@@ -727,9 +727,9 @@ function drawFilters() {
       ${FCALENDAR.map(w => `<label><input type="radio" name="fwin" value="${w}"${cal && f.win === w ? ' checked' : ''}><span>${winLabel(w)}</span></label>`).join('')}
     </span></div>
     <div class="frow"><span class="seg" role="radiogroup" aria-label="Custom interval"><label><input type="radio" name="fwin" value="custom"${cus ? ' checked' : ''}><span>Custom</span></label></span>
-      <input class="form-control f-dt" type="datetime-local" id="f-from" aria-label="Custom interval start" value="${cus && msEnd(f.from) ? fLocalMs(f.from) : ''}">
+      <input class="form-control f-dt" type="datetime-local" id="f-from" aria-label="Custom interval start" value="${cus && msEnd(f.from) ? fStampVal(f.from) : ''}">
       <span class="hint">–</span>
-      <input class="form-control f-dt" type="datetime-local" id="f-to" aria-label="Custom interval end" value="${cus && msEnd(f.to) ? fLocalMs(f.to) : ''}"></div>`);
+      <input class="form-control f-dt" type="datetime-local" id="f-to" aria-label="Custom interval end" value="${cus && msEnd(f.to) ? fStampVal(f.to) : ''}"></div>`);
   setHTML($('#f-mode'), `<div class="fhead"><b>Client identity</b><span class="hint">label mode lists and shows client:key (API key label)</span></div>
     <div class="frow"><span class="seg" role="radiogroup" aria-label="Client identity">
       <label><input type="radio" name="fmode" value="client"${f.mode === 'client' ? ' checked' : ''}><span>Clients</span></label>
@@ -772,21 +772,22 @@ function modelChoices(st) {
     .sort((a, b) => a.localeCompare(b));
 }
 
-/** A `datetime-local` value in local time (the picker's own naive form). */
-function fLocalMs(ms) {
+/** A stored end in the value a `datetime-local` picker wants (its own
+ *  naive local form). */
+function fStampVal(ms) {
   const d = new Date(ms), p = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /** The same string back to epoch ms; an empty or unpickable field is no end. */
-const fLocalMsParse = v => { const t = v ? new Date(v).getTime() : NaN; return Number.isFinite(t) ? t : null; };
+const fStampMs = v => { const t = v ? new Date(v).getTime() : NaN; return Number.isFinite(t) ? t : null; };
 
 /** Does the open modal ask for a custom interval it cannot answer — a missing
  *  end, or an end at or before its start? Apply refuses it, so no page ever
  *  draws an empty dashboard under a confident date range. */
 function customTorn() {
   if ($('#dlg-filters input[name="fwin"]:checked')?.value !== 'custom') return false;
-  const from = fLocalMsParse($('#f-from').value), to = fLocalMsParse($('#f-to').value);
+  const from = fStampMs($('#f-from').value), to = fStampMs($('#f-to').value);
   return !from || !to || to <= from;
 }
 
@@ -797,18 +798,17 @@ function customTorn() {
  *  still in the custom box or the date pickers (typing in either unchecks the
  *  others, so whichever control was touched last wins). Only a picked custom
  *  interval keeps ends: every other choice clears them, so a date that lost
- *  its radio never outlives it.
- */
+ *  its radio never outlives it. */
 function collectFilters() {
   const f = S.filters;
   const win = $('#dlg-filters input[name="fwin"]:checked')?.value;
   const n = ($('#f-win-n').value || '').trim();
-  const custom = /^\d+$/.test(n)
+  const typed = /^\d+$/.test(n)
     ? Math.min(+n || 1, $('#f-win-u').value === 'h' ? historyHours() : historyHours() * 60) + $('#f-win-u').value
     : null;
-  f.win = win || custom || '15m';
-  f.from = f.win === 'custom' ? fLocalMsParse($('#f-from').value) : null;
-  f.to = f.win === 'custom' ? fLocalMsParse($('#f-to').value) : null;
+  f.win = win || typed || '15m';
+  f.from = f.win === 'custom' ? fStampMs($('#f-from').value) : null;
+  f.to = f.win === 'custom' ? fStampMs($('#f-to').value) : null;
   f.mode = $('#dlg-filters input[name="fmode"]:checked').value;
   const read = id => {
     const all = $$('#' + id + ' input');
