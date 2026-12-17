@@ -38,7 +38,7 @@ The included [`docker-compose.yml`](../docker-compose.yml) keeps everything in o
 ```
 llmherd/
 ├── docker-compose.yml
-├── config/   → /config   appconf.yaml, .env, clients.yaml, models.yaml
+├── config/   → /config   appconf.yaml, .env, tenants.yaml, models.yaml
 └── logs/     → /logs     llmherd-requests.jsonl* (request log; appconf.yaml sets request_log_path: ../logs/llmherd-requests.jsonl)
 ```
 
@@ -52,7 +52,7 @@ Upgrading is `docker compose pull && docker compose up -d`. To run your own buil
 
 **Moving to another server:** stop the service and copy the folder. The files in `config/` are written by the container as root with mode 600, so copy them with `sudo` (or `docker run --rm -v "$PWD":/s alpine tar …`).
 
-**Where store files go:** relative paths for `clients_file`, `models_file`, and `request_log_path` are resolved from the folder that holds `appconf.yaml`, so by default they sit next to it. A conversation log whose configured path cannot be opened also lands in the `appconf.yaml` folder (see [Request logging](request-log.md)).
+**Where store files go:** relative paths for `tenants_file`, `models_file`, and `request_log_path` are resolved from the folder that holds `appconf.yaml`, so by default they sit next to it. A conversation log whose configured path cannot be opened also lands in the `appconf.yaml` folder (see [Request logging](request-log.md)).
 
 Older setups also had a `settings.json` (the web UI's overlay) and an `admin.json` (the password changed in the UI). At startup their values are merged into `appconf.yaml` once and both files retire to `.bak`.
 

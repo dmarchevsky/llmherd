@@ -6,7 +6,7 @@ llmherd speaks both the Ollama and the OpenAI-compatible API on one port (defaul
 
 ## Endpoints
 
-Identify the caller with a client API key or an `X-User-ID` header (see [Request headers](#request-headers)); requests with neither queue per client IP.
+Identify the caller with a tenant API key or an `X-User-ID` header (see [Request headers](#request-headers)); requests with neither queue per client IP.
 
 - `GET /health` (Internal health check)
 - `GET /` (Backend Status)
@@ -53,7 +53,7 @@ Model aliases and Olla-style paths (`/olla/openai/v1/...`) are covered in [Confi
 
 | Header | Meaning |
 | --- | --- |
-| `Authorization: Bearer <key>` / `X-API-Key` | a client API key (queues the request under that client) or the proxy key — see [Authentication](#authentication) |
+| `Authorization: Bearer <key>` / `X-API-Key` | a tenant API key (queues the request under that tenant) or the proxy key — see [Authentication](#authentication) |
 | `X-User-ID` | who a keyless request belongs to; without it the request queues as `ip-<address>` |
 | `X-Session-Id` | the conversation id, used by [sticky routing](scheduling.md#sticky-routing-session-affinity) |
 | `X-Session-Name` | a readable label for the conversation (`#refactor-auth`) |
@@ -61,7 +61,7 @@ Model aliases and Olla-style paths (`/olla/openai/v1/...`) are covered in [Confi
 | `X-Redact-Log` | keep this request's text out of the conversation log (presence is the flag) — see [Request log](request-log.md) |
 | `X-Compaction`, `X-Compaction-Of` | mark a context-summarization call and name its conversation — see [Context compaction](scheduling.md#context-compaction) |
 
-Every other header is forwarded to the backend untouched (a client key is stripped first).
+Every other header is forwarded to the backend untouched (a tenant key is stripped first).
 
 ## Authentication
 
@@ -72,9 +72,9 @@ When a key is set, every request **except `/health`** must present it via one of
 - `Authorization: Bearer <key>`
 - `X-API-Key: <key>`
 
-The key of any enabled client (see [Clients and API keys](web-ui.md#clients-and-api-keys)) is accepted too. Requests with a missing or wrong key get `401 Unauthorized` (`{"error":"unauthorized"}`). The `/health` endpoint always stays unauthenticated so health checks and Docker healthchecks keep working.
+The key of any enabled tenant (see [Tenants and API keys](web-ui.md#tenants-and-api-keys)) is accepted too. Requests with a missing or wrong key get `401 Unauthorized` (`{"error":"unauthorized"}`). The `/health` endpoint always stays unauthenticated so health checks and Docker healthchecks keep working.
 
-`/admin/*` keeps its own rule and does **not** inherit this one — see [Model Control](#model-control-admin-api). It fails closed: with no proxy key and no dashboard password it answers `403` to everyone, client keys included, until you create a credential. `/health` and `/metrics` are outside both rules.
+`/admin/*` keeps its own rule and does **not** inherit this one — see [Model Control](#model-control-admin-api). It fails closed: with no proxy key and no dashboard password it answers `403` to everyone, tenant keys included, until you create a credential. `/health` and `/metrics` are outside both rules.
 
 ```bash
 # Enable auth
@@ -114,9 +114,9 @@ All three endpoints are served by the proxy itself (they are never proxied to a 
 
 1. the proxy key, when `LLMHERD_API_KEY` is set (`Authorization: Bearer <key>` or `X-API-Key`),
 2. otherwise the dashboard's own credential — a live session cookie, or the same user and password as HTTP basic auth (`curl -u admin:…`). The cookie is set with `Path=/ui`, so a browser will not offer it to `/admin/*` on its own; pass it yourself (`curl -b omq_session=…`). This works whether or not the dashboard is listening on this interface: the credential is what counts, so an operator can keep `settings.web_ui.listen` on `127.0.0.1` and still administer over the network,
-3. otherwise — and only when neither of the above exists — any **enabled** client key (see [Clients and API keys](web-ui.md#clients-and-api-keys)).
+3. otherwise — and only when neither of the above exists — any **enabled** tenant key (see [Tenants and API keys](web-ui.md#tenants-and-api-keys)).
 
-Anything else gets `403` with a body naming what to configure, and the startup log says which door is open (or that the control is closed). A client key is the last resort rather than the rule: a box full of client keys is not a box whose clients may reconfigure it. The dashboard's own model controls go through `/ui/api/*` and follow the dashboard's login.
+Anything else gets `403` with a body naming what to configure, and the startup log says which door is open (or that the control is closed). A tenant key is the last resort rather than the rule: a box full of tenant keys is not a box whose tenants may reconfigure it. The dashboard's own model controls go through `/ui/api/*` and follow the dashboard's login.
 
 ### `GET /admin/models`
 

@@ -13,9 +13,9 @@ How llmherd decides which request runs next, and where.
 - **Backend Health Checks**: Automatically monitors backend status every 10 seconds. All backends are probed **concurrently**, each request bounded by its own 5-second timeout, so one unresponsive backend can't hold up everyone else's status. Probes cover both API type (Ollama vs OpenAI) and the list of currently available models (via `/api/tags` and `/v1/models`). Endpoints a backend rejects are remembered and skipped until re-checked, so incompatible backends don't spam warnings. Offline instances are temporarily skipped and marked in the dashboard.
 - **Fail-Fast for Unsatisfiable Requests**: If no online backend can ever serve a queued request (wrong API family or model absent everywhere), it is answered with `503` after `stuck_timeout` seconds instead of hanging forever. Requests merely waiting for a busy or loading backend are unaffected.
 - **Per-Model Concurrency Limits**: Each model entry's `max_concurrent_requests` caps how many in-flight requests one backend may serve for that model, bounded globally by `settings.max_concurrent_per_backend` (default 1 — the historical one-request-per-backend behavior; raise it to let a single backend handle several requests at once). The limit is keyed on the model's base name, so it applies no matter how the client spells it — `qwen3.8-27b`, `qwen/qwen3.8-27b` and `unsloth/qwen3.8-27b@q8_0` all draw on the same budget as the configured entry.
-- **Per-User Queuing**: Each user (identified by a client API key, else by the `X-User-ID` header, else by address as `ip-<address>`) has their own FIFO queue, capped at 100 waiting requests — beyond that the proxy answers `429` rather than growing the queue.
+- **Per-Tenant Queuing**: Each tenant (identified by a tenant API key, else by the `X-User-ID` header, else by address as `ip-<address>`) has their own FIFO queue, capped at 100 waiting requests — beyond that the proxy answers `429` rather than growing the queue.
 - **Bounded Memory**: A queued request holds its whole body until a backend takes it, so bodies are capped two ways: `settings.max_body_bytes` per request (default 64 MiB, `413` beyond it) and `settings.max_queued_bytes` across all queues at once (default 512 MiB, `503` beyond it). A request is always admitted when the queues are empty, so an oversized body can never lock the proxy out of making progress. `/api/blobs/{digest}` keeps a separate 1 GiB allowance for model-layer uploads.
-- **Fair-Share Scheduling**: Prevents any single user from monopolizing all available backends. A user's turn is decided by their **recent** load: every dispatched request adds to a score that halves every 5 minutes, so a long-idle user isn't punished for past traffic and a newcomer can't monopolize the proxy while "catching up". Requests are charged when dispatched regardless of outcome, so a client whose requests always fail or disconnect can't keep jumping the queue.
+- **Fair-Share Scheduling**: Prevents any single tenant from monopolizing all available backends. A tenant's turn is decided by their **recent** load: every dispatched request adds to a score that halves every 5 minutes, so a long-idle tenant isn't punished for past traffic and a newcomer can't monopolize the proxy while "catching up". Requests are charged when dispatched regardless of outcome, so a tenant whose requests always fail or disconnect can't keep jumping the queue.
 - **Cache-Aware Hold-Back**: On a backend that reports KV-cache telemetry (llama.cpp/halogen with `--metrics`), a conversation whose last turn mostly *missed* that cache — and whose estimated next-turn prefill does not fit the free KV — lines up behind the conversations served most recently instead of forcing a context switch and a full re-prefill every round. A session that just finished a turn also keeps queue priority for its follow-up for ~5 s (adaptive: 1.5x the session's own worst recent pause, 2–30 s), so an agent runs its whole cycle on its backend undisturbed; at most 64 reserved wins in a row, and any held request yields at most 16 times, so neither mechanism can starve anyone. Plain Ollama (no telemetry) keeps the plain fair order.
 
 ## Sticky Routing (Session Affinity)
@@ -38,7 +38,7 @@ What counts as "the same conversation", by `settings.sticky_routing`:
 | `off` | — | today's behavior |
 | `header` | `X-Session-Id` header, or the `prompt_cache_key` field OpenAI/Ollama clients send | exact, when you control the client |
 | `prompt` *(default)* | plus a fingerprint of the conversation's **first turn** | chat clients resend the whole history every turn, so untouched clients get affinity for free. The opening turn is the one part that never changes — hashing the whole history (or its tail) would make every turn look like a new conversation. Whitespace, field order and a leading `system` turn do not change it, and at most the first 16 KiB of it is hashed. Two threads that open with the same words share one preference, which costs nothing but a shared backend while both are idle. |
-| `identity` | plus the client id itself | one home backend per client — right for one session per user, wrong for a client running several conversations at once |
+| `identity` | plus the tenant id itself | one home backend per tenant — right for one session per user, wrong for a tenant running several conversations at once |
 
 A different model is a different conversation (different cache). Only completion routes are
 keyed (`/api/chat`, `/api/generate`, `/v1/chat/completions`, `/v1/completions`), and the
@@ -50,7 +50,7 @@ Remembered conversations expire after `settings.sticky_ttl` idle seconds (raise 
 
 **Tuning and checking it.** `llmherd_affinity_decisions_total{result="hit|moved"}` counts
 the outcomes; the payoff shows up as a drop in
-`rate(llmherd_prompt_eval_tokens_total[5m])` per client once conversations are warm. If
+`rate(llmherd_prompt_eval_tokens_total[5m])` per tenant once conversations are warm. If
 `moved` dominates while backends are idle, raise `sticky_lag`. If prompt-eval stays high even
 when conversations are hitting their own backend, the problem is not routing: the backend
 cannot hold that many contexts in its cache at once (`OLLAMA_NUM_PARALLEL`, `num_ctx`,
@@ -78,17 +78,17 @@ Four levels, no numeric weights:
 
 | level | what it does |
 |---|---|
-| `low` | the scheduled-work lane: last **inside its own client's queue**, and between clients it takes a turn only when no other client waits with normal-or-above work it can run — background jobs fill free capacity and never cost a normal request a turn. After **30 minutes** waiting it is scheduled as `normal`, so it can never starve; it buys none of `top`'s privileges. One consequence: a `low` request no backend can serve at all only fails fast once its turn in the waiting order arrives — under sustained load up to that 30-minute window |
+| `low` | the scheduled-work lane: last **inside its own tenant's queue**, and between tenants it takes a turn only when no other tenant waits with normal-or-above work it can run — background jobs fill free capacity and never cost a normal request a turn. After **30 minutes** waiting it is scheduled as `normal`, so it can never starve; it buys none of `top`'s privileges. One consequence: a `low` request no backend can serve at all only fails fast once its turn in the waiting order arrives — under sustained load up to that 30-minute window |
 | `normal` | the fair order everything else queues in |
-| `high` | first **inside its own client's queue** — no other client moves, so one busy user cannot starve another |
-| `top` | first on the whole board: considered before every other client's queue, never held back by the cache hold-back (and not charged against its yield budget), and allowed **one** extra dispatch on the backend its conversation is warm on when that backend is otherwise full — never a second |
+| `high` | first **inside its own tenant's queue** — no other tenant moves, so one busy tenant cannot starve another |
+| `top` | first on the whole board: considered before every other tenant's queue, never held back by the cache hold-back (and not charged against its yield budget), and allowed **one** extra dispatch on the backend its conversation is warm on when that backend is otherwise full — never a second |
 
 Nothing is ever cancelled to make room: a `top` request wins the next slot, it does not take
 one away from a request already running.
 
-How far a client's own claim reaches, by `settings.client_priority`:
+How far a tenant's own claim reaches, by `settings.tenant_priority`:
 
-| value | a client may claim |
+| value | a tenant may claim |
 |---|---|
 | `off` | nothing — priority is the operator's alone |
 | `self` | `high`; a `top` claim is clamped to `high` |
@@ -96,10 +96,10 @@ How far a client's own claim reaches, by `settings.client_priority`:
 
 Three limits hold in every mode: the header counts only for **authenticated** requests (an API
 key) — a keyless `ip_identity` request never gets a say in the order everyone else waits in —
-an operator pin always beats the client's claim, in both directions, including holding a
+an operator pin always beats the tenant's claim, in both directions, including holding a
 session down at `normal`, and a `low` claim is never clamped: the cap strips *jumping*
-privileges, and stepping aside is not one — so a scheduled client's `low` survives even
-`off`. `global` means what it says: any client holding an API key can put
+privileges, and stepping aside is not one — so a scheduled tenant's `low` survives even
+`off`. `global` means what it says: any tenant holding an API key can put
 itself first on the shared board, so on a proxy shared between tenants `self` — or `off`, and
 pin the sessions you actually care about — is the safer setting.
 
@@ -189,7 +189,7 @@ window. Its summaries arrive as ordinary requests.
 
 **Attachment.** The summary belongs to the conversation it summarizes, and it has to be attached
 before dispatch because the answer also decides where the request is queued. Candidates are
-finished requests from the same authenticated client, the same key and the same model that were
+finished requests from the same authenticated tenant, the same key and the same model that were
 active in the last 120 seconds (the socket is never part of it — one pi thread arrived over
 `:48290` and its summary over `:50302`). One candidate wins; several need a clear winner: the
 newest no more than 30 s old **and** the runner-up at least 3× older. Anything else stays an
@@ -209,11 +209,11 @@ compactions are left out of the cache-waste accounting; without that, every comp
 its backend tens of seconds of waste it never caused. The turn that resumes right after a
 summary is stored as `post-compact`, so its cold prefill says why: the stage line reads
 `cache 0% · cold after the summary` instead of looking like the backend dropped the context.
-Per-client request and token totals are untouched — a compaction is real traffic and counts as
+Per-tenant request and token totals are untouched — a compaction is real traffic and counts as
 one request.
 
 **Where it shows.** In Activity the summary is one striped graphite block on the parent's row
-(no status hue or client hue was free, so it carries its meaning as texture, not as colour);
+(no status hue or tenant hue was free, so it carries its meaning as texture, not as colour);
 the conversation's label gains a `⤓`, and a summary nothing could be attached to keeps its own
 row, labelled `compaction · unlinked`. The top bar counts `⤓ Compact N` — conversations that
 compacted in the window, not summarization requests, since pi writes two per compaction (the
