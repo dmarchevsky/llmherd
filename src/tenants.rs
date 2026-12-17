@@ -1,10 +1,10 @@
-//! Clients and their API keys (`settings.clients_file`, default
-//! `clients.yaml`), managed from the web UI.
+//! Tenants and their API keys (`settings.tenants_file`, default
+//! `tenants.yaml`), managed from the web UI.
 //!
-//! A request carrying a client's key (`Authorization: Bearer <key>` or
-//! `X-Api-Key: <key>`) queues under the client's name, whatever `X-User-ID`
+//! A request carrying a tenant's key (`Authorization: Bearer <key>` or
+//! `X-Api-Key: <key>`) queues under the tenant's name, whatever `X-User-ID`
 //! it sends. Requests with no key or an unknown one fall back to `X-User-ID`
-//! exactly as before, so a deployment without clients behaves unchanged.
+//! exactly as before, so a deployment without tenants behaves unchanged.
 //!
 //! Keys are stored in plaintext so an operator can look one up again later;
 //! the file should be readable by the proxy only. Every mutation is written
@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::auth::constant_time_eq;
 
-pub const DEFAULT_CLIENTS_FILE: &str = "clients.yaml";
+pub const DEFAULT_TENANTS_FILE: &str = "tenants.yaml";
 
 const MIN_KEY_LEN: usize = 8;
 const MAX_KEY_LEN: usize = 256;
@@ -37,7 +37,7 @@ pub struct ApiKey {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
     /// Keep this key's log entries but store no request/response text for the
-    /// requests it sends (see [`Client::redact_log`]).
+    /// requests it sends (see [`Tenant::redact_log`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redact_log: bool,
     #[serde(default, skip_serializing_if = "is_zero_ms")]
@@ -77,14 +77,14 @@ pub(crate) fn is_zero_ms(v: &u64) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Client {
+pub struct Tenant {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
     /// Log entries stay, but no request/response body text is stored for
-    /// requests this client sends (and none for its keys' requests either — a
+    /// requests this tenant sends (and none for its keys' requests either — a
     /// key can only turn capture off, never re-enable it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redact_log: bool,
@@ -95,9 +95,11 @@ pub struct Client {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct ClientsFile {
-    #[serde(default)]
-    clients: Vec<Client>,
+struct TenantsFile {
+    /// Written as `tenants:`; old stores (pre-rename `clients.yaml`) carry
+    /// `clients:` and still load through the alias.
+    #[serde(default, alias = "clients")]
+    tenants: Vec<Tenant>,
 }
 
 /// A key as the web UI lists it: the stored key plus when it last
@@ -110,7 +112,7 @@ pub struct KeyView {
 }
 
 #[derive(Serialize)]
-pub struct ClientView {
+pub struct TenantView {
     pub name: String,
     pub note: String,
     pub disabled: bool,
@@ -122,9 +124,9 @@ pub struct ClientView {
 /// Who a request's API key belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolved {
-    pub client: String,
+    pub tenant: String,
     pub disabled: bool,
-    /// True when body-text capture is off for this request: the client's flag
+    /// True when body-text capture is off for this request: the tenant's flag
     /// or the key's own flag (`ApiKey::redact_log`).
     pub redact_log: bool,
     /// The key that matched (id and label; for metrics, never the secret).
@@ -151,22 +153,22 @@ impl std::fmt::Display for StoreError {
     }
 }
 
-/// Changes to a client; `None` leaves a field as it is.
+/// Changes to a tenant; `None` leaves a field as it is.
 #[derive(Default, Deserialize)]
-pub struct ClientPatch {
+pub struct TenantPatch {
     pub name: Option<String>,
     pub note: Option<String>,
     pub disabled: Option<bool>,
     pub redact_log: Option<bool>,
 }
 
-pub struct ClientStore {
+pub struct TenantStore {
     /// `None` keeps the store in memory only (tests).
     path: Option<PathBuf>,
-    clients: Vec<Client>,
+    tenants: Vec<Tenant>,
     /// Key id → epoch ms of the last request it identified.
     last_used: HashMap<String, u64>,
-    /// Enrol `<client>:<label>` keys on first use (see [`Self::autopin`]).
+    /// Enrol `<tenant>:<label>` keys on first use (see [`Self::autopin`]).
     /// Set from `settings.label_autopin` by `settings::apply`.
     label_autopin: bool,
 }
@@ -189,7 +191,7 @@ pub fn generate_key() -> String {
     format!("omq-{}", random_hex(16))
 }
 
-/// Client names become queue user ids, so they stay short and plain.
+/// Tenant names become queue user ids, so they stay short and plain.
 pub fn validate_name(name: &str) -> Result<(), StoreError> {
     let ok = !name.is_empty()
         && name.len() <= MAX_NAME_LEN
@@ -200,7 +202,7 @@ pub fn validate_name(name: &str) -> Result<(), StoreError> {
         Ok(())
     } else {
         Err(StoreError::Invalid(format!(
-            "client name must be 1–{MAX_NAME_LEN} characters of letters, digits, '.', '_' or '-'"
+            "tenant name must be 1–{MAX_NAME_LEN} characters of letters, digits, '.', '_' or '-'"
         )))
     }
 }
@@ -222,12 +224,12 @@ fn clip(text: &str) -> String {
     text.trim().chars().take(MAX_TEXT_LEN).collect()
 }
 
-impl ClientStore {
+impl TenantStore {
     /// An empty store that is never written to disk.
     pub fn in_memory() -> Self {
         Self {
             path: None,
-            clients: Vec::new(),
+            tenants: Vec::new(),
             last_used: HashMap::new(),
             label_autopin: false,
         }
@@ -241,13 +243,19 @@ impl ClientStore {
     /// Load the store from `path`; a missing file is an empty store. A file
     /// that exists but cannot be parsed is an error: starting with an empty
     /// store would overwrite every key on the first change.
+    ///
+    /// One-time upgrade: when `path` is the default `tenants.yaml`, it does
+    /// not exist yet and a plain `clients.yaml` sits beside it, the old store
+    /// is renamed to the new name and the rename is logged. An explicit
+    /// non-default path is never guessed at.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref().to_path_buf();
-        let mut clients = match read_store_or_migrate::<ClientsFile>(&path)? {
-            Some(f) => f.clients,
+        migrate_legacy_clients_file(&path);
+        let mut tenants = match read_store_or_migrate::<TenantsFile>(&path)? {
+            Some(f) => f.tenants,
             None => Vec::new(),
         };
-        for c in &mut clients {
+        for c in &mut tenants {
             for k in &mut c.keys {
                 if k.id.is_empty() {
                     k.id = format!("k{}", random_hex(6));
@@ -256,27 +264,27 @@ impl ClientStore {
         }
         Ok(Self {
             path: Some(path),
-            clients,
+            tenants,
             last_used: HashMap::new(),
             label_autopin: false,
         })
     }
 
-    /// Whether no client is registered at all (the admin gate asks this).
+    /// Whether no tenant is registered at all (the admin gate asks this).
     pub fn is_empty(&self) -> bool {
-        self.clients.is_empty()
+        self.tenants.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.clients.len()
+        self.tenants.len()
     }
 
-    /// Find the client owning `key`. Every stored key is compared in constant
+    /// Find the tenant owning `key`. Every stored key is compared in constant
     /// time, so the lookup does not reveal how much of a key matched. A miss
     /// may still enrol the key under label autopin (see [`Self::autopin`]).
     pub fn resolve(&mut self, key: &str) -> Option<Resolved> {
         let mut found = None;
-        for c in &self.clients {
+        for c in &self.tenants {
             for k in &c.keys {
                 if constant_time_eq(&k.key, key) && found.is_none() {
                     found = Some((
@@ -289,13 +297,13 @@ impl ClientStore {
                 }
             }
         }
-        let (key_id, key_label, client, disabled, redact_log) = match found {
+        let (key_id, key_label, tenant, disabled, redact_log) = match found {
             Some(hit) => hit,
             None => return self.autopin(key),
         };
         self.last_used.insert(key_id.clone(), now_ms());
         Some(Resolved {
-            client,
+            tenant,
             disabled,
             redact_log,
             key_id,
@@ -304,27 +312,27 @@ impl ClientStore {
     }
 
     /// Label autopin (`settings.label_autopin`, off by default): a presented
-    /// key that no client owns, shaped `<client>:<label>` with `<client>` an
-    /// enabled registered client and `<label>` non-empty, is enrolled as that
-    /// client's key — the presented string is the key, the rest the label —
+    /// key that no tenant owns, shaped `<tenant>:<label>` with `<tenant>` an
+    /// enabled registered tenant and `<label>` non-empty, is enrolled as that
+    /// tenant's key — the presented string is the key, the rest the label —
     /// and saved at once. An exact stored key always wins (this runs only on
     /// a miss), so the pattern never reinterprets an owned key. A disabled
-    /// client is never enrolled: blocking must not undo itself. A write
+    /// tenant is never enrolled: blocking must not undo itself. A write
     /// failure enrols nothing and resolves as unknown — serving on a key that
     /// did not persist would hand out an unmanaged secret.
     fn autopin(&mut self, key: &str) -> Option<Resolved> {
         if !self.label_autopin {
             return None;
         }
-        let (client, label) = key.split_once(':')?;
+        let (tenant, label) = key.split_once(':')?;
         let label = clip(label);
-        if client.is_empty() || label.is_empty() {
+        if tenant.is_empty() || label.is_empty() {
             return None;
         }
         let idx = self
-            .clients
+            .tenants
             .iter()
-            .position(|c| c.name == client && !c.disabled)?;
+            .position(|c| c.name == tenant && !c.disabled)?;
         validate_key(key).ok()?;
         let new_key = ApiKey {
             id: format!("k{}", random_hex(6)),
@@ -333,17 +341,17 @@ impl ClientStore {
             redact_log: false,
             created_at_ms: now_ms(),
         };
-        let mut next = self.clients.clone();
+        let mut next = self.tenants.clone();
         next[idx].keys.push(new_key.clone());
         if self.commit(next).is_err() {
-            tracing::warn!("label autopin could not save the new key for {client}");
+            tracing::warn!("label autopin could not save the new key for {tenant}");
             return None;
         }
-        let redact_log = self.clients[idx].redact_log;
+        let redact_log = self.tenants[idx].redact_log;
         self.last_used.insert(new_key.id.clone(), now_ms());
-        tracing::info!("label autopin: enrolled key '{}' for client {client}", new_key.label);
+        tracing::info!("label autopin: enrolled key '{}' for tenant {tenant}", new_key.label);
         Some(Resolved {
-            client: client.to_string(),
+            tenant: tenant.to_string(),
             disabled: false,
             redact_log,
             key_id: new_key.id,
@@ -351,10 +359,10 @@ impl ClientStore {
         })
     }
 
-    pub fn list(&self) -> Vec<ClientView> {
-        self.clients
+    pub fn list(&self) -> Vec<TenantView> {
+        self.tenants
             .iter()
-            .map(|c| ClientView {
+            .map(|c| TenantView {
                 name: c.name.clone(),
                 note: c.note.clone(),
                 disabled: c.disabled,
@@ -372,23 +380,23 @@ impl ClientStore {
             .collect()
     }
 
-    /// Whether `name` is a registered client. Registered names are reserved:
-    /// only a request presenting one of the client's keys may queue under it.
+    /// Whether `name` is a registered tenant. Registered names are reserved:
+    /// only a request presenting one of the tenant's keys may queue under it.
     pub fn is_registered(&self, name: &str) -> bool {
-        self.clients.iter().any(|c| c.name == name)
+        self.tenants.iter().any(|c| c.name == name)
     }
 
-    /// True only for a registered client that is disabled.
+    /// True only for a registered tenant that is disabled.
     pub fn is_disabled(&self, name: &str) -> bool {
-        self.clients.iter().any(|c| c.name == name && c.disabled)
+        self.tenants.iter().any(|c| c.name == name && c.disabled)
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.clients.iter().map(|c| c.name.clone()).collect()
+        self.tenants.iter().map(|c| c.name.clone()).collect()
     }
 
     pub fn disabled_names(&self) -> Vec<String> {
-        self.clients
+        self.tenants
             .iter()
             .filter(|c| c.disabled)
             .map(|c| c.name.clone())
@@ -396,25 +404,25 @@ impl ClientStore {
     }
 
     pub fn set_disabled(&mut self, name: &str, disabled: bool) -> Result<(), StoreError> {
-        self.update_client(
+        self.update_tenant(
             name,
-            ClientPatch {
+            TenantPatch {
                 disabled: Some(disabled),
                 ..Default::default()
             },
         )
     }
 
-    pub fn create_client(&mut self, name: &str, note: &str) -> Result<(), StoreError> {
+    pub fn create_tenant(&mut self, name: &str, note: &str) -> Result<(), StoreError> {
         let name = name.trim();
         validate_name(name)?;
-        if self.clients.iter().any(|c| c.name == name) {
+        if self.tenants.iter().any(|c| c.name == name) {
             return Err(StoreError::Conflict(format!(
-                "client '{name}' already exists"
+                "tenant '{name}' already exists"
             )));
         }
-        let mut next = self.clients.clone();
-        next.push(Client {
+        let mut next = self.tenants.clone();
+        next.push(Tenant {
             name: name.to_string(),
             note: clip(note),
             disabled: false,
@@ -425,16 +433,16 @@ impl ClientStore {
         self.commit(next)
     }
 
-    pub fn update_client(&mut self, name: &str, patch: ClientPatch) -> Result<(), StoreError> {
-        let mut next = self.clients.clone();
-        let idx = Self::client_idx(&next, name)?;
+    pub fn update_tenant(&mut self, name: &str, patch: TenantPatch) -> Result<(), StoreError> {
+        let mut next = self.tenants.clone();
+        let idx = Self::tenant_idx(&next, name)?;
         if let Some(new_name) = patch.name.as_deref().map(str::trim)
             && new_name != name
         {
             validate_name(new_name)?;
             if next.iter().any(|c| c.name == new_name) {
                 return Err(StoreError::Conflict(format!(
-                    "client '{new_name}' already exists"
+                    "tenant '{new_name}' already exists"
                 )));
             }
             next[idx].name = new_name.to_string();
@@ -451,18 +459,18 @@ impl ClientStore {
         self.commit(next)
     }
 
-    pub fn delete_client(&mut self, name: &str) -> Result<(), StoreError> {
-        let mut next = self.clients.clone();
-        let idx = Self::client_idx(&next, name)?;
+    pub fn delete_tenant(&mut self, name: &str) -> Result<(), StoreError> {
+        let mut next = self.tenants.clone();
+        let idx = Self::tenant_idx(&next, name)?;
         next.remove(idx);
         self.commit(next)
     }
 
-    /// Add a key to `client`: the given one, or a generated one when `key` is
-    /// `None`. Keys are unique across all clients.
+    /// Add a key to `tenant`: the given one, or a generated one when `key` is
+    /// `None`. Keys are unique across all tenants.
     pub fn add_key(
         &mut self,
-        client: &str,
+        tenant: &str,
         key: Option<&str>,
         label: &str,
         redact_log: bool,
@@ -475,17 +483,17 @@ impl ClientStore {
             None => generate_key(),
         };
         if self
-            .clients
+            .tenants
             .iter()
             .flat_map(|c| &c.keys)
             .any(|k| k.key == key)
         {
             return Err(StoreError::Conflict(
-                "that key is already assigned to a client".into(),
+                "that key is already assigned to a tenant".into(),
             ));
         }
-        let mut next = self.clients.clone();
-        let idx = Self::client_idx(&next, client)?;
+        let mut next = self.tenants.clone();
+        let idx = Self::tenant_idx(&next, tenant)?;
         let new_key = ApiKey {
             id: format!("k{}", random_hex(6)),
             key,
@@ -499,7 +507,7 @@ impl ClientStore {
     }
 
     pub fn delete_key(&mut self, id: &str) -> Result<(), StoreError> {
-        let mut next = self.clients.clone();
+        let mut next = self.tenants.clone();
         Self::take_key(&mut next, id)?;
         self.commit(next)?;
         self.last_used.remove(id);
@@ -515,7 +523,7 @@ impl ClientStore {
         label: Option<&str>,
         redact_log: Option<bool>,
     ) -> Result<(), StoreError> {
-        let mut next = self.clients.clone();
+        let mut next = self.tenants.clone();
         let mut hit = false;
         for c in &mut next {
             for k in &mut c.keys {
@@ -536,15 +544,15 @@ impl ClientStore {
         self.commit(next)
     }
 
-    fn client_idx(clients: &[Client], name: &str) -> Result<usize, StoreError> {
-        clients
+    fn tenant_idx(tenants: &[Tenant], name: &str) -> Result<usize, StoreError> {
+        tenants
             .iter()
             .position(|c| c.name == name)
-            .ok_or_else(|| StoreError::NotFound(format!("no client '{name}'")))
+            .ok_or_else(|| StoreError::NotFound(format!("no tenant '{name}'")))
     }
 
-    fn take_key(clients: &mut [Client], id: &str) -> Result<ApiKey, StoreError> {
-        for c in clients.iter_mut() {
+    fn take_key(tenants: &mut [Tenant], id: &str) -> Result<ApiKey, StoreError> {
+        for c in tenants.iter_mut() {
             if let Some(pos) = c.keys.iter().position(|k| k.id == id) {
                 return Ok(c.keys.remove(pos));
             }
@@ -553,23 +561,55 @@ impl ClientStore {
     }
 
     /// Persist `next`, then make it the live state.
-    fn commit(&mut self, next: Vec<Client>) -> Result<(), StoreError> {
+    fn commit(&mut self, next: Vec<Tenant>) -> Result<(), StoreError> {
         if let Some(path) = &self.path {
             write_atomic(path, &next)
                 .map_err(|e| StoreError::Io(format!("cannot save {}: {e}", path.display())))?;
         }
-        self.clients = next;
+        self.tenants = next;
         Ok(())
     }
 }
 
-fn write_atomic(path: &Path, clients: &[Client]) -> std::io::Result<()> {
+fn write_atomic(path: &Path, tenants: &[Tenant]) -> std::io::Result<()> {
     write_store_atomic(
         path,
-        &ClientsFile {
-            clients: clients.to_vec(),
+        &TenantsFile {
+            tenants: tenants.to_vec(),
         },
     )
+}
+
+/// Rename a pre-rename `clients.yaml` over the default `tenants.yaml` path
+/// once (see [`TenantStore::load`]). Best effort: any error just leaves the
+/// old file where it is and the store starts empty, as before.
+fn migrate_legacy_clients_file(path: &Path) {
+    if path.file_name().and_then(|n| n.to_str()) != Some(DEFAULT_TENANTS_FILE) {
+        return;
+    }
+    if path.exists() {
+        return;
+    }
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let mut legacy = dir.join("clients.yaml");
+    if !legacy.is_file() && dir.as_os_str().is_empty() {
+        legacy = Path::new("clients.yaml").to_path_buf();
+    }
+    if !legacy.is_file() {
+        return;
+    }
+    match fs::rename(&legacy, path) {
+        Ok(()) => tracing::info!(
+            "Renamed {} to {} (old client store name; new name tenants.yaml)",
+            legacy.display(),
+            path.display()
+        ),
+        Err(e) => tracing::warn!(
+            "Could not rename {} to {}: {e}",
+            legacy.display(),
+            path.display()
+        ),
+    }
 }
 
 /// Read a YAML store; `None` when there is no file at all. When the YAML file
@@ -630,9 +670,9 @@ pub(crate) fn write_store_atomic<T: Serialize>(path: &Path, value: &T) -> std::i
 mod tests {
     use super::*;
 
-    fn store_with(name: &str, key: &str) -> ClientStore {
-        let mut s = ClientStore::in_memory();
-        s.create_client(name, "").unwrap();
+    fn store_with(name: &str, key: &str) -> TenantStore {
+        let mut s = TenantStore::in_memory();
+        s.create_tenant(name, "").unwrap();
         s.add_key(name, Some(key), "", false).unwrap();
         s
     }
@@ -641,7 +681,7 @@ mod tests {
     fn resolve_finds_owner_and_records_use() {
         let mut s = store_with("alice", "alice-key-123");
         let r = s.resolve("alice-key-123").unwrap();
-        assert_eq!(r.client, "alice");
+        assert_eq!(r.tenant, "alice");
         assert!(!r.disabled);
         assert!(s.list()[0].keys[0].last_used_ms > 0);
         assert_eq!(s.resolve("alice-key-12"), None);
@@ -649,11 +689,11 @@ mod tests {
     }
 
     #[test]
-    fn disabled_client_still_resolves_as_disabled() {
+    fn disabled_tenant_still_resolves_as_disabled() {
         let mut s = store_with("bob", "bob-key-0001");
-        s.update_client(
+        s.update_tenant(
             "bob",
-            ClientPatch {
+            TenantPatch {
                 disabled: Some(true),
                 ..Default::default()
             },
@@ -662,26 +702,26 @@ mod tests {
         assert!(s.resolve("bob-key-0001").unwrap().disabled);
     }
 
-    fn autopin_store(name: &str) -> ClientStore {
-        let mut s = ClientStore::in_memory();
-        s.create_client(name, "").unwrap();
+    fn autopin_store(name: &str) -> TenantStore {
+        let mut s = TenantStore::in_memory();
+        s.create_tenant(name, "").unwrap();
         s.set_label_autopin(true);
         s
     }
 
     #[test]
     fn autopin_off_by_default() {
-        let mut s = ClientStore::in_memory();
-        s.create_client("alice", "").unwrap();
+        let mut s = TenantStore::in_memory();
+        s.create_tenant("alice", "").unwrap();
         assert_eq!(s.resolve("alice:laptop"), None);
         assert_eq!(s.list()[0].keys.len(), 0);
     }
 
     #[test]
-    fn autopin_enrolls_client_label_key() {
+    fn autopin_enrolls_tenant_label_key() {
         let mut s = autopin_store("alice");
         let r = s.resolve("alice:laptop").unwrap();
-        assert_eq!(r.client, "alice");
+        assert_eq!(r.tenant, "alice");
         assert!(!r.disabled);
         assert_eq!(r.key_label, "laptop");
         // Enrolled once; the second use resolves by exact match on the same id.
@@ -690,10 +730,10 @@ mod tests {
         assert_eq!(s.list()[0].keys.len(), 1);
         assert_eq!(s.list()[0].keys[0].key.key, "alice:laptop");
         assert!(s.list()[0].keys[0].last_used_ms > 0);
-        // The client's own redact flag covers the new key like any other.
-        s.update_client(
+        // The tenant's own redact flag covers the new key like any other.
+        s.update_tenant(
             "alice",
-            ClientPatch {
+            TenantPatch {
                 redact_log: Some(true),
                 ..Default::default()
             },
@@ -705,10 +745,10 @@ mod tests {
     #[test]
     fn autopin_exact_match_beats_prefix() {
         let mut s = autopin_store("alice");
-        s.create_client("bob", "").unwrap();
+        s.create_tenant("bob", "").unwrap();
         // bob owns a key that happens to read like alice's autopin shape.
         s.add_key("bob", Some("alice:hijack"), "", false).unwrap();
-        assert_eq!(s.resolve("alice:hijack").unwrap().client, "bob");
+        assert_eq!(s.resolve("alice:hijack").unwrap().tenant, "bob");
         assert_eq!(s.list()[0].keys.len(), 0); // alice was not enrolled
     }
 
@@ -727,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn autopin_skips_disabled_client() {
+    fn autopin_skips_disabled_tenant() {
         let mut s = autopin_store("bob");
         s.set_disabled("bob", true).unwrap();
         assert_eq!(s.resolve("bob:phone"), None);
@@ -744,21 +784,21 @@ mod tests {
 
     #[test]
     fn autopin_persists_new_key() {
-        let dir = std::env::temp_dir().join(format!("omq-clients-autopin-{}", random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("omq-tenants-autopin-{}", random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("clients.yaml");
-        let mut s = ClientStore::load(&path).unwrap();
-        s.create_client("alice", "").unwrap();
+        let path = dir.join("tenants.yaml");
+        let mut s = TenantStore::load(&path).unwrap();
+        s.create_tenant("alice", "").unwrap();
         s.set_label_autopin(true);
         assert!(s.resolve("alice:laptop").is_some());
 
-        let mut again = ClientStore::load(&path).unwrap();
+        let mut again = TenantStore::load(&path).unwrap();
         let r = again.resolve("alice:laptop").unwrap();
-        assert_eq!(r.client, "alice");
+        assert_eq!(r.tenant, "alice");
         assert_eq!(r.key_label, "laptop");
         // With autopin off the persisted key still resolves (exact match).
         again.set_label_autopin(false);
-        assert_eq!(again.resolve("alice:laptop").unwrap().client, "alice");
+        assert_eq!(again.resolve("alice:laptop").unwrap().tenant, "alice");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -771,11 +811,11 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return; // a read-only directory does not stop root
         }
-        let dir = std::env::temp_dir().join(format!("omq-clients-io-{}", random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("omq-tenants-io-{}", random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("clients.yaml");
-        let mut s = ClientStore::load(&path).unwrap();
-        s.create_client("alice", "").unwrap();
+        let path = dir.join("tenants.yaml");
+        let mut s = TenantStore::load(&path).unwrap();
+        s.create_tenant("alice", "").unwrap();
         s.set_label_autopin(true);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
         let outcome = s.resolve("alice:laptop");
@@ -787,20 +827,20 @@ mod tests {
 
     #[test]
     fn rejects_bad_names_and_keys() {
-        let mut s = ClientStore::in_memory();
+        let mut s = TenantStore::in_memory();
         assert!(matches!(
-            s.create_client("", ""),
+            s.create_tenant("", ""),
             Err(StoreError::Invalid(_))
         ));
         assert!(matches!(
-            s.create_client("has space", ""),
+            s.create_tenant("has space", ""),
             Err(StoreError::Invalid(_))
         ));
         assert!(matches!(
-            s.create_client(&"x".repeat(65), ""),
+            s.create_tenant(&"x".repeat(65), ""),
             Err(StoreError::Invalid(_))
         ));
-        s.create_client("ok.name_1-2", "").unwrap();
+        s.create_tenant("ok.name_1-2", "").unwrap();
         assert!(matches!(
             s.add_key("ok.name_1-2", Some("short"), "", false),
             Err(StoreError::Invalid(_))
@@ -819,18 +859,18 @@ mod tests {
     fn keys_and_names_are_unique() {
         let mut s = store_with("alice", "shared-key-1");
         assert!(matches!(
-            s.create_client("alice", ""),
+            s.create_tenant("alice", ""),
             Err(StoreError::Conflict(_))
         ));
-        s.create_client("bob", "").unwrap();
+        s.create_tenant("bob", "").unwrap();
         assert!(matches!(
             s.add_key("bob", Some("shared-key-1"), "", false),
             Err(StoreError::Conflict(_))
         ));
         assert!(matches!(
-            s.update_client(
+            s.update_tenant(
                 "bob",
-                ClientPatch {
+                TenantPatch {
                     name: Some("alice".into()),
                     ..Default::default()
                 }
@@ -841,8 +881,8 @@ mod tests {
 
     #[test]
     fn generated_keys_are_valid_and_distinct() {
-        let mut s = ClientStore::in_memory();
-        s.create_client("c", "").unwrap();
+        let mut s = TenantStore::in_memory();
+        s.create_tenant("c", "").unwrap();
         let a = s.add_key("c", None, "a", false).unwrap();
         let b = s.add_key("c", None, "b", false).unwrap();
         assert!(a.key.starts_with("omq-") && a.key.len() == 36);
@@ -852,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_switch_or_between_client_and_key() {
+    fn capture_switch_or_between_tenant_and_key() {
         let mut s = store_with("alice", "alice-key-123");
         let kid = s.list()[0].keys[0].key.id.clone();
         assert!(!s.resolve("alice-key-123").unwrap().redact_log);
@@ -861,20 +901,20 @@ mod tests {
         s.update_key(&kid, None, Some(true)).unwrap();
         assert!(s.resolve("alice-key-123").unwrap().redact_log);
 
-        // The client switches it for every key it owns, and un-setting the key
-        // does not re-enable it against the client.
-        s.update_client(
+        // The tenant switches it for every key it owns, and un-setting the key
+        // does not re-enable it against the tenant.
+        s.update_tenant(
             "alice",
-            ClientPatch { redact_log: Some(true), ..Default::default() },
+            TenantPatch { redact_log: Some(true), ..Default::default() },
         )
         .unwrap();
         s.update_key(&kid, None, Some(false)).unwrap();
         assert!(s.resolve("alice-key-123").unwrap().redact_log);
 
-        // Only the client back off: capture is on again.
-        s.update_client(
+        // Only the tenant back off: capture is on again.
+        s.update_tenant(
             "alice",
-            ClientPatch { redact_log: Some(false), ..Default::default() },
+            TenantPatch { redact_log: Some(false), ..Default::default() },
         )
         .unwrap();
         assert!(!s.resolve("alice-key-123").unwrap().redact_log);
@@ -884,7 +924,7 @@ mod tests {
     #[test]
     fn delete_key_and_keep_its_owner() {
         let mut s = store_with("alice", "moving-key-1");
-        s.create_client("bob", "").unwrap();
+        s.create_tenant("bob", "").unwrap();
         let id = s.list()[0].keys[0].key.id.clone();
         s.delete_key(&id).unwrap();
         assert_eq!(s.resolve("moving-key-1"), None);
@@ -894,23 +934,23 @@ mod tests {
     #[test]
     fn rename_keeps_keys() {
         let mut s = store_with("old", "rename-key-1");
-        s.update_client(
+        s.update_tenant(
             "old",
-            ClientPatch {
+            TenantPatch {
                 name: Some("new".into()),
                 note: Some("  hello ".into()),
                 ..Default::default()
             },
         )
         .unwrap();
-        assert_eq!(s.resolve("rename-key-1").unwrap().client, "new");
+        assert_eq!(s.resolve("rename-key-1").unwrap().tenant, "new");
         assert_eq!(s.list()[0].note, "hello");
     }
 
     #[test]
     fn registration_and_disable() {
         let mut s = store_with("alice", "alice-key-123");
-        s.create_client("bob", "").unwrap();
+        s.create_tenant("bob", "").unwrap();
         assert!(s.is_registered("alice") && !s.is_registered("carol"));
         assert!(!s.is_disabled("alice") && !s.is_disabled("carol"));
         s.set_disabled("alice", true).unwrap();
@@ -920,16 +960,16 @@ mod tests {
 
     #[test]
     fn legacy_priority_flags_load_and_are_dropped() {
-        let dir = std::env::temp_dir().join(format!("omq-clients-{}", random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("omq-tenants-{}", random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("clients.yaml");
+        let path = dir.join("tenants.yaml");
         fs::write(
             &path,
-            "clients:\n- name: alice\n  vip: true\n  boost: false\n  keys:\n  - legacy-key-1\n",
+            "tenants:\n- name: alice\n  vip: true\n  boost: false\n  keys:\n  - legacy-key-1\n",
         )
         .unwrap();
-        let mut s = ClientStore::load(&path).unwrap();
-        assert_eq!(s.resolve("legacy-key-1").unwrap().client, "alice");
+        let mut s = TenantStore::load(&path).unwrap();
+        assert_eq!(s.resolve("legacy-key-1").unwrap().tenant, "alice");
         // Saving again drops the stale flags from the file.
         s.set_disabled("alice", true).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
@@ -939,19 +979,19 @@ mod tests {
 
     #[test]
     fn persists_round_trip_and_refuses_corrupt_file() {
-        let dir = std::env::temp_dir().join(format!("omq-clients-{}", random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("omq-tenants-{}", random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("clients.yaml");
+        let path = dir.join("tenants.yaml");
 
-        let mut s = ClientStore::load(&path).unwrap();
+        let mut s = TenantStore::load(&path).unwrap();
         assert_eq!(s.len(), 0);
-        s.create_client("alice", "note").unwrap();
+        s.create_tenant("alice", "note").unwrap();
         s.add_key("alice", Some("persisted-key"), "laptop", false).unwrap();
 
-        let mut again = ClientStore::load(&path).unwrap();
-        assert_eq!(again.resolve("persisted-key").unwrap().client, "alice");
+        let mut again = TenantStore::load(&path).unwrap();
+        assert_eq!(again.resolve("persisted-key").unwrap().tenant, "alice");
         assert_eq!(again.list()[0].keys[0].key.label, "laptop");
-        assert!(!dir.join("clients.yaml.tmp").exists());
+        assert!(!dir.join("tenants.yaml.tmp").exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -960,46 +1000,77 @@ mod tests {
         }
 
         fs::write(&path, "{ not yaml").unwrap();
-        assert!(ClientStore::load(&path).is_err());
+        assert!(TenantStore::load(&path).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A hand-written file: bare key strings, no ids or timestamps.
     #[test]
     fn hand_written_yaml_gets_usable_ids() {
-        let dir = std::env::temp_dir().join(format!("omq-clients-hw-{}", random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("omq-tenants-hw-{}", random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("clients.yaml");
+        let path = dir.join("tenants.yaml");
         fs::write(
             &path,
-            "clients:\n  - name: dm\n    keys:\n      - omq-handwritten-key\n      - { key: omq-labeled-key, label: laptop }\n  - name: idle\n",
+            "tenants:\n  - name: dm\n    keys:\n      - omq-handwritten-key\n      - { key: omq-labeled-key, label: laptop }\n  - name: idle\n",
         )
         .unwrap();
-        let mut s = ClientStore::load(&path).unwrap();
-        assert_eq!(s.resolve("omq-handwritten-key").unwrap().client, "dm");
-        assert_eq!(s.resolve("omq-labeled-key").unwrap().client, "dm");
+        let mut s = TenantStore::load(&path).unwrap();
+        assert_eq!(s.resolve("omq-handwritten-key").unwrap().tenant, "dm");
+        assert_eq!(s.resolve("omq-labeled-key").unwrap().tenant, "dm");
         assert!(s.list()[0].keys.iter().all(|k| !k.key.id.is_empty()));
         // A change persists the store with full detail; the file still loads.
         s.add_key("idle", Some("idle-key-1234"), "", false).unwrap();
-        assert!(ClientStore::load(&path).is_ok());
+        assert!(TenantStore::load(&path).is_ok());
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// An old `clients.json` is converted on first load and kept as `.bak`.
+    /// A `clients.yaml` sitting at the default store location is renamed to
+    /// `tenants.yaml` on first load, keys and all, and the old top-level
+    /// `clients:` key still parses.
     #[test]
-    fn legacy_json_migrates_to_yaml() {
-        let dir = std::env::temp_dir().join(format!("omq-clients-mig-{}", random_hex(6)));
+    fn legacy_clients_yaml_is_renamed_on_load() {
+        let dir = std::env::temp_dir().join(format!("omq-tenants-mig-{}", random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
         fs::write(
-            dir.join("clients.json"),
-            r#"{"clients":[{"name":"old","note":"","disabled":false,"created_at_ms":1,"keys":[{"id":"k1","key":"legacy-key-1","label":"","created_at_ms":1}]}]}"#,
+            dir.join("clients.yaml"),
+            "clients:\n- name: alice\n  keys:\n  - legacy-store-key\n",
         )
         .unwrap();
-        let mut s = ClientStore::load(dir.join("clients.yaml")).unwrap();
-        assert_eq!(s.resolve("legacy-key-1").unwrap().client, "old");
-        assert!(dir.join("clients.yaml").exists());
-        assert!(dir.join("clients.json.bak").exists());
-        assert!(!dir.join("clients.json").exists());
+        let path = dir.join("tenants.yaml");
+
+        let mut s = TenantStore::load(&path).unwrap();
+        assert_eq!(s.resolve("legacy-store-key").unwrap().tenant, "alice");
+        assert!(path.is_file());
+        assert!(!dir.join("clients.yaml").exists());
+
+        // A second load reads the renamed file; nothing fires again.
+        let again = TenantStore::load(&path).unwrap();
+        assert_eq!(again.len(), 1);
+
+        // An explicit non-default path never guesses at a rename.
+        let other = dir.join("elsewhere.yaml");
+        fs::write(dir.join("clients.yaml"), "tenants: []\n").unwrap();
+        assert_eq!(TenantStore::load(&other).unwrap().len(), 0);
+        assert!(dir.join("clients.yaml").is_file());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An old `tenants.json` is converted on first load and kept as `.bak`.
+    #[test]
+    fn legacy_json_migrates_to_yaml() {
+        let dir = std::env::temp_dir().join(format!("omq-tenants-mig-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("tenants.json"),
+            r#"{"tenants":[{"name":"old","note":"","disabled":false,"created_at_ms":1,"keys":[{"id":"k1","key":"legacy-key-1","label":"","created_at_ms":1}]}]}"#,
+        )
+        .unwrap();
+        let mut s = TenantStore::load(dir.join("tenants.yaml")).unwrap();
+        assert_eq!(s.resolve("legacy-key-1").unwrap().tenant, "old");
+        assert!(dir.join("tenants.yaml").exists());
+        assert!(dir.join("tenants.json.bak").exists());
+        assert!(!dir.join("tenants.json").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -7,13 +7,13 @@
 //! sessions/2026-11-03/alice__a3f19c.jsonl.zst   sealed lines: concatenated zstd frames
 //! sessions/2026-11-03/alice__a3f19c.jsonl       open tail: lines being appended
 //! sessions/2026-11-03/alice__a3f19c.meta.json   summary written at each seal
-//! sessions/2026-11-03/alice__oneshot.jsonl…     one client's session-less requests that day
+//! sessions/2026-11-03/alice__oneshot.jsonl…     one tenant's session-less requests that day
 //! sessions/deleted.json                         conversations deleted by an operator
 //! ```
 //!
-//! The day is that of the conversation's first turn; the name is the client
+//! The day is that of the conversation's first turn; the name is the tenant
 //! (sanitized) and the session tag. A file is a **unit**: usually one
-//! conversation, the client's one-shot requests of a day, or (by a name
+//! conversation, the tenant's one-shot requests of a day, or (by a name
 //! collision) a few — every reader filters lines by key, and the meta names
 //! the keys, so nothing ever parses a key back out of a file name. A unit that
 //! grows past [`PART_MAX_RAW`] closes and the conversation continues in
@@ -100,7 +100,7 @@ pub fn base_of(file: &Path) -> Option<PathBuf> {
     Some(file.with_file_name(stem))
 }
 
-/// A file-name-safe rendering of a client or session tag.
+/// A file-name-safe rendering of a tenant or session tag.
 pub fn sanitize(s: &str) -> String {
     let out: String = s
         .chars()

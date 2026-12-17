@@ -13,7 +13,7 @@
     const next = new URLSearchParams(location.search).get('next') || '';
     // `/ui/…` only; `/ui//host` or `/ui/\host` could leave the site.
     const path = /^\/ui\/(?![/\\])/.test(next) ? next : '/ui/';
-    // A server redirect cannot see the page's #fragment (e.g. #clients), but
+    // A server redirect cannot see the page's #fragment (e.g. #tenants), but
     // the browser keeps it on this URL: carry it on.
     return path.includes('#') ? path : path + location.hash;
   }

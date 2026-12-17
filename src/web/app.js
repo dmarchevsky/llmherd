@@ -1,7 +1,7 @@
-// llmherd web UI — the dashboard: live proxy state plus client/API-key
+// llmherd web UI — the dashboard: live proxy state plus tenant/API-key
 // management. No framework, no build step: the server embeds this file.
 //
-// Every second the page polls `api/state` (plus logs/clients when the open
+// Every second the page polls `api/state` (plus logs/tenants when the open
 // page needs them) and re-renders only regions whose HTML actually changed.
 // Inputs live in dialogs or static toolbars, so re-renders never eat a
 // half-typed value.
@@ -14,11 +14,11 @@ const MODEL_LIMIT = 12;      // models shown per expanded backend before "show a
 // titles the table panel). Declared here because `S` reads them through
 // storedUsage() below.
 const US_PERIOD_LABEL = { '24h': 'Last 24 h', week: 'This week', month: 'This month', all: 'All time', custom: 'Custom range' };
-// The queue identity is a `client` here, on the Clients page and in the metrics
+// The queue identity is a `tenant` here, on the Tenants page and in the metrics
 // label alike; the endpoint keeps its `user` / `userkey` grouping names.
 const US_GROUP_LABEL = {
-  user: { what: 'client', head: 'Client', panel: 'Clients' },
-  userkey: { what: 'client + label', head: 'Client + label', panel: 'Client + label' },
+  user: { what: 'tenant', head: 'Tenant', panel: 'Tenants' },
+  userkey: { what: 'tenant + label', head: 'Tenant + label', panel: 'Tenant + label' },
   model: { what: 'model', head: 'Model', panel: 'Models' },
   backend: { what: 'backend', head: 'Backend', panel: 'Backends' },
   day: { what: 'day', head: 'Day', panel: 'Days' },
@@ -32,13 +32,13 @@ const S = {
   logsMeta: null,            // the /api/logs envelope around S.logs (chain reach, indexing)
   capture: null,             // { log, path, indexing, chain_back_ms } from api/capture
   logGroup: 'session',       // Logs page: one row per conversation, or per request
-  clients: [],
+  tenants: [],
   expanded: new Set(),       // backend URLs with their model list open
   showAll: new Set(),        // backend URLs showing every model
   revealed: new Set(),       // key ids shown unmasked
-  openClients: new Set(),    // registered clients whose key rows are shown
-  demoClientsSeeded: false,  // demo mode opens them all once, for static renders
-  clientFilter: 'all',       // all | registered | unregistered
+  openTenants: new Set(),    // registered tenants whose key rows are shown
+  demoTenantsSeeded: false,  // demo mode opens them all once, for static renders
+  tenantFilter: 'all',       // all | registered | unregistered
   modelPolicy: null,         // { mode, rules } from api/models
   overview: null,            // api/overview for the chosen window and filters
   filters: storedFilters(),  // the filter modal's selection (time, identity, lists)
@@ -51,7 +51,7 @@ const S = {
   hoverKey: null,            // Activity: the conversation the pointer is on (graph ⇄ list)
   collapsed: storedCollapsed(),// conversation headers the operator folded shut
   pins: {},                // session tag -> operator-pinned priority level
-  colorOf: new Map(),        // client id -> colour slot 1..4
+  colorOf: new Map(),        // tenant id -> colour slot 1..4
   settings: null,            // api/settings
   setTab: 'limits',          // the open Settings tab (a SET_GROUPS slug)
   draft: new Map(),          // unsaved settings: name -> value (null = reset)
@@ -69,17 +69,17 @@ const S = {
 };
 
 /** The filter modal's selection from the last visit (per browser); the old
- *  per-window and per-client storage keys fold into it. */
+ *  per-window and per-tenant storage keys fold into it. */
 function storedFilters() {
-  const d = { win: '15m', mode: 'client', clients: [], backends: [], models: [], priority: [] };
+  const d = { win: '15m', mode: 'tenant', tenants: [], backends: [], models: [], priority: [] };
   try {
     const j = JSON.parse(localStorage.getItem('omq.filters') || 'null');
     if (j && typeof j === 'object') {
-      return { ...d, ...j, clients: [...(j.clients || [])], backends: [...(j.backends || [])], models: [...(j.models || [])], priority: [...(j.priority || [])] };
+      return { ...d, ...j, tenants: [...(j.tenants || [])], backends: [...(j.backends || [])], models: [...(j.models || [])], priority: [...(j.priority || [])] };
     }
     const w = localStorage.getItem('omq.window');
-    const c = localStorage.getItem('omq.client');
-    return { ...d, win: ['5m', '15m', '30m', '1h', '24h', '48h'].includes(w) ? w : '15m', clients: c ? [c] : [] };
+    const c = localStorage.getItem('omq.tenant');
+    return { ...d, win: ['5m', '15m', '30m', '1h', '24h', '48h'].includes(w) ? w : '15m', tenants: c ? [c] : [] };
   } catch { /* storage blocked */ }
   return d;
 }
@@ -378,7 +378,7 @@ function overviewPath() {
   // An FNONE selection sends the empty value — the server reads "no entries"
   // as a scope that matches nothing.
   const q = (name, sel) => !sel.length ? '' : `&${name}=${sel.map(v => v === FNONE ? '' : encodeURIComponent(v)).join(',')}`;
-  p += q('clients', f.clients) + q('backends', f.backends) + q('models', f.models);
+  p += q('tenants', f.tenants) + q('backends', f.backends) + q('models', f.models);
   return p;
 }
 
@@ -391,19 +391,19 @@ let usageSeq = 0;
 async function poll() {
   try {
     const needLogs = S.page === 'logs' || !!deepPending;
-    const needClients = S.page === 'clients' || !S.clients.length;
+    const needTenants = S.page === 'tenants' || !S.tenants.length;
     const needModels = S.page === 'backends' || !S.modelPolicy;
     const needOverview = S.page === 'overview';
-    const needSettings = S.page === 'settings' || S.page === 'backends' || S.page === 'clients';
+    const needSettings = S.page === 'settings' || S.page === 'backends' || S.page === 'tenants';
     const needReviews = S.page === 'reviews';
     const needUsage = S.page === 'usage';
     const usSeq = ++usageSeq;
     // Capture state only changes on restart (the log path is opened at boot),
     // so ask once and keep the answer.
-    const [state, logs, clients, models, overview, settings, me, capture, reviews, reviewCfg, autoRules, usage] = await Promise.all([
+    const [state, logs, tenants, models, overview, settings, me, capture, reviews, reviewCfg, autoRules, usage] = await Promise.all([
       api('GET', 'state'),
       needLogs && !$('#log-pause').checked ? fetchLogs() : null,
-      needClients ? api('GET', 'clients') : null,
+      needTenants ? api('GET', 'tenants') : null,
       needModels ? api('GET', 'models') : null,
       needOverview ? api('GET', overviewPath()) : null,
       needSettings ? api('GET', 'settings') : null,
@@ -416,7 +416,7 @@ async function poll() {
     ]);
     S.state = state;
     if (logs) { S.logs = logs.events; S.logsMeta = logs; }
-    if (clients) S.clients = clients;
+    if (tenants) S.tenants = tenants;
     if (models) S.modelPolicy = models;
     if (overview) {
       S.overview = overview;
@@ -457,7 +457,7 @@ function render() {
   ({
     overview: renderOverview,
     backends: renderBackends,
-    clients: renderClients,
+    tenants: renderTenants,
     logs: renderLogs,
     reviews: renderReviews,
     usage: renderUsage,
@@ -472,7 +472,7 @@ function renderStats(st) {
   const s = st.stats;
   // On the Overview, Done counts only the selected window (which the top-bar
   // selector picks); Queue and Running are live gauges either way. Drops are not
-  // shown here: they are on the Clients table and in /metrics.
+  // shown here: they are on the Tenants table and in /metrics.
   const w = S.page === 'overview' ? S.overview?.status : null;
   // With a filter on, Queue/Running come from the scoped Overview too, so the
   // header tells the same story as the page under it.
@@ -485,9 +485,9 @@ function renderStats(st) {
     <span class="stat" title="All-time tokens (input + output), kept across restarts">Tokens all-time <b>${fmtTok(st.usage_total ?? 0)}</b></span>`);
 }
 
-/** Every client the dashboard knows: the live roster plus registered names. */
-function clientIds(st) {
-  return [...new Set([...st.users.map(u => u.id), ...S.clients.map(c => c.name)])]
+/** Every tenant the dashboard knows: the live roster plus registered names. */
+function tenantIds(st) {
+  return [...new Set([...st.users.map(u => u.id), ...S.tenants.map(c => c.name)])]
     .sort((a, b) => a.localeCompare(b));
 }
 
@@ -514,22 +514,22 @@ function winLabel(w) {
 /** Any deviation from the defaults — the Filters button dots itself on it. */
 const filtersActive = () => {
   const f = S.filters;
-  return f.win !== '15m' || f.mode !== 'client'
-    || f.clients.length > 0 || f.backends.length > 0 || f.models.length > 0
+  return f.win !== '15m' || f.mode !== 'tenant'
+    || f.tenants.length > 0 || f.backends.length > 0 || f.models.length > 0
     || f.priority.length > 0;
 };
 
-/** Mirrors the server's client-scope rule: a bare name matches every key, a
+/** Mirrors the server's tenant-scope rule: a bare name matches every key, a
  *  `name\tkey` entry only that pair. */
-const clientSel = (c, k) => {
-  const s = S.filters.clients;
+const tenantSel = (c, k) => {
+  const s = S.filters.tenants;
   return !s.length || s.includes(c) || (!!k && k !== 'none' && s.includes(`${c}\t${k}`));
 };
 const modelSel = m => !S.filters.models.length || S.filters.models.includes(m);
 const backendSel = b => !S.filters.backends.length || S.filters.backends.includes(hostOf(b || ''));
-/** Display identity: `client`, or `client:key` in label mode — the server's
- *  own naming for lanes, client stats and capacity segments. */
-const fmtWho = o => (S.filters.mode === 'key' && o.key && o.key !== 'none') ? `${o.client}:${o.key}` : o.client;
+/** Display identity: `tenant`, or `tenant:key` in label mode — the server's
+ *  own naming for lanes, tenant stats and capacity segments. */
+const fmtWho = o => (S.filters.mode === 'key' && o.key && o.key !== 'none') ? `${o.tenant}:${o.key}` : o.tenant;
 /** A session as a person reads it: the label the client sent, else the tag. */
 const sessName = o => o.session_label || o.session || null;
 const prioSel = p => !S.filters.priority.length || S.filters.priority.includes(p || 'normal');
@@ -539,11 +539,11 @@ const winMs = w => { const m = /^(\d+)(m|h)$/.exec(w || ''); return m ? +m[1] * 
 /** Does this log round sit inside the Overview scope? A round's identity is the
  *  side that carries it (IN wins). A captured row knows no API-key label and no
  *  priority, so the two axes a log cannot answer for are not applied here: a
- *  `client\tkey` selection scopes by its client name (the keys of one client are
+ *  `tenant\tkey` selection scopes by its tenant name (the keys of one tenant are
  *  one actor in this list), and priority simply has nothing to bite on. */
 const logScoped = r => {
   const e = r.in || r.out || r.solo || {};
-  const cl = S.filters.clients;
+  const cl = S.filters.tenants;
   const who = !cl.length || cl.includes(e.user) || cl.some(v => v.split('\t')[0] === e.user);
   return who && modelSel(e.model) && backendSel(e.backend);
 };
@@ -552,15 +552,15 @@ const logScoped = r => {
  *  the chip never advertises a filter that has no effect on this page. */
 const logBits = () => {
   const f = S.filters;
-  if (f.win === '15m' && !f.clients.length && !f.models.length && !f.backends.length) return [];
-  return filterBits().filter(b => b !== 'client+label' && !/\bpriority\b/.test(b));
+  if (f.win === '15m' && !f.tenants.length && !f.models.length && !f.backends.length) return [];
+  return filterBits().filter(b => b !== 'tenant+label' && !/\bpriority\b/.test(b));
 };
 /** The priority mark: one drawn shape per level, placed before the name it
  *  belongs to, and the thing you click to change it (`tag` given). A shape, not
  *  a font glyph: a thin Unicode arrow is one stroke whatever size the panel
  *  allows, and drawn shapes depend on no viewer's font. Chevron down queues at
  *  the back, a flat bar runs as queued, one chevron up is first inside its own
- *  client, two are first on the whole board — so a level is told by its shape and
+ *  tenant, two are first on the whole board — so a level is told by its shape and
  *  its colour only reinforces it. Every live session wears one, because a control
  *  that only appears once a session already has priority is not a control. Where
  *  it is a control it is a span with a click action, since a Details header is
@@ -574,7 +574,7 @@ const PRI = {
   normal: { m: priSvg('<rect x="1.6" y="4.9" width="8.8" height="2.3" rx="1.15"/>'),
     tip: 'no priority — click to make it high' },
   high: { m: priSvg(PRI_CHEV),
-    tip: 'high — first inside its own client — click for top' },
+    tip: 'high — first inside its own tenant — click for top' },
   top: { m: priSvg('<path d="M6 1.8 L11 6.8 H8.6 L6 4.2 L3.4 6.8 H1 Z"/>'
       + '<path d="M6 5.4 L11 10.4 H8.6 L6 7.8 L3.4 10.4 H1 Z"/>'),
     tip: 'top — first on the whole board — click for low' },
@@ -630,18 +630,18 @@ function drawFilters() {
       ${fPresets().map(w => `<label><input type="radio" name="fwin" value="${w}"${preset && f.win === w ? ' checked' : ''}><span>${winLabel(w)}</span></label>`).join('')}
     </span><input class="form-control" type="text" id="f-win-n" inputmode="numeric" placeholder="last" value="${preset ? '' : cm[1]}">
     <select class="form-select" id="f-win-u"><option value="m"${!preset && cm?.[2] === 'm' ? ' selected' : ''}>minutes</option><option value="h"${cm?.[2] === 'h' ? ' selected' : ''}>hours</option></select></div>`);
-  setHTML($('#f-mode'), `<div class="fhead"><b>Client identity</b><span class="hint">label mode lists and shows client:key (API key label)</span></div>
-    <div class="frow"><span class="seg" role="radiogroup" aria-label="Client identity">
-      <label><input type="radio" name="fmode" value="client"${f.mode === 'client' ? ' checked' : ''}><span>Clients</span></label>
-      <label><input type="radio" name="fmode" value="key"${f.mode === 'key' ? ' checked' : ''}><span>Clients + label</span></label></span></div>`);
-  const cl = clientChoices(st, ov);
+  setHTML($('#f-mode'), `<div class="fhead"><b>Tenant identity</b><span class="hint">label mode lists and shows tenant:key (API key label)</span></div>
+    <div class="frow"><span class="seg" role="radiogroup" aria-label="Tenant identity">
+      <label><input type="radio" name="fmode" value="tenant"${f.mode === 'tenant' ? ' checked' : ''}><span>Tenants</span></label>
+      <label><input type="radio" name="fmode" value="key"${f.mode === 'key' ? ' checked' : ''}><span>Tenants + label</span></label></span></div>`);
+  const cl = tenantChoices(st, ov);
   // Universes come from the unfiltered state, never from the scoped overview:
   // a filtered list could shrink to its own selection, and "all boxes ticked"
   // would then compact back to "everything" and silently drop the filter.
   const bk = [...new Set(st ? st.backends.map(b => hostOf(b.url)) : (ov.backends || []).map(b => b.label))];
   const md = modelChoices(st);
-  setHTML($('#f-clients'), `${flhead('Clients', 'f-cl-list', f.clients, cl.length)}
-    <div class="flist" id="f-cl-list">${cl.map(c => fchk(f.clients, c.id, `${swatch(c.label)}${esc(c.label)}`)).join('')}</div>`);
+  setHTML($('#f-tenants'), `${flhead('Tenants', 'f-tn-list', f.tenants, cl.length)}
+    <div class="flist" id="f-tn-list">${cl.map(c => fchk(f.tenants, c.id, `${swatch(c.label)}${esc(c.label)}`)).join('')}</div>`);
   setHTML($('#f-backends'), `${flhead('Backends', 'f-bk-list', f.backends, bk.length)}
     <div class="flist" id="f-bk-list">${bk.map(l => fchk(f.backends, l, bkCell(l))).join('')}</div>`);
   setHTML($('#f-models'), `${flhead('Models', 'f-md-list', f.models, md.length)}
@@ -651,15 +651,15 @@ function drawFilters() {
     <div class="flist" id="f-pr-list">${pr.map(p => fchk(f.priority, p, `<span class="pri ${p}">${PRI[p].m}</span>${p}`)).join('')}</div>`);
 }
 
-/** Which clients (or client+key pairs) the modal offers in each mode. */
-function clientChoices(st, ov) {
-  if (S.filters.mode !== 'key') return clientIds(st).map(n => ({ id: n, label: n }));
+/** Which tenants (or tenant+key pairs) the modal offers in each mode. */
+function tenantChoices(st, ov) {
+  if (S.filters.mode !== 'key') return tenantIds(st).map(n => ({ id: n, label: n }));
   const pairs = new Map();
   const add = (c, k) => pairs.set(k ? `${c}\t${k}` : c, k ? `${c}:${k}` : c);
-  for (const c of S.clients) { pairs.set(c.name, c.name); for (const k of c.keys || []) if (k.label) add(c.name, k.label); }
-  for (const r of st?.runs || []) add(r.client, r.key && r.key !== 'none' ? r.key : null);
-  for (const w of ov.queue || []) add(w.client, w.key && w.key !== 'none' ? w.key : null);
-  for (const x of ov.recent || []) add(x.client, x.key && x.key !== 'none' ? x.key : null);
+  for (const c of S.tenants) { pairs.set(c.name, c.name); for (const k of c.keys || []) if (k.label) add(c.name, k.label); }
+  for (const r of st?.runs || []) add(r.tenant, r.key && r.key !== 'none' ? r.key : null);
+  for (const w of ov.queue || []) add(w.tenant, w.key && w.key !== 'none' ? w.key : null);
+  for (const x of ov.recent || []) add(x.tenant, x.key && x.key !== 'none' ? x.key : null);
   return [...pairs].sort((a, b) => a[1].localeCompare(b[1])).map(([id, label]) => ({ id, label }));
 }
 
@@ -692,7 +692,7 @@ function collectFilters() {
     const on = [...all].filter(i => i.checked).map(i => i.value);
     return on.length === all.length ? [] : on.length ? on : [FNONE];
   };
-  f.clients = read('f-cl-list');
+  f.tenants = read('f-tn-list');
   f.backends = read('f-bk-list');
   f.models = read('f-md-list');
   f.priority = read('f-pr-list');
@@ -703,7 +703,7 @@ function renderFiltersBtn() {
   const on = filtersActive();
   $('#ov-filters').classList.toggle('on', on);
   $('#f-dot').hidden = !on;
-  $('#ov-filters').title = on ? `Filters: ${filterBits().join(' · ')}` : 'Time, clients, backends and models';
+  $('#ov-filters').title = on ? `Filters: ${filterBits().join(' · ')}` : 'Time, tenants, backends and models';
 }
 
 /** What the scope says in words. The button's tooltip and the Logs page's chip
@@ -711,15 +711,15 @@ function renderFiltersBtn() {
 function filterBits() {
   const f = S.filters;
   const bit = (sel, word) => !sel.length ? null : sel[0] === FNONE ? `no ${word}` : `${sel.length} ${word}`;
-  return [winLabel(f.win), f.mode === 'key' ? 'client+label' : null,
-    bit(f.clients, 'clients'), bit(f.backends, 'backends'), bit(f.models, 'models'), bit(f.priority, 'priority')]
+  return [winLabel(f.win), f.mode === 'key' ? 'tenant+label' : null,
+    bit(f.tenants, 'tenants'), bit(f.backends, 'backends'), bit(f.models, 'models'), bit(f.priority, 'priority')]
     .filter(Boolean);
 }
 
 function renderNav(st) {
-  // Registered clients plus the unregistered ids currently tracked.
+  // Registered tenants plus the unregistered ids currently tracked.
   const unregistered = st.users.filter(u => !u.registered).length;
-  $('#nav-clients').textContent = (S.clients.length + unregistered) || '';
+  $('#nav-tenants').textContent = (S.tenants.length + unregistered) || '';
   const hiddenModels = modelCatalog(st).filter(m => m.status !== 'served').length;
   const pc = $('#policy-count');
   pc.textContent = hiddenModels || '';
@@ -753,8 +753,8 @@ function fmtTok(n) {
 }
 
 /**
- * Colour every client seen in the window, 8 hues; past 8 the palette cycles.
- * Colours are kept while the client stays in the window (not just while it is
+ * Colour every tenant seen in the window, 8 hues; past 8 the palette cycles.
+ * Colours are kept while the tenant stays in the window (not just while it is
  * active) so finished history in the lanes and lists keeps its hue instead of
  * fading to grey the moment the request completes.
  */
@@ -764,7 +764,7 @@ function assignColors(ids) {
   for (const id of ids) {
     if (S.colorOf.has(id)) continue;
     const used = new Set(S.colorOf.values());
-    // shortcut: >8 active clients share hues; cycle on demand if boards ever need more
+    // shortcut: >8 active tenants share hues; cycle on demand if boards ever need more
     S.colorOf.set(id, [1, 2, 3, 4, 5, 6, 7, 8].find(n => !used.has(n)) ?? S.colorOf.size % N_COLORS + 1);
   }
 }
@@ -800,10 +800,10 @@ function renderOverview(st) {
   // The payload is already scoped by the filter query; /state is not, so the
   // live runs are scoped here — Capacity, Requests and their colour all read
   // this copy.
-  const vis = { ...st, runs: (st.runs || []).filter(r => clientSel(r.client, r.key) && modelSel(r.model) && backendSel(r.backend) && prioSel(priLevel(r.priority))) };
-  // Identity colours key on the display name, so client+label pairs get their
-  // own hue (the server already names lanes, client rows and segments that way).
-  assignColors([...new Set([...clientIds(st), ...ov.clients.map(c => c.id), ...vis.runs.map(fmtWho), ...ov.queue.map(w => fmtWho(w))])]);
+  const vis = { ...st, runs: (st.runs || []).filter(r => tenantSel(r.tenant, r.key) && modelSel(r.model) && backendSel(r.backend) && prioSel(priLevel(r.priority))) };
+  // Identity colours key on the display name, so tenant+label pairs get their
+  // own hue (the server already names lanes, tenant rows and segments that way).
+  assignColors([...new Set([...tenantIds(st), ...ov.tenants.map(c => c.id), ...vis.runs.map(fmtWho), ...ov.queue.map(w => fmtWho(w))])]);
   const s = ov.status;
 
   // Status line: the one sentence an operator reads first.
@@ -827,7 +827,7 @@ function renderOverview(st) {
   renderTimeline(vis, ov);
   renderRequests(vis, ov);
   renderBackendStats(ov);
-  renderClientStats(vis, ov);
+  renderTenantStats(vis, ov);
   // The poll rebuilds both Activity panels, so the row the pointer sits on is
   // new DOM every second — the mark is re-stamped rather than lost.
   if (S.hoverKey) tlMarkPair();
@@ -858,7 +858,7 @@ function renderCapacity(st, ov) {
   const runPill = r => `<b class="cpill ${colorClass(fmtWho(r))}" title="${esc(
     `${fmtWho(r)} · ${r.model}\n~${fmtTok(r.est_prompt_tokens || avg)} tokens · ${r.state === 'generating' ? 'generating' : 'waiting for first token'} · ${fmtDur(r.elapsed_secs)}${r.tokens_per_sec ? ` · ${r.tokens_per_sec.toFixed(1)} tok/s` : ''}`)}">${priMark(r)}${esc(pillName(r))}</b>`;
   const waitPill = w => `<b class="cpill q ${colorClass(fmtWho(w))}" title="${esc(
-    `${fmtWho(w)} · ${w.model}\n~${fmtTok(w.est_prompt_tokens || avg)} tokens · waiting ${fmtDur(w.waited_secs)} · #${w.pos} in its client's queue`
+    `${fmtWho(w)} · ${w.model}\n~${fmtTok(w.est_prompt_tokens || avg)} tokens · waiting ${fmtDur(w.waited_secs)} · #${w.pos} in its tenant's queue`
     + (w.backends.length > 1 ? `\ncan run on ${w.backends.map(i => label.get(i)).join(', ')}` : ''))}">${priMark(w)}${esc(pillName(w))}</b>`;
   // One empty square per free slot; the kv share, when known, rides on the first.
   const freePills = (n, tip) => Array.from({ length: n },
@@ -885,7 +885,7 @@ function renderCapacity(st, ov) {
   // the current filters (reqRows is what Activity draws from, so the two never
   // disagree), plus whoever is on the board now — the pills draw the whole
   // queue, which the priority filter would otherwise leave unkeyed. Same
-  // identity (client, or client:keylabel) the rows and pills are coloured by,
+  // identity (tenant, or tenant:keylabel) the rows and pills are coloured by,
   // sorted by name so a poll never reshuffles it. The stage chips are keyed
   // under Activity, where they are drawn.
   const ids = [...new Set([
@@ -943,7 +943,7 @@ function renderTimeline(st, ov) {
   const laneOf = new Map((ov.lanes || []).map(l => [l.idx, l]));
   // Two ways to stand the rows up: under the backend that served them, or
   // under the display identity that sent them. The identity is fmtWho, so
-  // key mode splits client:key here the way it does everywhere else.
+  // key mode splits tenant:key here the way it does everywhere else.
   const userMode = S.tlGroup === 'user';
   const groups = new Map();
   for (const r of rows) {
@@ -1292,7 +1292,7 @@ function renderDetails(rows) {
         ? `${pre ? `<span class="badge warn" title="${pre.tip}">prefill ${pre.txt} tok/s</span>` : ''}`
           + `<span class="badge dec" title="tokens generated per second, this request">${run.o.tokens_per_sec != null ? `decode ${fmtRate(run.o.tokens_per_sec)} t/s` : 'decode \u2026'}</span>`
         : `<span class="badge warn" title="the first token has not arrived${pre ? ` \u2014 prefill runs at ${pre.txt} tok/s here (${pre.tip})` : ''}">prefill ${fmtDur(run.o.elapsed_secs)}</span>`)
-      : wait ? `<span class="badge q" title="Position in this client's own queue">waiting #${wait.o.pos}</span>`
+      : wait ? `<span class="badge q" title="Position in this tenant's own queue">waiting #${wait.o.pos}</span>`
       : '';
     // How many of this conversation's requests were summarization calls — the
     // The download mark ties the striped blocks on the graph to the number
@@ -1313,7 +1313,7 @@ function renderDetails(rows) {
       ${cmpN ? `<span class="badge cmp" title="${cmpN} summarization request${cmpN > 1 ? 's' : ''} attached to this conversation">${ico('download')} ${cmpN}</span>` : ''}
       ${unitFlags.length ? flagBadges(unitFlags) : ''}
       ${sum}
-      ${head.s ? `<span class="logs-link jump-chip" data-action="conv-open" data-session="${esc(head.s)}" data-user="${esc(head.o.client)}" title="open this conversation in the viewer">${ico('list-unordered')} View</span>` : ''}</button>`);
+      ${head.s ? `<span class="logs-link jump-chip" data-action="conv-open" data-session="${esc(head.s)}" data-user="${esc(head.o.tenant)}" title="open this conversation in the viewer">${ico('list-unordered')} View</span>` : ''}</button>`);
     if (shut) continue;
     const lines = [];
     for (let i = 0; i < asc.length; i++) {
@@ -1332,7 +1332,7 @@ function renderDetails(rows) {
       const rFlags = mergeFlags(asc[i].o.flags || []);
       evs.forEach((e, ei) => {
         // Live stage lines (the running request's now-still-unfinished ones)
-        // wear the client's own colour wash. The line
+        // wear the tenant's own colour wash. The line
         // belongs to one request, so it opens the conversation on that request.
         const rid = asc[i].o.rid;
         // The audit's verdict arrives after the request is done, so it lands
@@ -1357,7 +1357,7 @@ function segCount(sel, i, n) {
   if (span) span.innerHTML = `${span.textContent.replace(/\s*[\d.,]+\s*$/, '')} <b>${fmtNum(n)}</b>`;
 }
 
-/** `--c1`…`--c8` name of a client's hue slot. */
+/** `--c1`…`--c8` name of a tenant's hue slot. */
 const cvar = cls => cls === 'cother' ? 'c-other' : cls;
 
 /** Prefill speed of one finished request: prompt tokens over the time the
@@ -1425,8 +1425,8 @@ function wireFold() {
 /**
  * The rows the Overview draws: live runs, the queue and — when Show is All — the
  * finished log. `key` names the conversation: the session tag when the request
- * carries one, otherwise the request itself, so a session-less client's requests
- * each get a line of their own. /state is not scoped by ?client=, so its rows are
+ * carries one, otherwise the request itself, so a session-less tenant's requests
+ * each get a line of their own. /state is not scoped by ?tenant=, so its rows are
  * scoped here.
  */
 function reqRows(st, ov, all) {
@@ -1436,7 +1436,7 @@ function reqRows(st, ov, all) {
     ...(st.runs || [])
       .map(r => ({ kind: 'run', t: now, s: r.session || null, o: r, key: keyOf(r, 'live') })),
     // Waiting and finished rows come from the Overview payload (filtered
-    // server-side by client, model and backend), so the priority filter — which
+    // server-side by tenant, model and backend), so the priority filter — which
     // the server knows nothing about — has to be applied here too, or filtering
     // by `top` would still list every other session waiting in front of it.
     ...ov.queue.filter(w => prioSel(priOf(w)))
@@ -1452,7 +1452,7 @@ function reqRows(st, ov, all) {
 /**
  * The list under the timeline: one block per conversation, one line per stage
  * event. Show: Active = running + waiting; All also lists recently finished
- * (live lines carry the client's colour wash). Prefill is size · seconds
+ * (live lines carry the tenant's colour wash). Prefill is size · seconds
  * (≈ while estimated), Gen time the generation seconds (for a running request:
  * since its first token), Cache the prefix-cache share of finished prompts.
  */
@@ -1484,19 +1484,19 @@ function renderBackendStats(ov) {
     </table>` : '<div class="empty">No backends configured</div>');
 }
 
-/** Waste cell for a windowed group (backend/client): share of its prefill
+/** Waste cell for a windowed group (backend/tenant): share of its prefill
  *  time lost to cache eviction, absolute time beside it; `—` when no
  *  prefill was measurable there (not zero — it is absence, not a clean run). */
 const wasteCell = x => x.waste_pct == null ? '<span class="dim">—</span>'
   : `<span class="${x.waste_pct >= 15 ? 'st-bad' : x.waste_pct >= 5 ? 'st-warn' : 'st-ok'} mono">${x.waste_pct}%</span>`
   + (x.waste_secs >= 60 ? ` <span class="dim mono">${Math.round(x.waste_secs / 60)}m</span>` : '');
 
-function renderClientStats(st, ov) {
+function renderTenantStats(st, ov) {
   const now = c => [c.running ? `${c.running} running` : '', c.queued ? `<span class="st-warn">${c.queued} waiting</span>` : '']
     .filter(Boolean).join(' · ') || '<span class="dim">idle</span>';
-  setHTML($('#ov-clients'), ov.clients.length ? `<table class="table table-striped">
-    <tr><th>Client</th><th>Now</th><th class="num">Requests</th><th>Share of slot time</th><th class="num">Wait p95</th><th class="num">First token p50</th><th class="num">Gen tok/s</th><th class="num">Tokens in / out</th><th class="num" title="share of this client's prefill time lost to cache eviction">Waste</th></tr>
-    ${ov.clients.map(c => `<tr>
+  setHTML($('#ov-tenants'), ov.tenants.length ? `<table class="table table-striped">
+    <tr><th>Tenant</th><th>Now</th><th class="num">Requests</th><th>Share of slot time</th><th class="num">Wait p95</th><th class="num">First token p50</th><th class="num">Gen tok/s</th><th class="num">Tokens in / out</th><th class="num" title="share of this tenant's prefill time lost to cache eviction">Waste</th></tr>
+    ${ov.tenants.map(c => `<tr>
       <td>${swatch(c.id)}<span class="mono">${esc(c.id)}</span>${idBadges(c.id, { registered: c.registered }, st, true)}</td>
       <td>${now(c)}</td>
       <td class="num">${fmtNum(c.requests)}${c.errors ? ` <span class="st-bad" title="errors">(${c.errors} err)</span>` : ''}</td>
@@ -1565,7 +1565,7 @@ function renderBackends(st) {
       const all = S.showAll.has(b.url);
       const shown = all ? models : models.slice(0, MODEL_LIMIT);
       const busy = !!b.active_op;
-      // One row per model, in the Clients key-row band style. The switch serves
+      // One row per model, in the Tenants key-row band style. The switch serves
       // or hides the model on this backend alone: an exact-name rule scoped to
       // its URL. A glob rule still wins, so a row can stay hidden after "on".
       if (!shown.length) html += `<tr class="key-row">
@@ -1598,7 +1598,7 @@ function renderBackends(st) {
 
 /** Config controls for a row: Load model… / Edit / Disable·Enable / Remove,
  *  or Add back for a removed one. "Load model…" acts on the backend, the way
- *  a client row's '+ Key' acts on the client. */
+ *  a tenant row's '+ Key' acts on the tenant. */
 function bkActions(b, c, editable) {
   if (!editable) return '';
   if (c?.removed) return `<td class="actions"><button class="btn btn-sm" data-action="backend-restore" data-url="${esc(b.url)}" data-name="${esc(c.name ?? '')}">Add back</button></td>`;
@@ -1609,15 +1609,15 @@ function bkActions(b, c, editable) {
     <button class="btn btn-sm btn-danger" data-action="backend-remove" data-url="${esc(b.url)}">Remove</button></span></td>`;
 }
 
-// --- Clients: registered clients and unregistered queue ids in one list
+// --- Tenants: registered tenants and unregistered queue ids in one list
 
-/** Names a client can be registered under (mirrors the server's rule). */
+/** Names a tenant can be registered under (mirrors the server's rule). */
 const NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 /** Badges after an id: kind, priority, and block state. */
 function idBadges(id, { registered, disabled, blocked }, st, compact = false) {
   let h = '';
-  if (registered) h += ` <span class="Label Label--accent" title="Registered client: authenticates with its API keys">${ico('key')}${compact ? '' : ' registered'}</span>`;
+  if (registered) h += ` <span class="Label Label--accent" title="Registered tenant: authenticates with its API keys">${ico('key')}${compact ? '' : ' registered'}</span>`;
   else if (id.startsWith('unverified:')) h += ' <span class="Label Label--attention" title="A keyless request claimed a registered name">unverified</span>';
   if (disabled) h += ' <span class="Label Label--danger">disabled</span>';
   else if (blocked) h += ' <span class="Label Label--danger">blocked</span>';
@@ -1635,14 +1635,14 @@ function lastUsed(c) {
 }
 
 /**
- * Every client: registered ones (listed even when idle) and the
+ * Every tenant: registered ones (listed even when idle) and the
  * unregistered ids that currently have live state, busiest first.
  */
 function identities() {
   const st = S.state;
   const live = new Map(st.users.map(u => [u.id, u]));
-  const rows = S.clients.map(c => ({ id: c.name, reg: c, u: live.get(c.name) }));
-  const known = new Set(S.clients.map(c => c.name));
+  const rows = S.tenants.map(c => ({ id: c.name, reg: c, u: live.get(c.name) }));
+  const known = new Set(S.tenants.map(c => c.name));
   for (const u of st.users) if (!known.has(u.id)) rows.push({ id: u.id, reg: null, u });
   const out = r => (r.u ? r.u.queued + r.u.processing : 0);
   rows.sort((a, b) => out(b) - out(a)
@@ -1656,44 +1656,44 @@ function rowFlags(r) {
   return { registered: !!r.reg, disabled: !!r.reg?.disabled, blocked: !!r.u?.blocked };
 }
 
-function renderClients(st) {
+function renderTenants(st) {
   const all = identities();
-  const rows = all.filter(r => S.clientFilter === 'all'
-    || (S.clientFilter === 'registered') === !!r.reg);
+  const rows = all.filter(r => S.tenantFilter === 'all'
+    || (S.tenantFilter === 'registered') === !!r.reg);
   // Demo mode is screenshotted without a click: show both levels from the start.
-  if (DEMO && !S.demoClientsSeeded) {
-    S.demoClientsSeeded = true;
-    for (const r of rows) if (r.reg) S.openClients.add(r.id);
+  if (DEMO && !S.demoTenantsSeeded) {
+    S.demoTenantsSeeded = true;
+    for (const r of rows) if (r.reg) S.openTenants.add(r.id);
   }
-  const anyOpen = rows.some(r => S.openClients.has(r.id));
-  $('#client-expand').textContent = anyOpen ? 'Collapse all' : 'Expand all';
+  const anyOpen = rows.some(r => S.openTenants.has(r.id));
+  $('#tenant-expand').textContent = anyOpen ? 'Collapse all' : 'Expand all';
   // The autopin switch lives in the page's Settings section: the setting is
-  // about client keys, and this is where keys are handed out. The field travels with the settings payload.
+  // about tenant keys, and this is where keys are handed out. The field travels with the settings payload.
   const f = setField('label_autopin');
-  const ap = $('#client-autopin');
+  const ap = $('#tenant-autopin');
   ap.checked = f ? !!f.value : false;
   ap.disabled = !f || !!f.locked_by;
   $('#autopin-wrap').title = f?.locked_by
     ? `label_autopin is set by ${f.locked_by}, which wins over the web UI`
-    : 'A key no client owns that reads <client>:<label> — an enabled client’s name, a colon, a label — enrols itself as that client’s key with that label. On, anyone who knows a client name can get a key; off, only keys given out here are known.';
-  setHTML($('#client-list'), rows.length ? `<table class="table table-striped">
-    <tr><th>Client / key</th><th class="num">Queue</th><th class="num">Done</th><th class="num">Drop</th><th>Last used</th><th class="num"></th></tr>
-    ${rows.map(r => clientRow(r, st) + keyRows(r)).join('')}
+    : 'A key no tenant owns that reads <tenant>:<label> — an enabled tenant’s name, a colon, a label — enrols itself as that tenant’s key with that label. On, anyone who knows a tenant name can get a key; off, only keys given out here are known.';
+  setHTML($('#tenant-list'), rows.length ? `<table class="table table-striped">
+    <tr><th>Tenant / key</th><th class="num">Queue</th><th class="num">Done</th><th class="num">Drop</th><th>Last used</th><th class="num"></th></tr>
+    ${rows.map(r => tenantRow(r, st) + keyRows(r)).join('')}
     </table>`
-    : `<div class="empty">${S.clientFilter === 'unregistered'
+    : `<div class="empty">${S.tenantFilter === 'unregistered'
       ? 'No unregistered ids are active.'
-      : 'No clients yet.<br>Create one to hand out API keys.'}</div>`);
+      : 'No tenants yet.<br>Create one to hand out API keys.'}</div>`);
   renderBlocked(st);  // the section under this list — quiet ids and IPs no row can hold
 }
 
 /** Level 1: one row per id, carrying what the old detail panel offered. */
-function clientRow(r, st) {
+function tenantRow(r, st) {
   const c = r.reg, u = r.u, id = esc(r.id);
   const ipBlocked = !!u?.ip && st.blocked.ips.includes(u.ip);
-  const open = S.openClients.has(r.id);
+  const open = S.openTenants.has(r.id);
   // Windowed waste lives in the overview payload (the Overview poll caches it);
   // without a cached overview there is nothing to say about it.
-  const w = (S.overview?.clients || []).find(x => x.id === r.id);
+  const w = (S.overview?.tenants || []).find(x => x.id === r.id);
   const parts = c
     ? [c.note, `${c.keys.length} key${c.keys.length === 1 ? '' : 's'}`,
       u?.ip ? `last IP ${esc(u.ip)}` : '',
@@ -1708,21 +1708,21 @@ function clientRow(r, st) {
   const actions = c
     ? `
        <button class="btn btn-sm" data-action="add-key" data-name="${id}">+ Key</button>
-       <button class="btn btn-sm" data-action="edit-client" data-name="${id}">Edit</button>
-       <button class="btn btn-sm ${c.disabled ? '' : 'btn-danger'}" data-action="toggle-client" data-name="${id}" title="${c.disabled ? 'Let this client through again' : 'Stop this client: its keys get 403 and its queue is dropped'}">${c.disabled ? 'Unblock' : 'Block'}</button>
+       <button class="btn btn-sm" data-action="edit-tenant" data-name="${id}">Edit</button>
+       <button class="btn btn-sm ${c.disabled ? '' : 'btn-danger'}" data-action="toggle-tenant" data-name="${id}" title="${c.disabled ? 'Let this tenant through again' : 'Stop this tenant: its keys get 403 and its queue is dropped'}">${c.disabled ? 'Unblock' : 'Block'}</button>
        ${ipBtn}
-       <button class="btn btn-sm btn-danger" data-action="delete-client" data-name="${id}">Delete</button>`
+       <button class="btn btn-sm btn-danger" data-action="delete-tenant" data-name="${id}">Delete</button>`
     : `
-       <button class="btn btn-sm btn-primary" data-action="register" data-id="${id}" ${NAME_RE.test(r.id) ? '' : 'disabled title="Not a valid client name"'}>Register</button>
+       <button class="btn btn-sm btn-primary" data-action="register" data-id="${id}" ${NAME_RE.test(r.id) ? '' : 'disabled title="Not a valid tenant name"'}>Register</button>
        ${u?.blocked && !ipBlocked
          ? `<button class="btn btn-sm" data-action="user" data-op="unblock" data-id="${id}">Unblock</button>`
          : `<button class="btn btn-sm btn-danger" data-action="user" data-op="block" data-id="${id}" title="Block this id">Block</button>`}
        ${ipBtn}`;
   return `<tr class="clickable ${open ? 'open' : ''}" data-action="toggle-keys" data-name="${id}">
       <td><span class="caret">${c ? ico(open ? 'chevron-down' : 'chevron-right') : ''}</span>
-        <span class="client-name"><span class="mono">${id}</span>${idBadges(r.id, rowFlags(r), st, true)}
+        <span class="tenant-name"><span class="mono">${id}</span>${idBadges(r.id, rowFlags(r), st, true)}
         ${c?.redact_log ? REDACT_BADGE : ''}</span>
-        <div class="client-sub trunc">${sub}</div></td>
+        <div class="tenant-sub trunc">${sub}</div></td>
       <td class="num">${queueShort(u)}</td>
       <td class="num">${fmtNum(u?.done ?? 0)}</td>
       <td class="num">${fmtNum(u?.dropped ?? 0)}</td>
@@ -1732,14 +1732,14 @@ function clientRow(r, st) {
 
 /** Says why a record has no body text: switched off, not missing. */
 const redactBadge = title => `<span class="Label Label--attention" title="${title}">redacted</span>`;
-const REDACT_BADGE = redactBadge("Text not stored — the client's X-Redact-Log header or its client, key or backend setting; the log entry keeps user, model, backend, status, size, session and timing");
+const REDACT_BADGE = redactBadge("Text not stored — the client's X-Redact-Log header or its tenant, key or backend setting; the log entry keeps user, model, backend, status, size, session and timing");
 
-/** Level 2: the client's keys, while its own row is open. */
+/** Level 2: the tenant's keys, while its own row is open. */
 function keyRows(r) {
-  if (!r.reg || !S.openClients.has(r.id)) return '';
+  if (!r.reg || !S.openTenants.has(r.id)) return '';
   const ks = r.reg.keys;
   if (!ks.length) return `<tr class="key-row"><td colspan="6" class="keycell">
-    No keys — this client cannot authenticate yet.
+    No keys — this tenant cannot authenticate yet.
     <button class="btn btn-sm" data-action="add-key" data-name="${esc(r.id)}">+ Key</button></td></tr>`;
   return ks.map(k => {
     const shown = S.revealed.has(k.id);
@@ -1750,7 +1750,7 @@ function keyRows(r) {
         <button class="btn btn-sm btn-icon" data-action="reveal" data-id="${kid}" title="${shown ? 'Hide' : 'Show'} the key" aria-label="${shown ? 'Hide' : 'Show'} the key">${ico(shown ? 'eye' : 'eye-closed')}</button>
         <button class="btn btn-sm btn-icon" data-action="copy-key" data-id="${kid}" title="Copy the key" aria-label="Copy the key">${ico('copy')}</button>
         <b>${word}</b>${k.redact_log ? ' ' + REDACT_BADGE : ''}
-        <div class="client-sub">created ${fmtDate(k.created_at_ms)} · last used ${fmtAgo(k.last_used_ms)}</div></td>
+        <div class="tenant-sub">created ${fmtDate(k.created_at_ms)} · last used ${fmtAgo(k.last_used_ms)}</div></td>
       <td class="actions"><span class="btn-group">
         <button class="btn btn-sm" data-action="edit-key" data-id="${kid}">Edit</button>
         <button class="btn btn-sm btn-danger" data-action="revoke-key" data-id="${kid}">Delete</button>
@@ -1759,14 +1759,14 @@ function keyRows(r) {
 }
 
 function findKey(id) {
-  for (const c of S.clients) {
+  for (const c of S.tenants) {
     const k = c.keys.find(x => x.id === id);
-    if (k) return { client: c, key: k };
+    if (k) return { tenant: c, key: k };
   }
   return null;
 }
 
-// --- Blocked: the quiet entries of the blocklist, shown under the client list
+// --- Blocked: the quiet entries of the blocklist, shown under the tenant list
 
 function renderBlocked(st) {
   const tbl = (items, kind, label, empty) => items.length ? `<table class="table table-striped">
@@ -1884,7 +1884,7 @@ const US_BAR_ROWS = 10;
 const US_ROW_DIM = { user: 'user', userkey: 'user', model: 'model', backend: 'backend' };
 const US_DIMS = ['user', 'model', 'backend'];
 /** What each filter dimension is called on this page (the wire names stay). */
-const US_DIM_LABEL = { user: 'client', model: 'model', backend: 'backend' };
+const US_DIM_LABEL = { user: 'tenant', model: 'model', backend: 'backend' };
 
 /** A backend's label is `name · address`; the chips and titles use the short
  *  name alone, the way the rest of the UI shows a named backend. */
@@ -1939,7 +1939,7 @@ function usHint() {
   const month = new Date().toLocaleDateString('en-US', { month: 'short' });
   return `Token totals survive restarts and updates. <b>This month</b> counts from ${month} 1, 00:00;`
     + ` <b>This week</b> from Monday 00:00; <b>Last 24 h</b> is exact to the hour bucket.`
-    + ` Churning client names beyond the caps fold into <b>other</b>. <b>Split by day</b>`
+    + ` Churning tenant names beyond the caps fold into <b>other</b>. <b>Split by day</b>`
     + ` breaks the same figures down per local calendar day.`;
 }
 
@@ -1956,7 +1956,7 @@ const usSummary = t => `<div class="stats us-stats">
   </div>`;
 
 /** A row's click target: `data-us-dim` / `data-us-val` say which filter a click
- *  writes. A `client:key` row filters its user, the part before the colon. */
+ *  writes. A `tenant:key` row filters its tenant, the part before the colon. */
 const usRowAttrs = (group, label) => {
   const dim = US_ROW_DIM[group];
   if (!dim) return '';
@@ -2163,7 +2163,7 @@ function renderUsage() {
     const el = $(id);
     if (el.value !== S.us[key]) el.value = S.us[key];
   }
-  usSelect('user', 'All clients');
+  usSelect('user', 'All tenants');
   usSelect('model', 'All models');
   usSelect('backend', 'All backends');
   setHTML($('#us-chips'), US_DIMS.filter(d => S.us[d]).map(d =>
@@ -2292,7 +2292,7 @@ function logTable(rounds) {
   const off = captureOff();
   const ev = r => r.in || r.out || r.solo;
   return `<table class="table table-striped logs">
-    <tr><th>Time</th><th>Client</th><th>Model</th><th>Backend</th><th>Round</th></tr>
+    <tr><th>Time</th><th>Tenant</th><th>Model</th><th>Backend</th><th>Round</th></tr>
     ${rounds.map(r => { const e = ev(r); const rid = r.in?.rid ?? r.out?.rid;
       // A journal-restored row opens through the conversation log, and the
       // server's has_content says whether the log can still resolve it: only a
@@ -2326,7 +2326,7 @@ const listSome = set => {
   return v.length ? esc(v[0]) + (v.length > 1 ? ` +${v.length - 1}` : '') : null;
 };
 
-/** Rounds grouped into conversations: same client + session tag is one row. */
+/** Rounds grouped into conversations: same tenant + session tag is one row. */
 function logConvs(rounds) {
   const items = [];
   const byKey = new Map();
@@ -2471,7 +2471,7 @@ function renderLogs() {
   segCount('#log-flag', 1, flagged);
   $('#nav-logs').textContent = flagged || '';
   const rounds = all.filter(r =>
-    // The same scope the top-bar Filters button owns: client, model, backend.
+    // The same scope the top-bar Filters button owns: tenant, model, backend.
     // The time window is NOT re-filtered here — it was the `since` of this
     // list's own request, so the server's window is the single truth. (The
     // old client-side cut over a count-capped list is what let one chatty
@@ -2690,7 +2690,7 @@ async function maybeOpenDeepLink() {
   } finally { deepBusy = false; }
 }
 
-/** Open the viewer on a conversation: by request id (a row) or by the client
+/** Open the viewer on a conversation: by request id (a row) or by the tenant
  *  and conversation tag (a conversation header). Either way the server picks
  *  the conversation, because it owns the keys. */
 async function openConv({ rid, session, user, key } = {}, { silent = false } = {}) {
@@ -3030,7 +3030,7 @@ function lvRunInfo(runs, k) {
 }
 
 /** Capture switched off is a decision, not a gap: say so and show what was kept. */
-const lvOff = () => '<div class="lv-off">text redacted — the client\'s <code>X-Redact-Log</code> header or its client, key or backend setting kept this text out of the log. Its timeline, sizes and message roles are still recorded.</div>';
+const lvOff = () => '<div class="lv-off">text redacted — the client\'s <code>X-Redact-Log</code> header or its tenant, key or backend setting kept this text out of the log. Its timeline, sizes and message roles are still recorded.</div>';
 
 /** What a turn re-sent that an earlier request already delivered, as one line:
  *  how many, where they first appeared, and what they were (roles, size). The
@@ -3241,7 +3241,7 @@ function lvTurnHead(t, i) {
       <span class="ts"${sp.tip ? ` title="${esc(sp.tip)}"` : ''}>${sp.txt}</span>
       <span>${lvStages(t)}</span>
       ${pv}${tb}
-      ${t.redacted ? '<span class="badge warn" title="text not stored for this request — the client\'s X-Redact-Log header or its client, key or backend setting">redacted</span>' : ''}
+      ${t.redacted ? '<span class="badge warn" title="text not stored for this request — the client\'s X-Redact-Log header or its tenant, key or backend setting">redacted</span>' : ''}
       ${t.kind === 'compaction' ? `<span class="badge cmp" title="${t.link ? `summarization request, attached to this conversation by ${esc(t.link)}` : 'summarization request — no conversation was found to attach it to'}">${ico('download')} compaction</span>` : ''}
       ${t.kind === 'post-compact' ? `<span class="badge cmp" title="the first request after a summarization call: its prefill is cold because the history was rewritten">${ico('history')} post-compaction</span>` : ''}
       ${(t.audit || []).length ? flagBadges(t.audit) : ''}
@@ -3465,7 +3465,7 @@ async function lvDownload() {
   if (!LV.conv) return;
   toast('preparing raw log…', true);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '').slice(0, 11);
-  const base = `llmherd-${(LV.conv.user || 'client').replace(/[^\w.-]/g, '_')}-${(LV.conv.session || 'one-shot')}-${stamp}`;
+  const base = `llmherd-${(LV.conv.user || 'tenant').replace(/[^\w.-]/g, '_')}-${(LV.conv.session || 'one-shot')}-${stamp}`;
   let conv;
   if (LV.conv.key) conv = await api('GET', 'conv/export?key=' + encodeURIComponent(LV.conv.key));
   else {
@@ -4302,9 +4302,9 @@ const AR = { list: [] };
 async function autoRulesDialog() {
   try {
     AR.list = (await api('GET', 'review-rules')).rules;
-    // The form's Client select wants the names; the Clients page may never
+    // The form's Tenant select wants the names; the Tenants page may never
     // have been opened in this visit.
-    if (!S.clients.length) S.clients = await api('GET', 'clients').catch(() => S.clients);
+    if (!S.tenants.length) S.tenants = await api('GET', 'tenants').catch(() => S.tenants);
   } catch (e) { return toast(e.message, false); }
   arDraw();
   await ask($('#dlg-autorules'));
@@ -4318,7 +4318,7 @@ function arLine(r) {
   const quiet = r.cooldown_mins >= 120 && r.cooldown_mins % 60 === 0 ? `${r.cooldown_mins / 60} h` : `${r.cooldown_mins} min`;
   return [
     r.backend ? esc(r.backend) : 'any backend',
-    r.client ? esc(r.client) : 'any client',
+    r.tenant ? esc(r.tenant) : 'any tenant',
     r.label ? `label <code>${esc(r.label)}</code>` : 'any label',
     esc(prompt),
     r.model ? `<span class="mono">${esc(r.model)}</span>` : 'default model',
@@ -4361,7 +4361,7 @@ async function arEdit(id) {
   form.id.value = r?.id || '';
   form.name.value = r?.name || '';
   arFillSelect(form.backend, (S.state?.backends || []).map(b => [hostOf(b.url), bkName(b.url)]), r?.backend || '', form.backend.dataset.any);
-  arFillSelect(form.client, S.clients.map(c => [c.name, c.name]), r?.client || '', form.client.dataset.any);
+  arFillSelect(form.tenant, S.tenants.map(c => [c.name, c.name]), r?.tenant || '', form.tenant.dataset.any);
   form.label.value = r?.label || '';
   setHTML(form.prompt_id, (lib.prompts || []).map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.id === lib.default ? ' (default)' : ''}</option>`).join(''));
   form.prompt_id.value = (lib.prompts || []).some(p => p.id === r?.prompt_id) ? r.prompt_id : lib.default || '';
@@ -4372,7 +4372,7 @@ async function arEdit(id) {
   const fd = await ask(dlg);
   if (!fd) return;
   const body = {
-    name: fd.get('name').trim(), backend: fd.get('backend'), client: fd.get('client'),
+    name: fd.get('name').trim(), backend: fd.get('backend'), tenant: fd.get('tenant'),
     label: fd.get('label').trim(), prompt_id: fd.get('prompt_id'), model: fd.get('model').trim(),
     cooldown_mins: Number(fd.get('cooldown')) || 30, batch: Number(fd.get('batch')) || 1,
     enabled: r ? r.enabled : true,
@@ -4425,12 +4425,12 @@ const FIELD_META = {
   max_body_bytes: { label: 'Largest request body', unit: 'MiB', scale: 1 << 20, min: 1, help: 'Bigger requests get a 413.' },
   load_keep_alive: { label: 'Keep loaded models for', unit: 's', min: -1, help: 'Sent with model loads (Ollama); -1 keeps them loaded.' },
   model_aliases: { label: 'Model aliases', kind: 'aliases', help: 'A request for the alias (any letter case) is served by the model.' },
-  ip_identity: { label: 'Identify keyless clients by IP', kind: 'bool', help: 'No key and no X-User-ID: queue as ip-&lt;address&gt;. Off: they share the "anonymous" queue.' },
-  sticky_routing: { label: 'Keep a conversation on its backend', kind: 'select', options: [['off', 'Off'], ['header', 'Explicit session id only'], ['prompt', 'Session id or prompt'], ['identity', 'One backend per client']], help: 'Sending a turn to the backend that served the one before avoids re-reading the whole context. The remembered backend only has to be free-ish, never the emptiest.' },
+  ip_identity: { label: 'Identify keyless tenants by IP', kind: 'bool', help: 'No key and no X-User-ID: queue as ip-&lt;address&gt;. Off: they share the "anonymous" queue.' },
+  sticky_routing: { label: 'Keep a conversation on its backend', kind: 'select', options: [['off', 'Off'], ['header', 'Explicit session id only'], ['prompt', 'Session id or prompt'], ['identity', 'One backend per tenant']], help: 'Sending a turn to the backend that served the one before avoids re-reading the whole context. The remembered backend only has to be free-ish, never the emptiest.' },
   sticky_ttl: { label: 'Remember a conversation for', unit: 's', min: 1, help: 'Idle time after which a conversation may move to another backend.' },
   sticky_lag: { label: 'Slack before a conversation moves', unit: 'requests', min: 0, help: 'How many more requests its backend may run than the emptiest one before the conversation goes elsewhere instead of waiting.' },
   sticky_max_entries: { label: 'Conversations remembered', min: 1, help: 'The idlest are forgotten past this.' },
-  client_priority: { label: 'How far a client’s own priority claim reaches', kind: 'select', options: [['off', 'Off — priority is set here only'], ['self', 'Within its own client (high)'], ['global', 'Anywhere (high and top)']], help: 'A client can ask for its session to jump the queue with an X-Session-Priority header. Off ignores it; “within its own client” caps the ask at first place among that client’s own sessions; “anywhere” also allows top, which goes first on the whole board. Keyless requests never get a say, and a pin set here always wins.' },
+  tenant_priority: { label: 'Tenant priority', kind: 'select', options: [['off', 'Off — priority is set here only'], ['self', 'Within its own tenant (high)'], ['global', 'Anywhere (high and top)']], help: 'A tenant can ask for its session to jump the queue with an X-Session-Priority header. Off ignores it; “within its own tenant” caps the ask at first place among that tenant’s own sessions; “anywhere” also allows top, which goes first on the whole board. Keyless requests never get a say, and a pin set here always wins.' },
   allow_all_routes: { label: 'Proxy unknown routes', kind: 'bool', help: 'Forward paths llmherd does not know to the backends.' },
   metrics_token: { label: 'Metrics token', kind: 'secret', help: 'Bearer token that <code>GET /metrics</code> requires.' },
   log_content_limit: { label: 'Captured text per log record', unit: 'KiB', scale: 1024, min: 1, help: 'Request and response text kept for the Logs page.' },
@@ -4451,7 +4451,7 @@ const FIELD_META = {
   audit_watch_floor: { label: 'Watch floor', kind: 'float', unit: '(0–1)', help: 'Below this a guard verdict is not recorded at all: under it the audit says nothing rather than shrug.' },
   audit_guard_model: { label: 'Guard model', kind: 'text', placeholder: 'qwen3guard-gen-0.6b', help: 'The moderation model the audit asks on the audit backend.' },
   audit_extra_watch_hosts: { label: 'Extra watch hosts', kind: 'list', placeholder: 'host, host', help: 'Hosts added to the built-in watchlist, comma-separated. A transfer to one of these beside an injection signal is what makes the pair an exfil.' },
-  label_autopin: { label: 'Auto-enrol named keys', kind: 'bool', help: 'A presented key that no client owns and reads <code>&lt;client&gt;:&lt;label&gt;</code> becomes that client’s key with that label. On: knowing a client name is enough to enrol a key for it. Off: today’s rules.' },
+  label_autopin: { label: 'Auto-enrol named keys', kind: 'bool', help: 'A presented key that no tenant owns and reads <code>&lt;tenant&gt;:&lt;label&gt;</code> becomes that tenant’s key with that label. On: knowing a tenant name is enough to enrol a key for it. Off: today’s rules.' },
   history_hours: { label: 'Activity history window', unit: 'h', min: 1, help: 'How far back the Overview reaches: the longest window it offers, and the age at which journaled records are dropped after a restart.' },
   history_max_records: { label: 'Activity history records', unit: 'records', min: 1000, help: 'Finished requests kept in memory for the Overview, whatever their age. Raise it past your busiest window so the cap never trims inside it.' },
   review_max_message_chars: { label: 'Per-message budget', unit: 'k chars', scale: 1000, min: 1, help: 'Each message or tool result handed to a review is cut to this, keeping its head and tail.' },
@@ -4459,7 +4459,7 @@ const FIELD_META = {
 };
 const SET_GROUPS = [
   ['limits', 'Limits', 'Scheduling & limits', ['timeout', 'stuck_timeout', 'max_concurrent_per_backend', 'detect_backend_slots', 'max_queued_bytes', 'max_body_bytes', 'load_keep_alive']],
-  ['routing', 'Routing', 'Routing', ['model_aliases', 'ip_identity', 'label_autopin', 'sticky_routing', 'sticky_ttl', 'sticky_lag', 'sticky_max_entries', 'client_priority', 'allow_all_routes']],
+  ['routing', 'Routing', 'Routing', ['model_aliases', 'ip_identity', 'label_autopin', 'sticky_routing', 'sticky_ttl', 'sticky_lag', 'sticky_max_entries', 'tenant_priority', 'allow_all_routes']],
   ['security', 'Security', 'Security', ['@password', 'metrics_token']],
   ['audit', 'Audit', 'Security audit', ['audit_mode', 'audit_flag_threshold', 'audit_watch_floor', 'audit_tool_model', 'audit_tool_flag_threshold', 'audit_chain_turns', 'audit_scan_redacted', 'audit_backend', 'audit_guard_model', 'audit_extra_watch_hosts', '@auditstate']],
   ['review', 'Review', 'Conversation review', ['review_enabled', 'review_model', 'review_backend', 'review_quiet_secs', 'review_swap_idle_secs', 'review_timeout_secs', 'review_max_transcript_chars', 'review_max_message_chars', 'review_concurrency']],
@@ -4467,7 +4467,7 @@ const SET_GROUPS = [
 ];
 const STARTUP_LABEL = {
   host: 'Listen address', port: 'Port', request_log_path: 'Request log file', request_log_max_total_bytes: 'Log size budget',
-  request_log_max_days: 'Log kept (days)', request_log_flush_secs: 'Log flush (s)', clients_file: 'Clients file', models_file: 'Model rules file',
+  request_log_max_days: 'Log kept (days)', request_log_flush_secs: 'Log flush (s)', tenants_file: 'Tenants file', models_file: 'Model rules file',
 };
 const SOURCE_LABEL = { default: 'default', file: 'appconf.yaml', cli: 'command line', env: 'environment' };
 
@@ -4780,17 +4780,17 @@ async function confirmDlg(title, body, okLabel = 'Confirm') {
   return (await ask(dlg)) !== null;
 }
 
-function fillClientSelect(sel, selected, exclude) {
-  sel.innerHTML = S.clients
+function fillTenantSelect(sel, selected, exclude) {
+  sel.innerHTML = S.tenants
     .filter(c => c.name !== exclude)
     .map(c => `<option ${c.name === selected ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 }
 
-async function clientDialog(existing) {
-  const dlg = $('#dlg-client');
+async function tenantDialog(existing) {
+  const dlg = $('#dlg-tenant');
   const form = $('form', dlg);
   form.reset();
-  $('[data-title]', dlg).textContent = existing ? `Edit ${existing.name}` : 'New client';
+  $('[data-title]', dlg).textContent = existing ? `Edit ${existing.name}` : 'New tenant';
   $('[data-submit]', dlg).textContent = existing ? 'Save' : 'Create';
   $('[data-only="edit"]', dlg).style.display = existing ? '' : 'none';
   if (existing) {
@@ -4805,12 +4805,12 @@ async function clientDialog(existing) {
   if (existing) {
     body.disabled = !!fd.get('disabled');
     body.redact_log = !!fd.get('redact_log');
-    const r = await act('PATCH', `clients/${encodeURIComponent(existing.name)}`, body, 'Client saved');
-    if (r) S.openClients.add(body.name);
+    const r = await act('PATCH', `tenants/${encodeURIComponent(existing.name)}`, body, 'Tenant saved');
+    if (r) S.openTenants.add(body.name);
   } else {
-    const r = await act('POST', 'clients', body, `Client ${body.name} created`);
+    const r = await act('POST', 'tenants', body, `Tenant ${body.name} created`);
     if (r) {
-      S.openClients.add(body.name);
+      S.openTenants.add(body.name);
       await poll();
     }
   }
@@ -4823,7 +4823,7 @@ async function keyEditDialog(id) {
   const dlg = $('#dlg-key-edit');
   const form = $('form', dlg);
   form.reset();
-  $('[data-title]', dlg).textContent = `Edit key · ${f.client.name}`;
+  $('[data-title]', dlg).textContent = `Edit key · ${f.tenant.name}`;
   form.key.value = f.key.key;
   form.label.value = f.key.label || '';
   form.redact_log.checked = !!f.key.redact_log;
@@ -4836,11 +4836,11 @@ async function keyEditDialog(id) {
 /** Copy whatever the key dialog is showing (the full string is in the field). */
 const copyShownKey = () => copyText($('#dlg-key-edit [name="key"]').value);
 
-async function addKeyDialog(clientName) {
+async function addKeyDialog(tenantName) {
   const dlg = $('#dlg-key');
   const form = $('form', dlg);
   form.reset();
-  fillClientSelect(form.client, clientName);
+  fillTenantSelect(form.tenant, tenantName);
   const syncMode = () => {
     const manual = form.mode.value === 'manual';
     $('[data-only="manual"]', dlg).style.display = manual ? '' : 'none';
@@ -4850,16 +4850,16 @@ async function addKeyDialog(clientName) {
   syncMode();
   const fd = await ask(dlg);
   if (!fd) return;
-  const client = fd.get('client');
+  const tenant = fd.get('tenant');
   const body = { label: fd.get('label').trim(), redact_log: !!fd.get('redact_log') };
   if (fd.get('mode') === 'manual') body.key = fd.get('key').trim();
-  const r = await act('POST', `clients/${encodeURIComponent(client)}/keys`, body);
+  const r = await act('POST', `tenants/${encodeURIComponent(tenant)}/keys`, body);
   if (r) {
-    S.openClients.add(client);
-    S.clients = await api('GET', 'clients');
+    S.openTenants.add(tenant);
+    S.tenants = await api('GET', 'tenants');
     render();
     const done = $('#dlg-key-created');
-    $('[data-client]', done).textContent = client;
+    $('[data-tenant]', done).textContent = tenant;
     $('[data-key]', done).textContent = r.key;
     done.showModal();
   }
@@ -4999,17 +4999,17 @@ const actions = {
     return act('POST', `users/${encodeURIComponent(id)}/${op}`, {}, labels[op]);
   },
   'unblock': el => act('POST', 'blocked/unblock', { kind: el.dataset.kind, value: el.dataset.value },
-    `${el.dataset.kind === 'client' ? 'Enabled' : 'Unblocked'} ${el.dataset.value}`),
+    `${el.dataset.kind === 'tenant' ? 'Enabled' : 'Unblocked'} ${el.dataset.value}`),
 
-  'new-client': () => clientDialog(null),
-  // Turn an unregistered id into a client of the same name, then offer to
+  'new-tenant': () => tenantDialog(null),
+  // Turn an unregistered id into a tenant of the same name, then offer to
   // give it a key straight away.
   'register': async el => {
     const name = el.dataset.id;
-    const r = await act('POST', 'clients', { name, note: '' }, `${name} registered — add a key so it can authenticate`);
+    const r = await act('POST', 'tenants', { name, note: '' }, `${name} registered — add a key so it can authenticate`);
     if (r) {
-      S.openClients.add(name);
-      S.clients = await api('GET', 'clients');
+      S.openTenants.add(name);
+      S.tenants = await api('GET', 'tenants');
       render();
       addKeyDialog(name);
     }
@@ -5017,13 +5017,13 @@ const actions = {
   'toggle-keys': el => {
     // A keyless id has no keys to show: its row says why in its own sub-line.
     const name = el.dataset.name;
-    S.openClients.has(name) ? S.openClients.delete(name) : S.openClients.add(name);
+    S.openTenants.has(name) ? S.openTenants.delete(name) : S.openTenants.add(name);
     render();
   },
-  'expand-clients': () => {
+  'expand-tenants': () => {
     const all = identities().filter(r => r.reg);
-    if (all.every(r => S.openClients.has(r.id))) S.openClients.clear();
-    else for (const r of all) S.openClients.add(r.id);
+    if (all.every(r => S.openTenants.has(r.id))) S.openTenants.clear();
+    else for (const r of all) S.openTenants.add(r.id);
     render();
   },
   // The Model policy dialog: mode + rules, opened from the page header.
@@ -5037,16 +5037,16 @@ const actions = {
   'nav-open': () => setNav(true),
   'nav-collapse': () => setRailCollapsed(!document.body.classList.contains('nav-collapsed')),
   'nav-close': () => setNav(false),
-  'edit-client': el => clientDialog(S.clients.find(c => c.name === el.dataset.name)),
-  'toggle-client': el => {
-    const c = S.clients.find(x => x.name === el.dataset.name);
-    return act('PATCH', `clients/${encodeURIComponent(c.name)}`, { disabled: !c.disabled },
+  'edit-tenant': el => tenantDialog(S.tenants.find(c => c.name === el.dataset.name)),
+  'toggle-tenant': el => {
+    const c = S.tenants.find(x => x.name === el.dataset.name);
+    return act('PATCH', `tenants/${encodeURIComponent(c.name)}`, { disabled: !c.disabled },
       c.disabled ? `${c.name} unblocked` : `${c.name} blocked — its keys get 403 and its queue is dropped`);
   },
-  'delete-client': async el => {
+  'delete-tenant': async el => {
     const name = el.dataset.name;
-    if (!await confirmDlg(`Delete ${esc(name)}?`, `The client and all its keys are removed. Requests with those keys fall back to <code>X-User-ID</code>.`, 'Delete')) return;
-    return act('DELETE', `clients/${encodeURIComponent(name)}`, undefined, `Client ${name} deleted`);
+    if (!await confirmDlg(`Delete ${esc(name)}?`, `The tenant and all its keys are removed. Requests with those keys fall back to <code>X-User-ID</code>.`, 'Delete')) return;
+    return act('DELETE', `tenants/${encodeURIComponent(name)}`, undefined, `Tenant ${name} deleted`);
   },
   'add-key': el => addKeyDialog(el.dataset.name),
   'reveal': el => {
@@ -5060,7 +5060,7 @@ const actions = {
   'edit-key': el => keyEditDialog(el.dataset.id),
   'revoke-key': async el => {
     const f = findKey(el.dataset.id);
-    if (!await confirmDlg('Delete key?', `<code>${esc(maskKey(f.key.key))}</code> (${esc(f.key.label || 'no label')}) stops identifying <b>${esc(f.client.name)}</b> immediately. A key cannot be moved to another client — delete it and hand out a new one.`, 'Delete')) return;
+    if (!await confirmDlg('Delete key?', `<code>${esc(maskKey(f.key.key))}</code> (${esc(f.key.label || 'no label')}) stops identifying <b>${esc(f.tenant.name)}</b> immediately. A key cannot be moved to another tenant — delete it and hand out a new one.`, 'Delete')) return;
     return act('DELETE', `keys/${encodeURIComponent(f.key.id)}`, undefined, 'Key deleted');
   },
   'fold-all': () => { S.collapsed.clear(); saveCollapsed(); render(); },
@@ -5227,14 +5227,14 @@ $('#lv-reload').addEventListener('click', () => lvReload().catch(e => toast(e.me
 $('#lv-dl').addEventListener('click', () => lvDownload().catch(e => toast(e.message, false)));
 $('#lv-del').addEventListener('click', () => lvDelete().catch(e => toast(e.message, false)));
 $('#dlg-log').addEventListener('close', lvDeleteDisarm);
-$('#client-filter').addEventListener('change', e => { S.clientFilter = e.target.value; render(); });
-// The Clients page's autopin switch writes the one setting through the same
+$('#tenant-filter').addEventListener('change', e => { S.tenantFilter = e.target.value; render(); });
+// The Tenants page's autopin switch writes the one setting through the same
 // path the Settings form uses; the answer carries the fresh field back.
-$('#client-autopin').addEventListener('change', async e => {
+$('#tenant-autopin').addEventListener('change', async e => {
   const on = e.target.checked;
   try {
     settingsChanged(await api('PUT', 'settings', { set: { label_autopin: on } }));
-    toast(on ? 'Label autopin on: a "<client>:<label>" key enrols itself' : 'Label autopin off');
+    toast(on ? 'Label autopin on: a "<tenant>:<label>" key enrols itself' : 'Label autopin off');
   } catch (err) {
     e.target.checked = !on;
     toast(err.message, false);
@@ -5324,7 +5324,7 @@ $('#dlg-filters').addEventListener('close', e => {
   }
 });
 // Modal interactions: the custom interval and the presets exclude each other,
-// switching identity repopulates the Clients list at once, and the all/none
+// switching identity repopulates the Tenants list at once, and the all/none
 // links tick whole lists.
 {
   const dlg = $('#dlg-filters');
@@ -5345,7 +5345,7 @@ $('#dlg-filters').addEventListener('close', e => {
   });
 }
 $('#f-reset').addEventListener('click', () => {
-  S.filters = { win: '15m', mode: 'client', clients: [], backends: [], models: [] };
+  S.filters = { win: '15m', mode: 'tenant', tenants: [], backends: [], models: [] };
   drawFilters();
 });
 // Cards on a phone, table on a desktop: repaint when the viewport crosses over.
@@ -5407,9 +5407,9 @@ function route() {
     S.formShown = false;  // a deep link draws that tab, even from Settings itself
   }
   page = page.split('/')[0];
-  if (page === 'users') page = 'clients';  // Users merged into Clients
+  if (page === 'clients' || page === 'users') page = 'tenants';  // #clients and Users both open the Tenants page
   if (page === 'models') page = 'backends';  // Models merged into Backends
-  if (page === 'blocked') page = 'clients';  // Blocked merged into Clients as a section
+  if (page === 'blocked') page = 'tenants';  // Blocked merged into Tenants as a section
   // A pasted or edited `#<page>?…` address is a log to open, once the page's own
   // data has arrived (maybeOpenDeepLink runs at the end of every poll).
   deepPending = deepArgs();

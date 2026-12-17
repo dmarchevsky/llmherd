@@ -36,12 +36,12 @@ settings:
                                  # /api/blobs/{digest} keeps its own 1 GiB allowance.
   model_aliases:                 # serve a model under another name (case-insensitive), applied before routing,
     codex-auto-review: Qwen3.8-Flash-Next   # the model policy and metrics; reloaded with the config (default none)
-  ip_identity: true              # requests with no client key and no X-User-ID queue as ip-<address>;
+  ip_identity: true              # requests with no tenant key and no X-User-ID queue as ip-<address>;
                                  # false = they all share "anonymous" (default true)
-  # label_autopin: false         # label autopin: a key no client owns that reads <client>:<label>
-                                 # (an enabled client's name, a colon, a label) becomes that client's
-                                 # key with that label, saved to clients.yaml at once — devices enrol
-                                 # their own labelled keys. On, knowing a client name is the only
+  # label_autopin: false         # label autopin: a key no tenant owns that reads <tenant>:<label>
+                                 # (an enabled tenant's name, a colon, a label) becomes that tenant's
+                                 # key with that label, saved to tenants.yaml at once — devices enrol
+                                 # their own labelled keys. On, knowing a tenant name is the only
                                  # secret; default false
   sticky_routing: prompt         # keep a conversation on the backend that served its previous turn:
                                  # off | header | prompt (default) | identity — see Sticky Routing
@@ -49,9 +49,9 @@ settings:
   sticky_lag: 0                  # extra requests its backend may run vs the emptiest eligible one
                                  # before the conversation moves anyway (default 0)
   sticky_max_entries: 10000      # conversations remembered; the idlest are forgotten (default 10000)
-  client_priority: global        # how far a client's own X-Session-Priority claim reaches:
-                                 # off (operator only) | self (high, within its own client) |
-                                 # global (high and top anywhere). Keyless clients never get a
+  tenant_priority: global        # how far a tenant's own X-Session-Priority claim reaches:
+                                 # off (operator only) | self (high, within its own tenant) |
+                                 # global (high and top anywhere). Keyless tenants never get a
                                  # say, and a pin set in the UI/API always wins (default global)
   detect_backend_slots: true     # use the parallel slots a backend reports (llama.cpp /props total_slots,
                                  # halogen /health slots) as its capacity instead of max_concurrent_per_backend;
@@ -67,7 +67,7 @@ settings:
                                      # journaled records survive a restart (default 24; journal: llmherd-activity.jsonl
                                      # next to the request log — size it for retention the same way)
   history_max_records: 50000       # finished requests kept in memory for the Overview, whatever their age (default)
-  clients_file: clients.yaml   # clients and their API keys, managed from the web UI (default shown)
+  tenants_file: tenants.yaml   # tenants and their API keys, managed from the web UI (default shown)
   models_file: models.yaml     # model filter rules, managed from the web UI (default shown)
   metrics_token: ""            # bearer token for GET /metrics; empty = open (default)
   web_ui:                      # web UI at /ui; off unless a password or hash is set (here or in LLMHERD_UI_PASSWORD)
@@ -90,6 +90,8 @@ models:
 ```
 
 > **Upgrading:** `max_body_bytes` replaces a flat 1 GiB limit that applied to every route. If you push bodies larger than 64 MiB through anything other than `/api/blobs/{digest}`, raise it.
+
+> **Upgrading (client → tenant):** the queue identity is now the *tenant*. In `appconf.yaml`, rename the two settings keys `clients_file` → `tenants_file` and `client_priority` → `tenant_priority` (the old keys are ignored; the proxy logs a warning at startup while they are still in the file). At the default path nothing needs moving: a `clients.yaml` next to `appconf.yaml` is renamed to `tenants.yaml` once, at startup. Prometheus names changed too: `llmherd_client_*` → `llmherd_tenant_*`, the `client` label → `tenant`, and the request outcome `client_gone` → `tenant_gone` — update dashboards and alerts.
 
 **How it's applied:**
 
@@ -162,4 +164,4 @@ curl -X POST http://localhost:11435/v1/systemone \
        "questions": {"refund": {"type": "noul", "instructions": "Is a refund justified?"}}}'
 ```
 
-Related: [scheduling and routing](scheduling.md), [model filtering](web-ui.md#model-filtering), [clients and API keys](web-ui.md#clients-and-api-keys).
+Related: [scheduling and routing](scheduling.md), [model filtering](web-ui.md#model-filtering), [tenants and API keys](web-ui.md#tenants-and-api-keys).

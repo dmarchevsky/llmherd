@@ -17,11 +17,11 @@ The Prometheus surface: how it is exposed and guarded, how labels are bounded, w
 
 ### Requirement: Label caps protect cardinality
 
-The `client` and `model` label values SHALL each keep at most 200 distinct values, later ones collapsing to `other`, and label values SHALL be Prometheus-escaped.
+The `tenant` and `model` label values SHALL each keep at most 200 distinct values, later ones collapsing to `other`, and label values SHALL be Prometheus-escaped.
 
 #### Scenario: Churning identities do not explode the series set
 
-- **WHEN** more than 200 distinct clients report traffic
+- **WHEN** more than 200 distinct tenants report traffic
 - **THEN** the surplus renders under `other` instead of new series
 
 ### Requirement: Token usage is read from every response shape
@@ -35,7 +35,7 @@ Token counts SHALL be taken from OpenAI `usage`, Ollama `prompt_eval_count`/`eva
 
 ### Requirement: Scheduling decisions are observable
 
-The metrics SHALL expose the scheduler's own signals: affinity outcomes (`hit`/`moved`), cache-scheduling actions (`held_back`/`reserved_first`), queue depth and oldest-wait gauges, per-client in-flight and fair-share score, per-backend capacity with its `source` (`detected`/`config`), and per-model concurrency limits.
+The metrics SHALL expose the scheduler's own signals: affinity outcomes (`hit`/`moved`), cache-scheduling actions (`held_back`/`reserved_first`), queue depth and oldest-wait gauges, per-tenant in-flight and fair-share score, per-backend capacity with its `source` (`detected`/`config`), and per-model concurrency limits.
 
 #### Scenario: Sticky routing can be tuned from the numbers
 

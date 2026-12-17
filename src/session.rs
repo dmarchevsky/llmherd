@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::clients::random_hex;
+use crate::tenants::random_hex;
 use crate::lock::LockExt;
 
 /// Name of the session cookie.

@@ -1,10 +1,10 @@
 //! Prometheus metrics at `GET /metrics` (text exposition format 0.0.4).
 //!
 //! Counters and histograms are recorded as requests flow through the proxy;
-//! gauges (queues, backends, clients, model policy) are computed from live
+//! gauges (queues, backends, tenants, model policy) are computed from live
 //! state at scrape time. A small hand-rolled registry rather than a client
 //! crate: the metric set is fixed, and owning the label handling lets us cap
-//! cardinality — `client` and `model` values come from requests, so a client
+//! cardinality — `tenant` and `model` values come from requests, so a caller
 //! inventing ids or model names must not grow the series set without bound.
 
 use std::collections::{BTreeMap, HashSet};
@@ -35,63 +35,63 @@ pub struct HistogramDef {
 
 pub const REQUESTS: CounterDef = CounterDef {
     name: "llmherd_requests_total",
-    help: "Requests by final outcome: ok, client_gone, backend_error, timeout, blocked, hidden_model, queue_full, overloaded.",
-    labels: &["client", "model", "endpoint", "outcome"],
+    help: "Requests by final outcome: ok, tenant_gone, backend_error, timeout, blocked, hidden_model, queue_full, overloaded.",
+    labels: &["tenant", "model", "endpoint", "outcome"],
 };
 pub const BACKEND_RESPONSES: CounterDef = CounterDef {
     name: "llmherd_backend_responses_total",
     help: "HTTP status codes returned by backends.",
-    labels: &["client", "model", "backend", "code"],
+    labels: &["tenant", "model", "backend", "code"],
 };
 pub const TOKENS: CounterDef = CounterDef {
     name: "llmherd_tokens_total",
     help: "Tokens reported by backends in response usage (prompt / completion).",
-    labels: &["client", "model", "backend", "kind"],
+    labels: &["tenant", "model", "backend", "kind"],
 };
 pub const REQUEST_BYTES: CounterDef = CounterDef {
     name: "llmherd_request_bytes_total",
     help: "Request body bytes accepted into the queues.",
-    labels: &["client", "model"],
+    labels: &["tenant", "model"],
 };
 pub const RESPONSE_BYTES: CounterDef = CounterDef {
     name: "llmherd_response_bytes_total",
     help: "Response body bytes streamed back to clients.",
-    labels: &["client", "model", "backend"],
+    labels: &["tenant", "model", "backend"],
 };
 pub const KEY_REQUESTS: CounterDef = CounterDef {
-    name: "llmherd_client_key_requests_total",
-    help: "Requests authenticated by each client API key (id and label, never the key).",
-    labels: &["client", "key_id", "key_label"],
+    name: "llmherd_tenant_key_requests_total",
+    help: "Requests authenticated by each tenant API key (id and label, never the key).",
+    labels: &["tenant", "key_id", "key_label"],
 };
 pub const KEY_TOKENS: CounterDef = CounterDef {
-    name: "llmherd_client_key_tokens_total",
-    help: "Tokens used through each client API key (key label, or id when unlabelled).",
-    labels: &["client", "key", "kind"],
+    name: "llmherd_tenant_key_tokens_total",
+    help: "Tokens used through each tenant API key (key label, or id when unlabelled).",
+    labels: &["tenant", "key", "kind"],
 };
 pub const GEN_SECONDS: CounterDef = CounterDef {
     name: "llmherd_generation_seconds_total",
     help: "Time spent generating (decoding), from backend timings or first token to end. Per-stream speed = rate(generation_tokens_total) / rate(this).",
-    labels: &["client", "model", "backend"],
+    labels: &["tenant", "model", "backend"],
 };
 pub const GEN_TOKENS: CounterDef = CounterDef {
     name: "llmherd_generation_tokens_total",
     help: "Generated tokens of requests whose generation time was measured (pairs with generation_seconds_total).",
-    labels: &["client", "model", "backend"],
+    labels: &["tenant", "model", "backend"],
 };
 pub const PROMPT_SECONDS: CounterDef = CounterDef {
     name: "llmherd_prompt_seconds_total",
     help: "Prompt evaluation (prefill) time reported by backends.",
-    labels: &["client", "model", "backend"],
+    labels: &["tenant", "model", "backend"],
 };
 pub const PROMPT_EVAL_TOKENS: CounterDef = CounterDef {
     name: "llmherd_prompt_eval_tokens_total",
     help: "Prompt tokens evaluated (not served from cache), pairs with prompt_seconds_total.",
-    labels: &["client", "model", "backend"],
+    labels: &["tenant", "model", "backend"],
 };
 pub const CACHE_WASTE_SECONDS: CounterDef = CounterDef {
     name: "llmherd_cache_waste_seconds_total",
     help: "Prefill time lost re-evaluating context a backend already had before it was evicted (estimated; only backends reporting per-request prefill telemetry contribute). Waste share = rate(this) / rate(llmherd_prompt_seconds_total).",
-    labels: &["client", "model", "backend"],
+    labels: &["tenant", "model", "backend"],
 };
 pub const CACHE_WASTE_EVENTS: CounterDef = CounterDef {
     name: "llmherd_cache_waste_events_total",
@@ -143,7 +143,7 @@ pub const LOW_SESSIONS: CounterDef = CounterDef {
 pub const QUEUE_WAIT: HistogramDef = HistogramDef {
     name: "llmherd_queue_wait_seconds",
     help: "Time requests waited in the queue before dispatch.",
-    labels: &["client", "model"],
+    labels: &["tenant", "model"],
     buckets: &[
         0.01, 0.05, 0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0,
     ],
@@ -166,7 +166,7 @@ pub const DURATION: HistogramDef = HistogramDef {
 pub const TTFT: HistogramDef = HistogramDef {
     name: "llmherd_time_to_first_token_seconds",
     help: "Time from dispatch to the first generated token (streams), or the backend's prompt time (non-streamed responses that report it).",
-    labels: &["client", "model", "backend"],
+    labels: &["tenant", "model", "backend"],
     buckets: &[0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 60.0, 120.0],
 };
 pub const GEN_SPEED: HistogramDef = HistogramDef {
@@ -218,9 +218,9 @@ struct Inner {
 }
 
 impl Inner {
-    /// Apply the cardinality cap to `client` and `model` label values.
+    /// Apply the cardinality cap to `tenant` and `model` label values.
     fn cap(&mut self, label: &'static str, value: &str) -> String {
-        if !matches!(label, "client" | "model") {
+        if !matches!(label, "tenant" | "model") {
             return value.to_string();
         }
         let seen = self.seen.entry(label).or_default();
@@ -462,7 +462,7 @@ pub fn render(state: &Arc<AppState>) -> String {
 
     let snap = crate::snapshot::capture(state, 0);
     let policy = state.model_policy();
-    let clients = state.clients.lock_or_recover().list();
+    let tenants = state.tenants.lock_or_recover().list();
     let fair: Vec<(String, f64)> = {
         let now = std::time::Instant::now();
         state
@@ -474,16 +474,16 @@ pub fn render(state: &Arc<AppState>) -> String {
     };
     let b = |v: bool| if v { "true" } else { "false" }.to_string();
 
-    // Waiting requests by client and model. Copied out under the queues lock,
+    // Waiting requests by tenant and model. Copied out under the queues lock,
     // labelled afterwards (that takes the backends lock).
     let waiting: Vec<(String, Option<String>, f64)> = state
         .queues
         .lock_or_recover()
         .iter()
-        .flat_map(|(client, q)| {
+        .flat_map(|(tenant, q)| {
             q.iter().map(move |t| {
                 (
-                    client.clone(),
+                    tenant.clone(),
                     t.requested_model.clone(),
                     t.queued_at.elapsed().as_secs_f64(),
                 )
@@ -493,9 +493,9 @@ pub fn render(state: &Arc<AppState>) -> String {
     let mut queued: BTreeMap<Vec<String>, (f64, f64)> = BTreeMap::new();
     {
         let backends = state.backends.lock_or_recover();
-        for (client, model, age) in waiting {
+        for (tenant, model, age) in waiting {
             let model = crate::dispatcher::model_label_in(&backends, model.as_deref());
-            let e = queued.entry(vec![client, model]).or_insert((0.0, 0.0));
+            let e = queued.entry(vec![tenant, model]).or_insert((0.0, 0.0));
             e.0 += 1.0;
             e.1 = e.1.max(age);
         }
@@ -503,22 +503,22 @@ pub fn render(state: &Arc<AppState>) -> String {
     gauge(
         &mut out,
         "llmherd_queue_depth",
-        "Requests waiting in the queue, by client and model.",
-        &["client", "model"],
+        "Requests waiting in the queue, by tenant and model.",
+        &["tenant", "model"],
         queued.iter().map(|(k, v)| (k.clone(), v.0)).collect(),
     );
     gauge(
         &mut out,
         "llmherd_queue_oldest_seconds",
-        "How long the oldest waiting request has been queued, by client and model.",
-        &["client", "model"],
+        "How long the oldest waiting request has been queued, by tenant and model.",
+        &["tenant", "model"],
         queued.iter().map(|(k, v)| (k.clone(), v.1)).collect(),
     );
     gauge(
         &mut out,
         "llmherd_requests_in_flight",
-        "Requests being served for each client.",
-        &["client"],
+        "Requests being served for each tenant.",
+        &["tenant"],
         snap.users
             .iter()
             .map(|u| (vec![u.id.clone()], u.processing as f64))
@@ -536,7 +536,7 @@ pub fn render(state: &Arc<AppState>) -> String {
     let mut active: BTreeMap<Vec<String>, Active> = BTreeMap::new();
     for r in state.runs.list() {
         let e = active
-            .entry(vec![r.client, r.key, r.model, r.backend])
+            .entry(vec![r.tenant, r.key, r.model, r.backend])
             .or_default();
         e.n += 1.0;
         e.oldest = e.oldest.max(r.started.elapsed().as_secs_f64());
@@ -546,7 +546,7 @@ pub fn render(state: &Arc<AppState>) -> String {
             None => e.prefilling += 1.0,
         }
     }
-    let labels = ["client", "key", "model", "backend"];
+    let labels = ["tenant", "key", "model", "backend"];
     gauge(
         &mut out,
         "llmherd_active_requests",
@@ -722,9 +722,9 @@ pub fn render(state: &Arc<AppState>) -> String {
         loaded,
     );
 
-    // client_info: registered clients (even idle) plus active unregistered ids.
-    let registered: HashSet<&str> = clients.iter().map(|c| c.name.as_str()).collect();
-    let mut info: Vec<(Vec<String>, f64)> = clients
+    // tenant_info: registered tenants (even idle) plus active unregistered ids.
+    let registered: HashSet<&str> = tenants.iter().map(|c| c.name.as_str()).collect();
+    let mut info: Vec<(Vec<String>, f64)> = tenants
         .iter()
         .map(|c| {
             (
@@ -754,28 +754,28 @@ pub fn render(state: &Arc<AppState>) -> String {
     }
     gauge(
         &mut out,
-        "llmherd_client_info",
-        "Always 1; labels describe each client (join on client).",
-        &["client", "registered", "disabled"],
+        "llmherd_tenant_info",
+        "Always 1; labels describe each tenant (join on tenant).",
+        &["tenant", "registered", "disabled"],
         info,
     );
     let mut fair = fair;
     fair.sort_by(|a, b| a.0.cmp(&b.0));
     gauge(
         &mut out,
-        "llmherd_client_fair_share_score",
+        "llmherd_tenant_fair_share_score",
         "Scheduler fair-share score (recent dispatched load, half-life 5 min).",
-        &["client"],
+        &["tenant"],
         fair.into_iter().map(|(u, v)| (vec![u], v)).collect(),
     );
-    let disabled = clients.iter().filter(|c| c.disabled).count();
+    let disabled = tenants.iter().filter(|c| c.disabled).count();
     gauge(
         &mut out,
-        "llmherd_clients",
-        "Clients by state.",
+        "llmherd_tenants",
+        "Tenants by state.",
         &["state"],
         vec![
-            (vec!["registered".into()], clients.len() as f64),
+            (vec!["registered".into()], tenants.len() as f64),
             (vec!["disabled".into()], disabled as f64),
             (
                 vec!["unregistered_active".into()],
@@ -785,7 +785,7 @@ pub fn render(state: &Arc<AppState>) -> String {
     );
     let blocked_ids = snap
         .blocked_users
-        .difference(&snap.disabled_clients)
+        .difference(&snap.disabled_tenants)
         .count();
     gauge(
         &mut out,
@@ -1011,8 +1011,8 @@ pub fn parse_finish(tail: &[u8]) -> Option<Finish> {
 /// One request being served right now.
 #[derive(Clone, Debug)]
 pub struct Run {
-    pub client: String,
-    /// API key label (or id); `none` for requests without a client key.
+    pub tenant: String,
+    /// API key label (or id); `none` for requests without a tenant key.
     pub key: String,
     pub model: String,
     pub backend: String,
@@ -1055,7 +1055,7 @@ pub struct Runs {
 
 impl Runs {
     /// Register a run; it is removed when the returned guard drops, so every
-    /// exit path (finished, client gone, backend error, panic) clears it.
+    /// exit path (finished, tenant gone, backend error, panic) clears it.
     ///
     /// Eleven arguments is a lot, and they are all one thing: the labels the run
     /// is published under. Bundling them would mean the caller building a struct
@@ -1064,7 +1064,7 @@ impl Runs {
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         &self,
-        client: &str,
+        tenant: &str,
         key: &str,
         model: &str,
         backend: &str,
@@ -1080,7 +1080,7 @@ impl Runs {
         self.inner.lock_or_recover().insert(
             id,
             Run {
-                client: client.to_string(),
+                tenant: tenant.to_string(),
                 key: key.to_string(),
                 model: model.to_string(),
                 backend: backend.to_string(),
@@ -1208,7 +1208,7 @@ mod tests {
         m.render_recorded(&mut out);
         assert!(out.contains("# TYPE llmherd_requests_total counter"));
         assert!(out.contains(
-            "llmherd_requests_total{client=\"alice\",model=\"llama3\",endpoint=\"/api/chat\",outcome=\"ok\"} 3"
+            "llmherd_requests_total{tenant=\"alice\",model=\"llama3\",endpoint=\"/api/chat\",outcome=\"ok\"} 3"
         ));
         assert!(out.contains("llmherd_time_to_first_byte_seconds_bucket{model=\"llama3\",backend=\"a:1\",le=\"0.05\"} 0"));
         assert!(out.contains("llmherd_time_to_first_byte_seconds_bucket{model=\"llama3\",backend=\"a:1\",le=\"0.1\"} 1"));
@@ -1231,7 +1231,7 @@ mod tests {
         let mut out = String::new();
         m.render_recorded(&mut out);
         assert!(out.contains(
-            r#"llmherd_tokens_total{client="dm",model="qwen",backend="b:1",kind="completion"} 0"#
+            r#"llmherd_tokens_total{tenant="dm",model="qwen",backend="b:1",kind="completion"} 0"#
         ));
         assert!(
             out.contains(
@@ -1279,23 +1279,23 @@ mod tests {
         m.inc(&REQUEST_BYTES, &["we\"ird\\id\n", "m"], 5.0);
         let mut out = String::new();
         m.render_recorded(&mut out);
-        assert!(out.contains(r#"client="we\"ird\\id\n""#), "{out}");
+        assert!(out.contains(r#"tenant="we\"ird\\id\n""#), "{out}");
     }
 
     #[test]
-    fn client_and_model_labels_are_capped() {
+    fn tenant_and_model_labels_are_capped() {
         let m = Metrics::new();
         for i in 0..MAX_LABEL_VALUES + 5 {
             m.inc(&REQUEST_BYTES, &[&format!("c{i}"), "m"], 1.0);
         }
         let mut out = String::new();
         m.render_recorded(&mut out);
-        assert!(out.contains("llmherd_request_bytes_total{client=\"other\",model=\"m\"} 5"));
+        assert!(out.contains("llmherd_request_bytes_total{tenant=\"other\",model=\"m\"} 5"));
         // A value seen before the cap keeps its own series.
         m.inc(&REQUEST_BYTES, &["c0", "m"], 1.0);
         let mut out = String::new();
         m.render_recorded(&mut out);
-        assert!(out.contains("llmherd_request_bytes_total{client=\"c0\",model=\"m\"} 2"));
+        assert!(out.contains("llmherd_request_bytes_total{tenant=\"c0\",model=\"m\"} 2"));
     }
 
     #[test]
@@ -1352,7 +1352,7 @@ mod tests {
         let mut out = String::new();
         m.render_recorded(&mut out);
         assert!(out.contains(
-            "llmherd_cache_waste_seconds_total{client=\"alice\",model=\"llama3\",backend=\"b:1\"} 42.5"
+            "llmherd_cache_waste_seconds_total{tenant=\"alice\",model=\"llama3\",backend=\"b:1\"} 42.5"
         ));
         assert!(out.contains("llmherd_cache_waste_events_total{backend=\"b:1\"} 1"));
     }

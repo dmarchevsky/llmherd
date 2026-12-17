@@ -3,7 +3,7 @@
  * set by the `data-color-mode="auto"` attributes on <html>) carry every
  * neutral: --bgColor-*, --fgColor-*, --borderColor-* and the shadow scale,
  * flipping with the OS theme. Below them sit the app's own hues — the queue stages, VIP,
- * priority and the client identity swatches. Primer has no token for their
+ * priority and the tenant identity swatches. Primer has no token for their
  * meaning, so they stay private and keep their light and dark values through
  * light-dark().
  */
@@ -26,14 +26,14 @@
   --decode: light-dark(#1baf7a, #199e70);
   /* A client's context-compaction request. Every status hue is taken (blue
      waiting, amber prefill, teal decode, red error, violet/berry priority) and
-     so are the eight client identity hues, so this one is deliberately neutral
+     so are the eight tenant identity hues, so this one is deliberately neutral
      graphite and carries its meaning as a stripe pattern, not as a hue. */
   --compact: light-dark(#5b6478, #939cb0);
   --compact-soft: light-dark(#eceef2, #262c38);
   --vip: light-dark(#8a3ffc, #b48cff);
   --vip-soft: light-dark(#f1e8ff, #261b3d);
   /* The priority levels. Deliberately different hues and neither a stage
-     colour (blue waiting, amber prefill, teal decode, red error) nor a client
+     colour (blue waiting, amber prefill, teal decode, red error) nor a tenant
      swatch: violet for `top`, berry for `high`, slate for `low` (recessive on
      purpose — scheduled work), grey for "no priority yet". */
   --pri-top: light-dark(#7c3aed, #b48cff);
@@ -44,7 +44,7 @@
   --nav-bg: light-dark(#161a22, #0b0d12);
   --nav-text: #c3c9d4;
   --nav-active: #ffffff;
-  /* Client colours on the Overview (names are always printed beside them).
+  /* Tenant colours on the Overview (names are always printed beside them).
      Deliberately avoids every status hue in use — accent blue (waiting),
      --warn amber (prefill), the --decode teal, --bad red (error) and --vip
      violet — so an identity swatch can never be misread as a stage. */
@@ -293,7 +293,7 @@ tr.selected > td { background: var(--accent-soft); }
 
 /* Backends */
 .bk-row { cursor: pointer; }
-/* The open backend row runs into its model band, the way an open client row
+/* The open backend row runs into its model band, the way an open tenant row
    runs into its key band. */
 .bk-row.open > td { border-bottom: none; }
 .caret { display: inline-block; width: 16px; color: var(--fgColor-disabled); }
@@ -304,11 +304,11 @@ tr.selected > td { background: var(--accent-soft); }
 .spin { width: 10px; height: 10px; border: 2px solid var(--warn); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* Clients */
+/* Tenants */
 .split { display: grid; grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); gap: 18px; align-items: start; }
-.client-name { font-weight: 600; }
-.client-sub { color: var(--fgColor-muted); font-size: 12px; }
-/* The second level of a parent row: a client's keys, a backend's models.
+.tenant-name { font-weight: 600; }
+.tenant-sub { color: var(--fgColor-muted); font-size: 12px; }
+/* The second level of a parent row: a tenant's keys, a backend's models.
    One band under the parent, indented under its caret. */
 tr.key-row > td { background: var(--bgColor-muted); padding-top: 7px; padding-bottom: 7px; }
 tr.key-row > td.keycell { padding-left: 30px; }
@@ -318,19 +318,19 @@ tr.key-row > td.keycell { padding-left: 30px; }
 .key-row.is-hidden .name { text-decoration: line-through; }
 /* A switch beside buttons sits on their middle line, not on the text baseline. */
 .btn-group .switch { align-self: center; }
-/* The open client row runs into its key band instead of sitting above it. */
-#client-list tr.clickable.open > td { border-bottom: none; }
-/* A client row carries seven controls: on a narrow page they wrap onto a
+/* The open tenant row runs into its key band instead of sitting above it. */
+#tenant-list tr.clickable.open > td { border-bottom: none; }
+/* A tenant row carries seven controls: on a narrow page they wrap onto a
    second line inside the cell instead of pushing the table off screen. */
-#client-list td.actions { white-space: normal; }
-#client-list td.actions .btn-group { flex-wrap: wrap; justify-content: flex-end; }
+#tenant-list td.actions { white-space: normal; }
+#tenant-list td.actions .btn-group { flex-wrap: wrap; justify-content: flex-end; }
 .keyval { font-family: var(--mono); font-size: 12.5px; background: var(--bgColor-muted); border: 1px solid var(--borderColor-default); border-radius: 6px; padding: 2px 8px; word-break: break-all; }
 .keycell { max-width: 340px; }
 .nowrap { white-space: nowrap; }
 .tscroll { overflow-x: auto; }
 .section-h { display: flex; align-items: center; justify-content: space-between; margin: 6px 0 8px; }
 .section-h h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--fgColor-muted); }
-/* The Blocked section under the client list: same head as the Models rule
+/* The Blocked section under the tenant list: same head as the Models rule
    sections, spaced apart from the list Box above it. */
 .blocked-h { margin-top: 18px; }
 
@@ -356,7 +356,7 @@ tr.key-row > td.keycell { padding-left: 30px; }
   background: var(--warn-soft); color: var(--warn); border: 1px solid transparent;
 }
 .capnote code { font-family: var(--mono); font-size: 12px; }
-/* The session a grouped Logs row belongs to, next to its client. */
+/* The session a grouped Logs row belongs to, next to its tenant. */
 .logs .sess { margin-left: 5px; font: 600 11px var(--mono); color: var(--accent);
   background: var(--accent-soft); border-radius: 8px; padding: 1px 6px; white-space: nowrap; }
 .logs td { font-size: 13px; }
@@ -590,29 +590,29 @@ pre.content {
   .Box td:first-child, .bx-pad table td:first-child {
     text-align: left; font-weight: 600; padding-bottom: 4px;
   }
-  .client-sub { font-weight: 400; }
-  /* Level 2 bands (a client's keys, a backend's models): a nested card under
+  .tenant-sub { font-weight: 400; }
+  /* Level 2 bands (a tenant's keys, a backend's models): a nested card under
      its parent row, one band not a box per cell. */
-  #client-list tr.key-row, #backends tr.key-row {
+  #tenant-list tr.key-row, #backends tr.key-row {
     background: var(--bgColor-muted); border: 1px solid var(--borderColor-default);
     border-radius: 10px; margin: 0 6px 10px; padding: 10px 12px; }
-  #client-list tr.key-row > td, #backends tr.key-row > td { background: none; border: none; padding: 0; text-align: left; }
-  #client-list tr.key-row > td.keycell, #backends tr.key-row > td.keycell { padding-bottom: 6px; }
-  #client-list tr.key-row .keyval, #backends tr.key-row .keyval { background: none; border: none; padding: 0; }
-  #client-list td.actions { padding-top: 8px; }
-  #client-list td.actions .btn-sm { padding: 3px 6px; font-size: 11.5px; }
-  #client-list td.actions .btn-group { gap: 4px; }
+  #tenant-list tr.key-row > td, #backends tr.key-row > td { background: none; border: none; padding: 0; text-align: left; }
+  #tenant-list tr.key-row > td.keycell, #backends tr.key-row > td.keycell { padding-bottom: 6px; }
+  #tenant-list tr.key-row .keyval, #backends tr.key-row .keyval { background: none; border: none; padding: 0; }
+  #tenant-list td.actions { padding-top: 8px; }
+  #tenant-list td.actions .btn-sm { padding: 3px 6px; font-size: 11.5px; }
+  #tenant-list td.actions .btn-group { gap: 4px; }
   #backends td.actions .btn-sm { padding: 3px 6px; font-size: 11.5px; }
 
   /* Overview summaries: fields flow inline under the title. */
   #page-overview .Box table:not(.logs) tr:not(:has(> th)),
-  #client-list table tr:not(:has(> th)) {
+  #tenant-list table tr:not(:has(> th)) {
     display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px;
   }
-  #page-overview .Box table:not(.logs) td, #client-list table td { width: auto; }
-  #page-overview .Box table:not(.logs) td:first-child, #client-list table td:first-child { flex-basis: 100%; }
+  #page-overview .Box table:not(.logs) td, #tenant-list table td { width: auto; }
+  #page-overview .Box table:not(.logs) td:first-child, #tenant-list table td:first-child { flex-basis: 100%; }
   #page-overview .Box table:not(.logs) td[data-label]::before,
-  #client-list table td[data-label]::before { float: none; margin-right: 5px; }
+  #tenant-list table td[data-label]::before { float: none; margin-right: 5px; }
   .Box td.actions, .bx-pad table td.actions { text-align: left; padding-top: 8px; white-space: normal; }
   /* Row highlights paint the whole card, not one cell; touch screens get
      no sticky hover. */
@@ -642,13 +642,13 @@ pre.content {
   .Box table.logs.conv td:nth-child(5) { color: var(--fgColor-default); }
 }
 
-/* Clients page: filter + action row, three-column Blocked page. */
+/* Tenants page: filter + action row, three-column Blocked page. */
 .page-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .page-tools .seg { margin: 0; }
 .note { color: var(--fgColor-muted); background: var(--bgColor-muted); border: 1px solid var(--borderColor-default); border-radius: 8px; padding: 12px 14px; margin: 0; }
 .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-bottom: 18px; }
 .grid3 > .Box { margin-bottom: 0; }
-.client-name .badge { margin-left: 4px; }
+.tenant-name .badge { margin-left: 4px; }
 @media (max-width: 1100px) { .grid3 { grid-template-columns: 1fr; gap: 12px; } }
 @media (max-width: 720px) {
   .page-tools { width: 100%; justify-content: space-between; }
@@ -657,7 +657,7 @@ pre.content {
   .set-tabs { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
   .set-tabs label { flex: 0 0 auto; }
 }
-.client-name .mono { font-size: 13px; }
+.tenant-name .mono { font-size: 13px; }
 
 /* --- Model policy --- */
 .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
@@ -764,7 +764,7 @@ pre.content {
 .legend .sw { margin-right: 5px; }
 /* The stage key squares: a stage chip is square on purpose (a rounded end blurs
    where a stage stops), so its swatch is square too — identity swatches keep
-   the round shape that means “this is a client”. */
+   the round shape that means “this is a tenant”. */
 .legend .sw.w, .legend .sw.p, .legend .sw.g, .legend .sw.e, .legend .sw.c { border-radius: 0; }
 .legend .sw.w { background: var(--accent-soft); border: 1px solid var(--accent); }
 .legend .sw.p { background: var(--warn); }
@@ -892,7 +892,7 @@ tr.is-off td { color: var(--fgColor-muted); }
 /* One chip per stage, as wide as that stage ran. The floor keeps a 0.2s wait
    readable next to a 40s decode; the exact number is in the tooltip. Square on
    purpose: a rounded end blurs where a stage stops. Colour means the stage and
-   nothing else — the swatch by the client name is where identity lives, so every
+   nothing else — the swatch by the tenant name is where identity lives, so every
    chip matches the legend. */
 .tl-track .sg.w { background: var(--accent-soft); border: 1px solid var(--accent); }
 .tl-track .sg.p { background: var(--warn); }
@@ -928,8 +928,8 @@ tr.is-off td { color: var(--fgColor-muted); }
 .det-h .sum i { font-style: normal; min-width: 52px; text-align: right; }
 .det-h .sum i:nth-child(2) { min-width: 66px; }
 .det-h .sum i:last-child { min-width: 0; }
-/* The lines of a running request wash in the conversation's own client colour
-   (the graph stays clean: there, the client wash means hover). */
+/* The lines of a running request wash in the conversation's own tenant colour
+   (the graph stays clean: there, the tenant wash means hover). */
 #ov-now .det-row.live { background: color-mix(in srgb, var(--c, var(--accent)) 16%, transparent); border-radius: 4px; }
 /* Details: every stage is its own event line with its
    own timestamp, threaded down the left by the session colour. */
@@ -978,8 +978,8 @@ tr.is-off td { color: var(--fgColor-muted); }
   .tl-grp { gap: 6px; }
 }
 /* A timeline row is clickable: it focuses that conversation in the list below.
-   Hovering the lane or its label lights the whole row in the client's colour —
-   in the graph a client wash always means "under the mouse", never "live". */
+   Hovering the lane or its label lights the whole row in the tenant's colour —
+   in the graph a tenant wash always means "under the mouse", never "live". */
 .tl-row { cursor: pointer; }
 .tl-row:hover { background: color-mix(in srgb, var(--c, var(--accent)) 12%, transparent);
   outline: 1px dashed color-mix(in srgb, var(--c, var(--accent)) 50%, transparent);

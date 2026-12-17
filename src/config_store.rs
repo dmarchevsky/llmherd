@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::clients::write_store_atomic;
+use crate::tenants::write_store_atomic;
 use crate::config::AppConfig;
 
 /// Write `cfg` to `path`, keeping the current file as the backup first.
