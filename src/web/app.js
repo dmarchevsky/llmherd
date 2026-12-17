@@ -24,6 +24,9 @@ const US_GROUP_LABEL = {
   day: { what: 'day', head: 'Day', panel: 'Days' },
 };
 const usDateOk = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+// The calendar periods the Filters dialog offers beside the rolling presets.
+// Declared here because `S` reads them through storedFilters() below.
+const FCALENDAR = ['week', 'month', 'all'];
 
 const S = {
   page: 'overview',
@@ -68,14 +71,27 @@ const S = {
   online: true,
 };
 
+/** A stored epoch-ms end; anything that is not a positive number is no end. */
+const msEnd = v => { const n = +v; return v !== null && v !== '' && Number.isFinite(n) && n > 0 ? Math.floor(n) : null; };
+
 /** The filter modal's selection from the last visit (per browser); the old
- *  per-window and per-client storage keys fold into it. */
+ *  per-window and per-client storage keys fold into it. `win` is a rolling
+ *  preset (`5m`…`48h`, or a typed `90m`), a calendar period (`week`, `month`,
+ *  `all`) or `custom`, which carries `from`/`to` epoch ms. */
 function storedFilters() {
-  const d = { win: '15m', mode: 'client', clients: [], backends: [], models: [], priority: [] };
+  const d = { win: '15m', mode: 'client', clients: [], backends: [], models: [], priority: [], from: null, to: null };
   try {
     const j = JSON.parse(localStorage.getItem('omq.filters') || 'null');
     if (j && typeof j === 'object') {
-      return { ...d, ...j, clients: [...(j.clients || [])], backends: [...(j.backends || [])], models: [...(j.models || [])], priority: [...(j.priority || [])] };
+      const s = { ...d, ...j, clients: [...(j.clients || [])], backends: [...(j.backends || [])], models: [...(j.models || [])], priority: [...(j.priority || [])] };
+      if (!FCALENDAR.includes(s.win) && s.win !== 'custom' && !/^\d+(m|h)$/.test(s.win || '')) s.win = '15m';
+      s.from = msEnd(j.from);
+      s.to = msEnd(j.to);
+      // A custom window missing an end, or running backwards, asks for nothing
+      // and would label the dashboard with a range nobody picked: it falls back
+      // to the default window, exactly as a torn stored Usage range does.
+      if (s.win === 'custom' && (!s.from || !s.to || s.to <= s.from)) { s.win = '15m'; s.from = s.to = null; }
+      return s;
     }
     const w = localStorage.getItem('omq.window');
     const c = localStorage.getItem('omq.client');
@@ -505,10 +521,45 @@ const saveFilters = () => {
   try { localStorage.setItem('omq.filters', JSON.stringify(S.filters)); } catch { /* storage blocked */ }
 };
 
-/** `90m` -> `90 min`, `6h` -> `6 h` — for headers and empty-state labels. */
+/** `90m` -> `90 min`, `6h` -> `6 h`, a calendar period its name, a custom
+ *  interval its ends — for headers, chips and empty-state labels. */
 function winLabel(w) {
   const m = /^(\d+)(m|h)$/.exec(w);
-  return m ? `${m[1]} ${m[2] === 'm' ? 'min' : 'h'}` : '15 min';
+  if (m) return `${m[1]} ${m[2] === 'm' ? 'min' : 'h'}`;
+  if (w === 'week') return 'This week';
+  if (w === 'month') return 'This month';
+  if (w === 'all') return 'All time';
+  if (w === 'custom') return spanLabel(S.filters.from, S.filters.to);
+  return '15 min';
+}
+
+/** A fixed interval in words: `Aug 2 14:00 – 16:00`, the second date named once
+ *  the span crosses a local midnight. Torn ends read as the default window. */
+function spanLabel(from, to) {
+  if (!msEnd(from) || !msEnd(to) || to <= from) return '15 min';
+  const t = ms => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const d = ms => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const crossesDay = new Date(from).toDateString() !== new Date(to).toDateString();
+  return `${d(from)} ${t(from)} – ${crossesDay ? `${d(to)} ` : ''}${t(to)}`;
+}
+
+/** The active window phrased for the "when" slot of a sentence: `in the last
+ *  15 min`, `this week`, `ever`, or a custom span. A custom label quotes the
+ *  window the server actually answered (`from_ms`/`to_ms`), so a range clamped
+ *  to retention or the 24 h cap names what it drew. */
+function winWhen() {
+  const f = S.filters;
+  if (f.win === 'week') return 'this week';
+  if (f.win === 'month') return 'this month';
+  if (f.win === 'all') return 'ever';
+  if (f.win === 'custom') {
+    const ov = S.overview;
+    const sp = msEnd(ov?.from_ms) && msEnd(ov?.to_ms)
+      ? { from: ov.from_ms, to: ov.to_ms }
+      : scopeSpan();
+    return `in ${spanLabel(sp.from, sp.to)}`;
+  }
+  return `in the last ${winLabel(f.win)}`;
 }
 
 /** Any deviation from the defaults — the Filters button dots itself on it. */
@@ -536,6 +587,20 @@ const prioSel = p => !S.filters.priority.length || S.filters.priority.includes(p
 /** The filter window in milliseconds — the Logs list applies the same window
  *  the Overview panels send to the server, so one control scopes both. */
 const winMs = w => { const m = /^(\d+)(m|h)$/.exec(w || ''); return m ? +m[1] * (m[2] === 'm' ? 6e4 : 36e5) : 9e5; };
+/** The chosen window resolved to one fixed `{ from, to }` in epoch ms, `to`
+ *  never in the future. Rolling presets slide with the poll tick; `week` and
+ *  `month` start at local Monday / first-of-month 00:00; `all` starts at 0; a
+ *  custom interval keeps the picked ends (a future end clamps to now). */
+function scopeSpan() {
+  const f = S.filters, now = Math.floor(nowish()), d = new Date(now);
+  if (FCALENDAR.includes(f.win) || f.win === 'custom') {
+    if (f.win === 'week') return { from: +new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)), to: now };
+    if (f.win === 'month') return { from: +new Date(d.getFullYear(), d.getMonth(), 1), to: now };
+    if (f.win === 'all') return { from: 0, to: now };
+    if (msEnd(f.from) && msEnd(f.to) && f.to > f.from) return { from: f.from, to: Math.min(f.to, now) };
+  }
+  return { from: now - winMs(f.win), to: now };
+}
 /** Does this log round sit inside the Overview scope? A round's identity is the
  *  side that carries it (IN wins). A captured row knows no API-key label and no
  *  priority, so the two axes a log cannot answer for are not applied here: a
