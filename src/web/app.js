@@ -1512,9 +1512,8 @@ function renderBackends(st) {
         const isHidden = hiddenHere.has(m);
         const ctx = b.loaded_ctx?.[m];
         return `<tr class="key-row${isHidden ? ' is-hidden' : ''}">
-          <td class="keycell" colspan="${cols - 1}"><span class="mono name" title="${esc(m)}">${esc(m)}</span>
-            ${isLoaded ? `<span class="Label Label--success">loaded${ctx ? ` · ${Math.round(ctx / 1024)}k ctx` : ''}</span>` : ''}
-            ${isHidden ? '<span class="Label Label--danger">hidden</span>' : ''}</td>
+          <td class="keycell" colspan="${cols - 1}"><span class="mono name" title="${esc(m)}${isHidden ? ' — hidden on this backend' : ''}">${esc(m)}</span>
+            ${isLoaded ? `<span class="Label Label--success">loaded${ctx ? ` · ${Math.round(ctx / 1024)}k ctx` : ''}</span>` : ''}</td>
           <td class="actions"><span class="btn-group">
             <label class="switch" title="${isHidden ? 'Hidden on this backend — serve it again' : 'Served on this backend — hide it here'}">
               <input type="checkbox" data-serve data-idx="${b.idx}" data-url="${esc(b.url)}" data-model="${esc(m)}" ${isHidden ? '' : 'checked'}><span></span></label>
@@ -4633,7 +4632,10 @@ async function backendDialog(existing) {
   $('[data-submit]', dlg).textContent = existing ? 'Save' : 'Add backend';
   $('[data-only="edit"]', dlg).style.display = existing ? '' : 'none';
   $('[data-only="token-set"]', dlg).style.display = existing?.token_set ? '' : 'none';
+  // The URL identifies the backend and cannot change; in an edit it reads as
+  // plain text, so it is not mistaken for a field you can fix here.
   form.url.readOnly = !!existing;
+  form.url.classList.toggle('as-text', !!existing);
   form.token.placeholder = existing?.token_set ? 'unchanged — type to replace' : 'optional';
   if (existing) {
     form.url.value = existing.url;
@@ -5277,6 +5279,22 @@ $('#f-reset').addEventListener('click', () => {
 });
 // Cards on a phone, table on a desktop: repaint when the viewport crosses over.
 matchMedia('(max-width: 720px)').addEventListener('change', () => render());
+// Enter inside a dialog submits through the dialog's own primary button:
+// the browser's implicit submit would reach the first submit button in the
+// form, and forms list Cancel first. A field that validates blocks the click
+// exactly as it would block a real press.
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.isComposing) return;
+  const t = e.target;
+  if (!t.closest || t.matches('textarea, button, a, select, input[type=checkbox], input[type=radio]')) return;
+  const form = t.closest('form');
+  if (!form || !form.closest('dialog[open]')) return;
+  const btn = form.querySelector('[data-submit]')
+    || [...form.querySelectorAll('.dlg-actions .btn-primary, .dlg-actions .danger')].pop();
+  if (!btn) return;
+  e.preventDefault();
+  btn.click();
+});
 // A model row's switch: serve or hide that model on its own backend. Off writes
 // an exact-name hide rule scoped to the backend; on removes exactly that rule,
 // so a glob rule still keeps the row hidden. A write that fails — or a click a

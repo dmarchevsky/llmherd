@@ -201,7 +201,6 @@ tr:last-child > td { border-bottom: none; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.actions { text-align: right; white-space: nowrap; }
 tr.clickable { cursor: pointer; }
-tr.clickable:hover > td { background: var(--bgColor-muted); }
 tr.selected > td { background: var(--accent-soft); }
 .bx-pad table td:first-child, .bx-pad table th:first-child { padding-left: 0; }
 .bx-pad table td:last-child, .bx-pad table th:last-child { padding-right: 0; }
@@ -293,8 +292,7 @@ tr.selected > td { background: var(--accent-soft); }
 .linkbtn { background: none; border: none; color: var(--accent); cursor: pointer; font: inherit; padding: 0; }
 
 /* Backends */
-.bk-row > td { cursor: pointer; }
-.bk-row:hover > td { background: var(--bgColor-muted); }
+.bk-row { cursor: pointer; }
 /* The open backend row runs into its model band, the way an open client row
    runs into its key band. */
 .bk-row.open > td { border-bottom: none; }
@@ -312,7 +310,7 @@ tr.selected > td { background: var(--accent-soft); }
 .client-sub { color: var(--fgColor-muted); font-size: 12px; }
 /* The second level of a parent row: a client's keys, a backend's models.
    One band under the parent, indented under its caret. */
-tr.key-row > td { background: var(--bgColor-muted); padding-top: 7px; padding-bottom: 7px; }
+tr.key-row > td { padding-top: 7px; padding-bottom: 7px; }
 tr.key-row > td.keycell { padding-left: 30px; }
 .key-row .keyval { background: var(--bgColor-default); }
 /* A hidden model: the row dims and its name is struck through. */
@@ -341,6 +339,9 @@ tr.key-row > td.keycell { padding-left: 30px; }
 /* Text inputs, selects and textareas are Primer controls (.form-control,
    .form-select from vendor/primer.css); only widths and density stay here. */
 .form-control::placeholder { color: var(--fgColor-disabled); }
+/* A value that is shown, not edited (a backend's URL in Edit): the field's
+   text without the editable box around it. */
+.form-control.as-text { border-color: transparent; background: transparent; padding-left: 2px; }
 #log-filter { width: 300px; }
 /* The group switch shares the toolbar row with the filter box, the select and
    Pause, so it drops the margin that spaces a standalone switch and matches
@@ -615,7 +616,7 @@ pre.content {
   .Box td.actions, .bx-pad table td.actions { text-align: left; padding-top: 8px; white-space: normal; }
   /* Row highlights paint the whole card, not one cell; touch screens get
      no sticky hover. */
-  tr.clickable:hover > td, .bk-row:hover > td, tr.selected > td { background: none; }
+  tr.selected > td { background: none; }
   tr.selected { background: var(--accent-soft); }
   .btn-group { flex-wrap: wrap; }
   .trunc { max-width: none; white-space: normal; }

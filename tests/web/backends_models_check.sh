@@ -47,7 +47,7 @@ case "$chrome" in
 esac
 
 out=$("$chrome" $headless --no-sandbox --disable-gpu --enable-logging=stderr \
-  --virtual-time-budget=20000 --window-size=1280,800 --user-data-dir="$tmp/ud" \
+  --virtual-time-budget=21000 --window-size=1280,800 --user-data-dir="$tmp/ud" \
   --screenshot="$tmp/backends.png" "file://$tmp/index.html?demo=1" 2>&1)
 printf '%s\n' "$out" | grep -E 'ASSERT ' || true
 if printf '%s\n' "$out" | grep -q 'ASSERT FAIL models-fold-'; then

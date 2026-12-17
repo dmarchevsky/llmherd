@@ -1,7 +1,7 @@
 // Demo-mode assertion driver for the folded model list on the Backends page.
 // Append this file's body to a copy of src/web/index.html and run it headless
 // (tests/web/backends_models_check.sh does both):
-//   <chromium> --virtual-time-budget=20000 --window-size=1280,800 \
+//   <chromium> --virtual-time-budget=21000 --window-size=1280,800 \
 //     --screenshot=out.png "file://<copy>/index.html?demo=1"
 // Console prints "ASSERT PASS/FAIL models-fold-*" per check. Every check runs
 // on a timer, so the virtual-time budget must outlast the last step (~16 s).
@@ -47,8 +47,8 @@ addEventListener('load', () => {
     });
     A('models-fold-switch', rows.length > 1 && !bad.length,
       `${rows.length} rows, ${bad.length} mismatched`);
-    A('models-fold-switch-label', !!rowFor(GPU, MODEL)?.querySelector('.Label--danger')
-      && rowFor(GPU, MODEL).classList.contains('is-hidden'), 'scoped-hidden row marked');
+    A('models-fold-hidden-mark', rowFor(GPU, MODEL)?.classList.contains('is-hidden')
+      && !rowFor(GPU, MODEL).querySelector('.Label--danger'), 'hidden row marked by dim + strike, no pill');
   });
 
   // Switching the shared model on removes its scoped hide rule...
@@ -155,4 +155,5 @@ addEventListener('load', () => {
     A('models-fold-glob-cleared', !rowFor(GPU, MODEL)?.classList.contains('is-hidden')
       && !(S.modelPolicy.rules || []).some(r => r.pattern === MODEL + '*'));
   });
+
 });
