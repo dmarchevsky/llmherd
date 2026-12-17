@@ -18,8 +18,7 @@ addEventListener('load', () => {
 
   at(300, () => { location.hash = '#backends'; });
 
-  // Open two backends: the one with a load API and one without, so both band
-  // kinds show.
+  // Open two backends: the one with a load API and one without.
   at(1400, () => {
     for (const url of [GPU, OTHER]) {
       document.querySelector(`#backends .bk-row[data-url="${url}"]`)?.click();

@@ -1503,8 +1503,6 @@ function renderBackends(st) {
       // One row per model, in the Clients key-row band style. The switch serves
       // or hides the model on this backend alone: an exact-name rule scoped to
       // its URL. A glob rule still wins, so a row can stay hidden after "on".
-      if (!b.can_control) html += `<tr class="key-row">
-        <td class="keycell" colspan="${cols}"><span class="Label">no load/unload API — models are always ready</span></td></tr>`;
       if (!shown.length) html += `<tr class="key-row">
         <td class="keycell" colspan="${cols}"><span class="dim">This backend lists no models.</span></td></tr>`;
       html += shown.map(m => {

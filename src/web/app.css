@@ -310,7 +310,7 @@ tr.selected > td { background: var(--accent-soft); }
 .client-sub { color: var(--fgColor-muted); font-size: 12px; }
 /* The second level of a parent row: a client's keys, a backend's models.
    One band under the parent, indented under its caret. */
-tr.key-row > td { padding-top: 7px; padding-bottom: 7px; }
+tr.key-row > td { background: var(--bgColor-muted); padding-top: 7px; padding-bottom: 7px; }
 tr.key-row > td.keycell { padding-left: 30px; }
 .key-row .keyval { background: var(--bgColor-default); }
 /* A hidden model: the row dims and its name is struck through. */
