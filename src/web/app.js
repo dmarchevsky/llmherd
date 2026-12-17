@@ -1720,9 +1720,9 @@ function tenantRow(r, st) {
        ${ipBtn}`;
   return `<tr class="clickable ${open ? 'open' : ''}" data-action="toggle-keys" data-name="${id}">
       <td><span class="caret">${c ? ico(open ? 'chevron-down' : 'chevron-right') : ''}</span>
-        <span class="client-name"><span class="mono">${id}</span>${idBadges(r.id, rowFlags(r), st, true)}
+        <span class="tenant-name"><span class="mono">${id}</span>${idBadges(r.id, rowFlags(r), st, true)}
         ${c?.redact_log ? REDACT_BADGE : ''}</span>
-        <div class="client-sub trunc">${sub}</div></td>
+        <div class="tenant-sub trunc">${sub}</div></td>
       <td class="num">${queueShort(u)}</td>
       <td class="num">${fmtNum(u?.done ?? 0)}</td>
       <td class="num">${fmtNum(u?.dropped ?? 0)}</td>
@@ -1750,7 +1750,7 @@ function keyRows(r) {
         <button class="btn btn-sm btn-icon" data-action="reveal" data-id="${kid}" title="${shown ? 'Hide' : 'Show'} the key" aria-label="${shown ? 'Hide' : 'Show'} the key">${ico(shown ? 'eye' : 'eye-closed')}</button>
         <button class="btn btn-sm btn-icon" data-action="copy-key" data-id="${kid}" title="Copy the key" aria-label="Copy the key">${ico('copy')}</button>
         <b>${word}</b>${k.redact_log ? ' ' + REDACT_BADGE : ''}
-        <div class="client-sub">created ${fmtDate(k.created_at_ms)} · last used ${fmtAgo(k.last_used_ms)}</div></td>
+        <div class="tenant-sub">created ${fmtDate(k.created_at_ms)} · last used ${fmtAgo(k.last_used_ms)}</div></td>
       <td class="actions"><span class="btn-group">
         <button class="btn btn-sm" data-action="edit-key" data-id="${kid}">Edit</button>
         <button class="btn btn-sm btn-danger" data-action="revoke-key" data-id="${kid}">Delete</button>
