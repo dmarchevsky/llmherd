@@ -295,17 +295,13 @@ tr.selected > td { background: var(--accent-soft); }
 /* Backends */
 .bk-row > td { cursor: pointer; }
 .bk-row:hover > td { background: var(--bgColor-muted); }
+/* The open backend row runs into its model band, the way an open client row
+   runs into its key band. */
+.bk-row.open > td { border-bottom: none; }
 .caret { display: inline-block; width: 16px; color: var(--fgColor-disabled); }
 .bk-url { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; }
 .bk-name { font-weight: 600; white-space: nowrap; }
 .bk-addr { font: 11.5px var(--mono); color: var(--fgColor-disabled); margin-left: 7px; white-space: nowrap; }
-.bk-detail > td { background: var(--bgColor-muted); padding: 14px 18px 18px 42px; }
-.bk-detail-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
-.bk-detail-h .sp { flex: 1; }
-.models { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 8px; }
-.model { display: flex; align-items: center; gap: 8px; background: var(--bgColor-default); border: 1px solid var(--borderColor-default); border-radius: 8px; padding: 7px 10px; min-width: 0; }
-.model .name { font-family: var(--mono); font-size: 12.5px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model.loaded { border-color: color-mix(in srgb, var(--ok) 45%, var(--borderColor-default)); }
 .op { display: inline-flex; align-items: center; gap: 6px; }
 .spin { width: 10px; height: 10px; border: 2px solid var(--warn); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -314,11 +310,16 @@ tr.selected > td { background: var(--accent-soft); }
 .split { display: grid; grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); gap: 18px; align-items: start; }
 .client-name { font-weight: 600; }
 .client-sub { color: var(--fgColor-muted); font-size: 12px; }
-/* Clients: a key is the second level of its client's row — a band under the
-   client, indented like a backend's model list. */
+/* The second level of a parent row: a client's keys, a backend's models.
+   One band under the parent, indented under its caret. */
 tr.key-row > td { background: var(--bgColor-muted); padding-top: 7px; padding-bottom: 7px; }
 tr.key-row > td.keycell { padding-left: 30px; }
 .key-row .keyval { background: var(--bgColor-default); }
+/* A hidden model: the row dims and its name is struck through. */
+.key-row.is-hidden { opacity: .75; }
+.key-row.is-hidden .name { text-decoration: line-through; }
+/* A switch beside buttons sits on their middle line, not on the text baseline. */
+.btn-group .switch { align-self: center; }
 /* The open client row runs into its key band instead of sitting above it. */
 #client-list tr.clickable.open > td { border-bottom: none; }
 /* A client row carries seven controls: on a narrow page they wrap onto a
@@ -589,15 +590,18 @@ pre.content {
     text-align: left; font-weight: 600; padding-bottom: 4px;
   }
   .client-sub { font-weight: 400; }
-  /* Level 2 keys: a nested card under its client, one band not a box per cell. */
-  #client-list tr.key-row { background: var(--bgColor-muted); border: 1px solid var(--borderColor-default);
+  /* Level 2 bands (a client's keys, a backend's models): a nested card under
+     its parent row, one band not a box per cell. */
+  #client-list tr.key-row, #backends tr.key-row {
+    background: var(--bgColor-muted); border: 1px solid var(--borderColor-default);
     border-radius: 10px; margin: 0 6px 10px; padding: 10px 12px; }
-  #client-list tr.key-row > td { background: none; border: none; padding: 0; text-align: left; }
-  #client-list tr.key-row > td.keycell { padding-bottom: 6px; }
-  #client-list tr.key-row .keyval { background: none; border: none; padding: 0; }
+  #client-list tr.key-row > td, #backends tr.key-row > td { background: none; border: none; padding: 0; text-align: left; }
+  #client-list tr.key-row > td.keycell, #backends tr.key-row > td.keycell { padding-bottom: 6px; }
+  #client-list tr.key-row .keyval, #backends tr.key-row .keyval { background: none; border: none; padding: 0; }
   #client-list td.actions { padding-top: 8px; }
   #client-list td.actions .btn-sm { padding: 3px 6px; font-size: 11.5px; }
   #client-list td.actions .btn-group { gap: 4px; }
+  #backends td.actions .btn-sm { padding: 3px 6px; font-size: 11.5px; }
 
   /* Overview summaries: fields flow inline under the title. */
   #page-overview .Box table:not(.logs) tr:not(:has(> th)),
@@ -617,9 +621,6 @@ pre.content {
   .trunc { max-width: none; white-space: normal; }
   .keycell { max-width: none; }
 
-  /* Backends: the expanded model list spans the card. */
-  .bk-detail > td { padding: 10px 0 4px !important; text-align: left !important; background: none; }
-  .bk-detail { background: var(--bgColor-muted); }
   .meter { margin-left: 6px; }
 
   /* Logs: compact three-line entries instead of label/value rows. */
@@ -657,11 +658,7 @@ pre.content {
 }
 .client-name .mono { font-size: 13px; }
 
-/* --- Models page --- */
-.models-split { grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); }
-.panel-toolbar { display: flex; gap: 10px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--borderColor-default); flex-wrap: wrap; }
-.panel-toolbar input { flex: 1; min-width: 160px; }
-.panel-toolbar .seg { margin: 0; }
+/* --- Model policy --- */
 .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .chip { font: 11.5px var(--mono); padding: 1px 7px; border-radius: 9px; background: var(--bgColor-muted); border: 1px solid var(--borderColor-default); color: var(--fgColor-muted); white-space: nowrap; }
 .chip.off { text-decoration: line-through; color: var(--bad); background: var(--bad-soft); border-color: transparent; }
@@ -669,9 +666,6 @@ pre.content {
    scope is doing something, so it wears the same accent as the button that set
    it rather than the grey of an ordinary chip. */
 .chip.on { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
-tr.is-hidden td .mono { color: var(--fgColor-disabled); text-decoration: line-through; }
-.model-hidden { opacity: .6; border-style: dashed; }
-.model-hidden .name { text-decoration: line-through; }
 .switch { position: relative; display: inline-block; width: 34px; height: 20px; cursor: pointer; vertical-align: middle; }
 .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
 .switch span { position: absolute; inset: 0; background: var(--borderColor-default); border-radius: 10px; transition: background .15s; }
@@ -680,10 +674,7 @@ tr.is-hidden td .mono { color: var(--fgColor-disabled); text-decoration: line-th
 .switch input:checked + span::after { transform: translateX(14px); }
 .rule-preview { font-size: 12.5px; color: var(--fgColor-muted); background: var(--bgColor-muted); border: 1px solid var(--borderColor-default); border-radius: 8px; padding: 10px 12px; }
 .rule-preview code { font-size: 12px; }
-@media (max-width: 1100px) { .models-split { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 720px) {
-  .panel-toolbar input { flex-basis: 100%; }
-  #page-models .page-tools .seg span { padding: 5px 8px; font-size: 12px; }
   /* The Usage switches name five choices each; tightened the same way, so one
      period or grouping stays on a single line. */
   #page-usage .page-tools .seg span { padding: 5px 8px; font-size: 12px; white-space: nowrap; }
@@ -695,15 +686,6 @@ tr.is-hidden td .mono { color: var(--fgColor-disabled); text-decoration: line-th
 .rule-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .rule-top .keyval { word-break: break-all; }
 .rule-meta { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; font-size: 12.5px; }
-@media (max-width: 720px) {
-  #model-list table tr:not(:has(> th)) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
-  #model-list table td { width: auto; }
-  #model-list table td:first-child { flex: 1 1 calc(100% - 60px); }
-  #model-list table td:nth-child(2) { order: 3; flex-basis: 100%; text-align: left; }
-  #model-list table td:nth-child(3) { order: 4; }
-  #model-list table td:last-child { order: 2; }
-  #model-list table td[data-label]::before { content: none; }
-}
 
 .rules-h { margin-top: 18px; }
 .rules-inactive { opacity: .55; }
