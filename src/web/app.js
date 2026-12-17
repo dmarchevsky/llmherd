@@ -908,7 +908,7 @@ function renderCapacity(st, ov) {
  * the exact numbers are in the chip tooltip and the Details lines below.
  * A backend with nothing in the window takes no row.
  */
-const TL_ROWS = 12;          // sessions per backend before the oldest fold away
+const TL_ROWS = 12;          // sessions per group before the oldest fold away
 const STAGE = { w: 'waiting', p: 'prefill', g: 'decode', e: 'error', c: 'compaction' };
 /** One legend component, used by both Overview panels: the same markup and the
  *  same swatch shape, one vocabulary per panel — Capacity keys its identity
@@ -995,8 +995,11 @@ function renderTimeline(st, ov) {
   // Desktop only: the name/track seam doubles as a drag handle. The width
   // lives in S.tlLab, so the 1 s poll stamps it back onto every rebuild —
   // the DOM is never the source of truth, a drag could outlive its handle.
+  // A width stored on a wider window is re-clamped here, so a narrow desktop
+  // window never hands the track less than half the box.
   const wide = innerWidth > 720;
-  setHTML(el, `<div class="tl"${wide && S.tlLab ? ` style="--tl-lab:${S.tlLab}px"` : ''}>`
+  const labW = S.tlLab ? Math.max(110, Math.min(S.tlLab, el.clientWidth / 2)) : null;
+  setHTML(el, `<div class="tl"${wide && labW ? ` style="--tl-lab:${labW}px"` : ''}>`
     + `${axis}${body}${wide ? '<div class="tl-resizer" role="separator" title="drag to resize · double-click to reset"><i></i></div>' : ''}`
     + `${stageLegend()}${foot ? `<div class="tl-foot">${foot}</div>` : ''}</div>`);
   wireTimeline();
@@ -1103,18 +1106,22 @@ function wireTimeline() {
       const w0 = parseFloat(getComputedStyle(tl).getPropertyValue('--tl-lab')) || 156;
       const x0 = e.clientX, max = tl.clientWidth / 2;
       S.tlDrag = true;
+      let moved = false;
       try { rz.setPointerCapture(e.pointerId); } catch { /* a scripted event has no active pointer */ }
       rz.onpointermove = ev => {
+        moved = true;
         S.tlLab = Math.round(Math.max(110, Math.min(max, w0 + ev.clientX - x0)));
         tl.style.setProperty('--tl-lab', S.tlLab + 'px');
       };
       const up = () => {
-        rz.onpointermove = rz.onpointerup = rz.onpointercancel = null;
+        rz.onpointermove = rz.onpointerup = rz.onpointercancel = rz.onlostpointercapture = null;
         S.tlDrag = false;
-        try { localStorage.setItem('omq.tlLab', S.tlLab); } catch { /* storage blocked */ }
+        // A plain click is not a resize — only a real drag stores a width.
+        if (moved) { try { localStorage.setItem('omq.tlLab', S.tlLab); } catch { /* storage blocked */ } }
       };
       rz.onpointerup = up;
       rz.onpointercancel = up;
+      rz.onlostpointercapture = up;
     };
     rz.ondblclick = () => {
       S.tlLab = null;

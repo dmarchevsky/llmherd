@@ -60,10 +60,12 @@ addEventListener('load', () => {
       `${runPills.length} run pills for ${expect} live runs (${runs.length} total)`);
     A('activity-wait-dashed', [...document.querySelectorAll('#ov-capacity .cpill.q')].length > 0,
       'the demo queue draws dashed pills');
-    const bFree = ((S.overview || {}).backends || []).find(b => b.online && !b.loading && b.free > 0);
-    const freePills = document.querySelectorAll('#ov-capacity .cpill.free');
-    A('activity-free-per-slot', !!bFree && freePills.length >= bFree.free,
-      `${freePills.length} free pills, up to ${bFree ? bFree.free : '—'} free`);
+    // Free squares per backend row must equal that backend's free slots.
+    const rowFree = [...document.querySelectorAll('#ov-capacity .cap-row')]
+      .map(r => r.querySelectorAll('.cpill.free').length);
+    const expectFree = bks.map(b => (b.online && !b.loading && b.free > 0 ? b.free : 0));
+    const freeOk = bks.length > 0 && expectFree.every((n, i) => rowFree[i] === n);
+    A('activity-free-per-slot', freeOk, `rows ${rowFree.join(',')}, expected ${expectFree.join(',')}`);
   }, 3100);
 
   // The name column: a scripted drag grows it, stores the width and leaves
