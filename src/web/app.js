@@ -386,10 +386,15 @@ async function act(method, path, body, okText) {
   }
 }
 
-/** The Overview request: window and filter scope (see the Filters modal). */
+/** The Overview request: window and filter scope (see the Filters modal).
+ *  A rolling preset sends its own name; a calendar period sends `24 h`, the
+ *  most the Overview may ever draw; a custom interval sends its ends and reads
+ *  the clamped ones back off the answer. */
 function overviewPath() {
   const f = S.filters;
-  let p = `overview?window=${encodeURIComponent(f.win)}`;
+  let p = f.win === 'custom' && msEnd(f.from) && msEnd(f.to) && f.to > f.from
+    ? `overview?from=${f.from}&to=${f.to}`
+    : `overview?window=${encodeURIComponent(FCALENDAR.includes(f.win) ? '24h' : f.win)}`;
   if (f.mode === 'key') p += '&mode=key';
   // An FNONE selection sends the empty value — the server reads "no entries"
   // as a scope that matches nothing.
@@ -918,7 +923,7 @@ function renderOverview(st) {
       : null,
     ...s.loading.map(l => `${esc(l.verb)} ${esc(l.model)} on ${esc(bkName(l.backend))}`),
   ].filter(Boolean);
-  if (s.errors) parts.push(`${s.errors} error${s.errors === 1 ? '' : 's'} in the last ${winLabel(S.filters.win)}`);
+  if (s.errors) parts.push(`${s.errors} error${s.errors === 1 ? '' : 's'} ${winWhen()}`);
   setHTML($('#ov-status'), `<span class="lvl ${level}"><span class="sdot"></span>${word}</span>${parts.map(p => `<span>${p}</span>`).join('')}`);
 
   renderCapacity(vis, ov);
@@ -1034,7 +1039,7 @@ function renderTimeline(st, ov) {
   pctOf.start = now - span;
   const { rows } = reqRows(st, ov, true);   // the graph is a window: it shows all of it
   if (!rows.length) {
-    setHTML(el, `<div class="empty">Nothing in the last ${winLabel(S.filters.win)}</div>`);
+    setHTML(el, `<div class="empty">Nothing ${winWhen()}</div>`);
     return;
   }
   for (const r of rows) r.plan = stagePlan(r, now);
@@ -1604,7 +1609,7 @@ function renderClientStats(st, ov) {
       <td class="num">${fmtRate(c.gen_p50)}</td>
       <td class="num">${fmtTok(c.prompt_tokens)} / ${fmtTok(c.completion_tokens)}</td>
       <td class="num">${wasteCell(c)}</td></tr>`).join('')}
-    </table>` : `<div class="empty">No requests in the last ${winLabel(S.filters.win)}</div>`);
+    </table>` : `<div class="empty">No requests ${winWhen()}</div>`);
 }
 
 // --- Backends
