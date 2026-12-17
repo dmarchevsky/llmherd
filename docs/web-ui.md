@@ -19,9 +19,8 @@ The web UI is **off** unless a password is configured (`LLMHERD_UI_PASSWORD`, or
 The dashboard covers:
 
 - **Overview** — status at a glance over a selectable interval (default 15 min, up to `history_hours` — see below)
-- **Backends** — health, API type, load, and per-backend model lists with **Load** / **Unload**; also where backends are configured: **Add** (with **Test connection**), name, token, **Disable/Enable**, **Remove**, and whether the backend's response text is stored in the log (see [Request logging](request-log.md))
+- **Backends** — health, API type, load, and per-backend model lists: open a backend and every model is one row with a **serve switch** (hide it on that backend alone) and **Load** / **Unload**; **Model policy** in the page header opens the mode and the rules (below) and counts what is hidden. Also where backends are configured: **Add** (with **Test connection**), name, token, **Disable/Enable**, **Remove**, and whether the backend's response text is stored in the log (see [Request logging](request-log.md))
 - **Clients** — every queue identity with its queue depth and counters; **Block**, **Block IP**, **Unblock**. Registered clients are two levels: open a row to edit or delete its keys
-- **Models** — every model the backends list, with a switch per model and filter rules (below)
 - **Blocked** — disabled clients, blocked ids and blocked IPs
 - **Logs** — the request log, by conversation or by request, and the conversation viewer — see [Logs and the conversation viewer](#logs-and-the-conversation-viewer)
 - **Usage** — token totals by client, model, backend or day, with a per-day split (see below)
@@ -148,10 +147,10 @@ The **Usage** page totals the tokens the proxy served. The figures live in the u
 
 ## Model filtering
 
-The **Models** page decides which models the proxy serves. Rules are case-insensitive globs (`*` any run of characters, `?` one character) matched against the model names backends list, for every backend or only some:
+Model policy decides which models the proxy serves. It lives on the **Backends** page: a backend's open model list carries the switches, and the **Model policy** button in the page header (which counts the models that are hidden or only partly served) opens the mode and the rules. Rules are case-insensitive globs (`*` any run of characters, `?` one character) matched against the model names backends list, for every backend or only some:
 
 - **Hide** rules always win. **Allow** rules matter only in *Serve only allowed* mode; the default mode, *Serve all except hidden*, serves every model no hide rule names. Switching modes is safe: rules of the other kind are kept and come back when you switch back.
-- A model's switch adds or removes an exact-name rule. A model still hidden by a pattern rule cannot be switched on from the list — remove or narrow the pattern.
+- A model's switch in a backend's list adds or removes an exact-name hide rule for **that backend only** — the same model can stay served elsewhere. A model still hidden by a pattern rule cannot be switched on from the list — remove or narrow the pattern.
 - Hidden models are left out of the merged `/v1/models` and `/api/tags`, and a request naming one (in the body, or the path of `/v1/models/{id}`) gets **`404 model not found`** at once, in OpenAI or Ollama error shape. Matching follows routing, so `llama3` cannot reach a hidden `llama3:latest`.
 - A rule limited to some backends hides the model there only; requests route to the backends that still serve it.
 - Model load/unload from the web UI still works on hidden models (to warm one before serving it). `/api/ps` is not filtered.

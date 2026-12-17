@@ -40,8 +40,6 @@ const S = {
   demoClientsSeeded: false,  // demo mode opens them all once, for static renders
   clientFilter: 'all',       // all | registered | unregistered
   modelPolicy: null,         // { mode, rules } from api/models
-  modelShow: 'all',          // all | served | hidden
-  modelQuery: "",
   overview: null,            // api/overview for the chosen window and filters
   filters: storedFilters(),  // the filter modal's selection (time, identity, lists)
   us: storedUsage(),         // Usage page: period, grouping, custom range, filters
@@ -374,7 +372,7 @@ async function poll() {
   try {
     const needLogs = S.page === 'logs' || !!deepPending;
     const needClients = S.page === 'clients' || !S.clients.length;
-    const needModels = S.page === 'models' || !S.modelPolicy;
+    const needModels = S.page === 'backends' || !S.modelPolicy;
     const needOverview = S.page === 'overview';
     const needSettings = S.page === 'settings' || S.page === 'backends' || S.page === 'clients';
     const needReviews = S.page === 'reviews';
@@ -440,12 +438,14 @@ function render() {
     overview: renderOverview,
     backends: renderBackends,
     clients: renderClients,
-    models: renderModels,
     logs: renderLogs,
     reviews: renderReviews,
     usage: renderUsage,
     settings: renderSettings,
   })[S.page]?.(st);
+  // The Model policy dialog stays live while open: a switch in a backend row
+  // changes the rules it lists.
+  if ($('#dlg-policy').open) renderPolicy();
 }
 
 function renderStats(st) {
@@ -701,7 +701,9 @@ function renderNav(st) {
   const unregistered = st.users.filter(u => !u.registered).length;
   $('#nav-clients').textContent = (S.clients.length + unregistered) || '';
   const hiddenModels = modelCatalog(st).filter(m => m.status !== 'served').length;
-  $('#nav-models').textContent = hiddenModels ? `${hiddenModels} hidden` : '';
+  const pc = $('#policy-count');
+  pc.textContent = hiddenModels || '';
+  pc.hidden = !hiddenModels;
   const nb = st.blocked.users.length + st.blocked.ips.length;
   const bc = $('#blocked-count');
   bc.textContent = nb || '';
@@ -1498,28 +1500,29 @@ function renderBackends(st) {
       const all = S.showAll.has(b.url);
       const shown = all ? models : models.slice(0, MODEL_LIMIT);
       const busy = !!b.active_op;
-      html += `<tr class="bk-detail"><td colspan="${cols}">
-        <div class="bk-detail-h">
-          <h2>Models</h2>
-          ${b.can_control ? '' : '<span class="Label">no load/unload API — models are always ready</span>'}
-          <span class="sp"></span>
-          ${b.can_control ? `<button class="btn btn-sm" data-action="load-other" data-idx="${b.idx}" ${busy ? 'disabled' : ''}>Load model…</button>` : ''}
-        </div>
-        ${shown.length ? `<div class="models">${shown.map(m => {
-          const isLoaded = loaded.has(m);
-          const isHidden = hiddenHere.has(m);
-          const ctx = b.loaded_ctx?.[m];
-          return `<div class="model ${isLoaded ? 'loaded' : ''} ${isHidden ? 'model-hidden' : ''}">
-            <span class="name" title="${esc(m)}${isHidden ? ' — hidden by the model policy' : ''}">${esc(m)}</span>
-            ${isHidden ? '<span class="Label Label--danger">hidden</span>' : ''}
-            ${isLoaded ? `<span class="Label Label--success">loaded${ctx ? ` · ${Math.round(ctx / 1024)}k ctx` : ''}</span>` : ''}
+      // One row per model, in the Clients key-row band style. The switch serves
+      // or hides the model on this backend alone: an exact-name rule scoped to
+      // its URL. A glob rule still wins, so a row can stay hidden after "on".
+      if (!shown.length) html += `<tr class="key-row">
+        <td class="keycell" colspan="${cols}"><span class="dim">This backend lists no models.</span></td></tr>`;
+      html += shown.map(m => {
+        const isLoaded = loaded.has(m);
+        const isHidden = hiddenHere.has(m);
+        const ctx = b.loaded_ctx?.[m];
+        return `<tr class="key-row${isHidden ? ' is-hidden' : ''}">
+          <td class="keycell" colspan="${cols - 1}"><span class="mono name" title="${esc(m)}${isHidden ? ' — hidden on this backend' : ''}">${esc(m)}</span>
+            ${isLoaded ? `<span class="Label Label--success">loaded${ctx ? ` · ${Math.round(ctx / 1024)}k ctx` : ''}</span>` : ''}</td>
+          <td class="actions"><span class="btn-group">
+            <label class="switch" title="${isHidden ? 'Hidden on this backend — serve it again' : 'Served on this backend — hide it here'}">
+              <input type="checkbox" data-serve data-idx="${b.idx}" data-url="${esc(b.url)}" data-model="${esc(m)}" ${isHidden ? '' : 'checked'}><span></span></label>
             ${b.can_control ? (isLoaded
               ? `<button class="btn btn-sm" data-action="model" data-op="unload" data-idx="${b.idx}" data-model="${esc(m)}" ${busy ? 'disabled' : ''}>Unload</button>`
               : `<button class="btn btn-sm" data-action="model" data-op="load" data-idx="${b.idx}" data-model="${esc(m)}" ${busy ? 'disabled' : ''}>Load</button>`) : ''}
-          </div>`;
-        }).join('')}</div>` : '<div class="dim">This backend lists no models.</div>'}
-        ${models.length > MODEL_LIMIT ? `<p style="margin:10px 0 0"><button class="linkbtn" data-action="show-all" data-url="${esc(b.url)}">${all ? 'Show fewer' : `Show all ${models.length} models`}</button></p>` : ''}
-      </td></tr>`;
+          </span></td></tr>`;
+      }).join('');
+      if (models.length > MODEL_LIMIT) html += `<tr class="key-row">
+        <td class="keycell" colspan="${cols - 1}"><button class="linkbtn" data-action="show-all" data-url="${esc(b.url)}">${all ? 'Show fewer' : `Show all ${models.length} models`}</button></td>
+        <td class="actions"></td></tr>`;
     }
     return html;
   }).join('');
@@ -1528,11 +1531,14 @@ function renderBackends(st) {
     ${rows}</table>`);
 }
 
-/** Config controls for a row: Edit / Disable·Enable / Remove, or Add back for a removed one. */
+/** Config controls for a row: Load model… / Edit / Disable·Enable / Remove,
+ *  or Add back for a removed one. "Load model…" acts on the backend, the way
+ *  a client row's '+ Key' acts on the client. */
 function bkActions(b, c, editable) {
   if (!editable) return '';
   if (c?.removed) return `<td class="actions"><button class="btn btn-sm" data-action="backend-restore" data-url="${esc(b.url)}" data-name="${esc(c.name ?? '')}">Add back</button></td>`;
   return `<td class="actions"><span class="btn-group">
+    ${b.can_control ? `<button class="btn btn-sm" data-action="load-other" data-idx="${b.idx}" ${b.active_op ? 'disabled' : ''}>Load model…</button>` : ''}
     <button class="btn btn-sm" data-action="backend-edit" data-url="${esc(b.url)}">Edit</button>
     <button class="btn btn-sm" data-action="backend-toggle" data-url="${esc(b.url)}">${b.disabled ? 'Enable' : 'Disable'}</button>
     <button class="btn btn-sm btn-danger" data-action="backend-remove" data-url="${esc(b.url)}">Remove</button></span></td>`;
@@ -1706,7 +1712,7 @@ function renderBlocked(st) {
   setHTML($('#blocked-ips'), tbl(st.blocked.ips, 'ip', 'Unblock', 'No blocked IP addresses'));
 }
 
-// --- Models: which models the proxy serves
+// --- Model policy: which models the proxy serves
 
 /** Case-insensitive glob (`*`, `?`) — the server's rule, used for previews. */
 function globRe(p) {
@@ -1732,27 +1738,12 @@ function modelCatalog(st) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function renderModels(st) {
+/** The Model policy dialog: the mode segment and the hide/allow rule editor.
+ *  It lives on the Backends page, where the models it speaks about are listed. */
+function renderPolicy() {
   const pol = S.modelPolicy;
   if (!pol) return;
-  const rows = modelCatalog(st);
   $$('#model-mode input').forEach(i => { i.checked = i.value === pol.mode; });
-
-  const shown = rows.filter(r =>
-    (S.modelShow === 'all' || (S.modelShow === 'served' ? r.status !== 'hidden' : r.status !== 'served')) &&
-    (!S.modelQuery || r.name.toLowerCase().includes(S.modelQuery)));
-  const badge = r => r.status === 'served' ? '<span class="Label Label--success">served</span>'
-    : r.status === 'hidden' ? '<span class="Label Label--danger">hidden</span>'
-    : `<span class="Label Label--attention">hidden on ${r.per.filter(p => !p.ok).length} of ${r.per.length}</span>`;
-  setHTML($('#model-list'), shown.length ? `<table class="table table-striped">
-    <tr><th>Model</th><th>Backends</th><th>Status</th><th class="num">Serve</th></tr>
-    ${shown.map(r => `<tr class="${r.status === 'hidden' ? 'is-hidden' : ''}">
-      <td><span class="mono">${esc(r.name)}</span></td>
-      <td><span class="chips">${r.per.map(p => `<span class="chip ${p.ok ? '' : 'off'}" title="${esc(p.b.url)}${p.ok ? '' : ' — hidden here'}">${esc(bkName(p.b.url))}</span>`).join('')}</span></td>
-      <td>${badge(r)}</td>
-      <td class="num"><label class="switch" title="${r.status === 'hidden' ? 'Serve on every backend' : 'Hide on every backend'}">
-        <input type="checkbox" data-model="${esc(r.name)}" ${r.status !== 'hidden' ? 'checked' : ''}><span></span></label></td></tr>`).join('')}
-    </table>` : `<div class="empty">${rows.length ? 'No models match' : 'No backend lists any models yet'}</div>`);
 
   const scope = r => r.backends.length
     ? r.backends.map(u => `<span class="chip" title="${esc(hostOf(u))}">${esc(bkName(u))}</span>`).join('')
@@ -1767,7 +1758,7 @@ function renderModels(st) {
   const hide = pol.rules.filter(r => r.action === 'hide');
   const allow = pol.rules.filter(r => r.action === 'allow');
   const allowActive = pol.mode === 'allow';
-  setHTML($('#model-rules'), `
+  setHTML($('#policy-rules'), `
     <div class="section-h"><h2>Hide rules</h2><span class="dim">${hide.length}</span></div>
     ${hide.length ? list(hide) : '<div class="empty">No hide rules.</div>'}
     ${allowActive || allow.length ? `
@@ -1777,7 +1768,7 @@ function renderModels(st) {
     <p class="field-hint" style="margin-top:14px !important">Hide rules always win. ${allowActive
       ? 'Only models an allow rule matches are served.'
       : 'Allow rules apply only in "Serve only allowed".'}
-      Patterns also catch models a backend adds later; a model's switch adds or removes an exact-name rule.</p>`);
+      Patterns also catch models a backend adds later; a model's switch in a backend's list adds or removes an exact-name rule for that backend.</p>`);
 }
 
 async function addRuleDialog() {
@@ -4639,7 +4630,10 @@ async function backendDialog(existing) {
   $('[data-submit]', dlg).textContent = existing ? 'Save' : 'Add backend';
   $('[data-only="edit"]', dlg).style.display = existing ? '' : 'none';
   $('[data-only="token-set"]', dlg).style.display = existing?.token_set ? '' : 'none';
+  // The URL identifies the backend and cannot change; in an edit it reads as
+  // plain text, so it is not mistaken for a field you can fix here.
   form.url.readOnly = !!existing;
+  form.url.classList.toggle('as-text', !!existing);
   form.token.placeholder = existing?.token_set ? 'unchanged — type to replace' : 'optional';
   if (existing) {
     form.url.value = existing.url;
@@ -4967,7 +4961,8 @@ const actions = {
     else for (const r of all) S.openClients.add(r.id);
     render();
   },
-  'add-rule': () => addRuleDialog(),
+  // The Model policy dialog: mode + rules, opened from the page header.
+  'policy': () => { renderPolicy(); $('#dlg-policy').showModal(); },
   'del-rule': el => act('DELETE', `models/rules/${encodeURIComponent(el.dataset.id)}`, undefined, 'Rule removed'),
   'logout': async () => {
     if (DEMO) return toast('Demo mode: nothing to sign out of');
@@ -5181,8 +5176,6 @@ $('#client-autopin').addEventListener('change', async e => {
   }
   render();
 });
-$('#model-search').addEventListener('input', e => { S.modelQuery = e.target.value.trim().toLowerCase(); render(); });
-$('#model-show').addEventListener('change', e => { S.modelShow = e.target.value; render(); });
 $('#model-mode').addEventListener('change', e => setModelMode(e.target.value));
 $(`#ov-req-show input[value="${S.reqShow}"]`).checked = true;
 ['input', 'change'].forEach(t => $('#set-form').addEventListener(t, onSettingsInput));
@@ -5284,15 +5277,49 @@ $('#f-reset').addEventListener('click', () => {
 });
 // Cards on a phone, table on a desktop: repaint when the viewport crosses over.
 matchMedia('(max-width: 720px)').addEventListener('change', () => render());
-// A model's switch: serve or hide it on every backend. On failure (e.g. a
-// pattern rule still hides it) the re-render puts the switch back.
-$('#model-list').addEventListener('change', e => {
-  const cb = e.target.closest('input[data-model]');
-  if (!cb) return;
-  const model = cb.dataset.model;
-  act('POST', 'models/toggle', { model, served: cb.checked }, `${model} ${cb.checked ? 'served' : 'hidden'}`)
-    .then(r => { if (!r) { $('#model-list')._html = null; render(); } });
+// Enter inside a dialog submits through the dialog's own primary button:
+// the browser's implicit submit would reach the first submit button in the
+// form, and forms list Cancel first. A field that validates blocks the click
+// exactly as it would block a real press.
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.isComposing) return;
+  const t = e.target;
+  if (!t.closest || t.matches('textarea, button, a, select, input[type=checkbox], input[type=radio]')) return;
+  const form = t.closest('form');
+  if (!form || !form.closest('dialog[open]')) return;
+  const btn = form.querySelector('[data-submit]')
+    || [...form.querySelectorAll('.dlg-actions .btn-primary, .dlg-actions .danger')].pop();
+  if (!btn) return;
+  e.preventDefault();
+  btn.click();
 });
+// A model row's switch: serve or hide that model on its own backend. Off writes
+// an exact-name hide rule scoped to the backend; on removes exactly that rule,
+// so a glob rule still keeps the row hidden. A write that fails — or a click a
+// glob outvotes — changes no state, so render() would draw the same markup and
+// setHTML would skip it: drop the cache and redraw, and the switch returns to
+// what the policy says.
+$('#backends').addEventListener('change', async e => {
+  const cb = e.target.closest('input[data-serve]');
+  if (!cb) return;
+  const { url, model } = cb.dataset;
+  const redraw = () => { $('#backends')._html = null; render(); };
+  if (!cb.checked) {
+    const r = await act('POST', 'models/rules', { pattern: model, action: 'hide', backends: [url] },
+      `${model} hidden on ${bkName(url)}`);
+    if (!r) redraw();
+    return;
+  }
+  const same = r => r.action === 'hide' && r.pattern.toLowerCase() === model.toLowerCase()
+    && r.backends.length === 1 && r.backends[0] === url;
+  const rule = (S.modelPolicy?.rules || []).find(same);
+  if (rule) {
+    const r = await act('DELETE', `models/rules/${encodeURIComponent(rule.id)}`, undefined, `${model} served on ${bkName(url)}`);
+    if (!r) redraw();
+  } else redraw();   // nothing to remove (a glob hides the row): redraw from state
+});
+// '+ Add rule' in the policy dialog stacks the rule form on top of it.
+$('#policy-add').addEventListener('click', () => addRuleDialog());
 
 // ------------------------------------------------------------------- routing
 
@@ -5308,6 +5335,7 @@ function route() {
   }
   page = page.split('/')[0];
   if (page === 'users') page = 'clients';  // Users merged into Clients
+  if (page === 'models') page = 'backends';  // Models merged into Backends
   if (page === 'blocked') page = 'clients';  // Blocked merged into Clients as a section
   // A pasted or edited `#<page>?…` address is a log to open, once the page's own
   // data has arrived (maybeOpenDeepLink runs at the end of every poll).
