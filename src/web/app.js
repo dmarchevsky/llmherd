@@ -939,6 +939,9 @@ const compactionLine = o => `${fmtTok(o.prompt_tokens)} tok → ${fmtTok(o.compl
 
 function renderTimeline(st, ov) {
   const el = $('#ov-timeline');
+  // Mid-drag the panel must not rebuild: setHTML would tear out the handle
+  // holding the pointer capture and freeze the drag wherever it stood.
+  if (S.tlDrag && el.firstChild) return;
   const now = ov.now_ms;
   const span = ov.window_secs * 1000;
   const pctOf = ms => Math.max(0, Math.min(100, (ms - (now - span)) / span * 100));
@@ -1001,7 +1004,13 @@ function renderTimeline(st, ov) {
         + shown.map(s => tlRow(s.rs, pctOf, span)).join('');
     }).join('');
   const foot = hidden ? `+${hidden} older session${hidden === 1 ? '' : 's'} hidden` : '';
-  setHTML(el, `<div class="tl">${axis}${body}${stageLegend()}${foot ? `<div class="tl-foot">${foot}</div>` : ''}</div>`);
+  // Desktop only: the name/track seam doubles as a drag handle. The width
+  // lives in S.tlLab, so the 1 s poll stamps it back onto every rebuild —
+  // the DOM is never the source of truth, a drag could outlive its handle.
+  const wide = innerWidth > 720;
+  setHTML(el, `<div class="tl"${wide && S.tlLab ? ` style="--tl-lab:${S.tlLab}px"` : ''}>`
+    + `${axis}${body}${wide ? '<div class="tl-resizer" role="separator" title="drag to resize · double-click to reset"><i></i></div>' : ''}`
+    + `${stageLegend()}${foot ? `<div class="tl-foot">${foot}</div>` : ''}</div>`);
   wireTimeline();
 }
 
@@ -1094,6 +1103,37 @@ function rowBackend(r, ov) {
  */
 function wireTimeline() {
   const target = k => $$('#ov-now [data-key]').find(e => e.dataset.key === k);
+  // The name-column splitter. Dragging writes the --tl-lab custom property
+  // directly, so the whole panel (axis, labels, tracks — all keyed on that
+  // var) follows without a re-render; the track is flex, so the box itself
+  // never changes width. Double-click forgets the stored width.
+  const tl = $('#ov-timeline .tl');
+  const rz = tl && tl.querySelector('.tl-resizer');
+  if (rz) {
+    rz.onpointerdown = e => {
+      e.preventDefault();
+      const w0 = parseFloat(getComputedStyle(tl).getPropertyValue('--tl-lab')) || 156;
+      const x0 = e.clientX, max = tl.clientWidth / 2;
+      S.tlDrag = true;
+      rz.setPointerCapture(e.pointerId);
+      rz.onpointermove = ev => {
+        S.tlLab = Math.round(Math.max(110, Math.min(max, w0 + ev.clientX - x0)));
+        tl.style.setProperty('--tl-lab', S.tlLab + 'px');
+      };
+      const up = () => {
+        rz.onpointermove = rz.onpointerup = rz.onpointercancel = null;
+        S.tlDrag = false;
+        try { localStorage.setItem('omq.tlLab', S.tlLab); } catch { /* storage blocked */ }
+      };
+      rz.onpointerup = up;
+      rz.onpointercancel = up;
+    };
+    rz.ondblclick = () => {
+      S.tlLab = null;
+      try { localStorage.removeItem('omq.tlLab'); } catch { /* storage blocked */ }
+      render();
+    };
+  }
   $$('#ov-timeline .tl-row').forEach(row => {
     row.onclick = () => {
       const key = row.dataset.key;
