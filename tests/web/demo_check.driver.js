@@ -590,7 +590,7 @@ addEventListener('load', () => setTimeout(() => {
     A3('header-shows-prefill-rate', pre.some(t => /^prefill [\d≈.]+ ?(tok\/s|s|m ..s)$/.test(t)),
       pre.slice(0, 3).join(' | ') || 'none');
     // The rate labels read as a property of the serving model: they follow
-    // the `model → backend` span, not the client name.
+    // the `model → backend` span, not the tenant name.
     A3('rate-labels-after-model', heads.every(h => {
       const sub = h.querySelector('.sub'), t = h.textContent;
       if (!sub) return true;
@@ -720,7 +720,7 @@ addEventListener('load', () => setTimeout(() => {
 }, 9800));
 
 // The Overview filters reach the Logs list: the same window, the same
-// client/model/backend scope, the same top-bar button — and the list says which
+// tenant/model/backend scope, the same top-bar button — and the list says which
 // scope is holding its rows back. Runs last: it edits S.filters and restores it.
 addEventListener('load', () => setTimeout(() => {
   const A7 = (name, ok, extra) => console.log(`ASSERT ${ok ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
@@ -732,38 +732,38 @@ addEventListener('load', () => setTimeout(() => {
     const before = rows().length;
     const users = [...new Set(logRounds(S.logs).map(r => (r.in || r.out || r.solo)?.user).filter(Boolean))];
     const one = users[0];
-    A7('log-scope-has-two-clients-to-choose', users.length >= 2, users.join(','));
-    S.filters = { ...S.filters, win: '48h', clients: [one], models: [], backends: [], priority: [] };
+    A7('log-scope-has-two-tenants-to-choose', users.length >= 2, users.join(','));
+    S.filters = { ...S.filters, win: '48h', tenants: [one], models: [], backends: [], priority: [] };
     renderFiltersBtn(); renderLogs();
     const left = rows();
-    A7('client-scope-narrows-list', left.length > 0 && left.length < before
+    A7('tenant-scope-narrows-list', left.length > 0 && left.length < before
       && left.every(r => r.querySelector('.mono')?.textContent.trim() === one),
-      `${before} → ${left.length} rows, client ${one}`);
+      `${before} → ${left.length} rows, tenant ${one}`);
     A7('scope-chip-names-the-scope', !$('#log-scope').hidden
-      && $('#log-scope').textContent.includes('1 clients'), $('#log-scope').textContent);
+      && $('#log-scope').textContent.includes('1 tenants'), $('#log-scope').textContent);
     A7('filters-button-shows-on-logs', getComputedStyle($('#ov-filters')).display !== 'none',
       $('#ov-filters').title);
     const wide = left.length;
     S.filters = { ...S.filters, win: '5m' };
     renderLogs();
     A7('window-applies-to-the-list', rows().length <= wide, `${wide} rows in 48 h → ${rows().length} in 5 min`);
-    S.filters = { ...S.filters, clients: [FNONE] };
+    S.filters = { ...S.filters, tenants: [FNONE] };
     renderLogs();
     A7('empty-scope-explains-itself', /No row matches the filters/.test($('#logs').textContent),
       $('#logs').textContent.replace(/\s+/g, ' ').trim().slice(0, 70));
-    S.filters = { ...S.filters, win: '15m', clients: [] };
+    S.filters = { ...S.filters, win: '15m', tenants: [] };
     renderFiltersBtn(); renderLogs();
     A7('scope-restored', rows().length === before && $('#log-scope').hidden, `${rows().length} rows`);
-    // Two axes a captured row cannot answer for. A `client+label` selection still
-    // scopes this list by its client name (the keys of one client are one actor
+    // Two axes a captured row cannot answer for. A `tenant+label` selection still
+    // scopes this list by its tenant name (the keys of one tenant are one actor
     // here), while priority has nothing to bite on — and the chip says exactly
     // that: no phantom scope, no empty list blamed on a filter that did nothing.
-    S.filters = { ...S.filters, mode: 'key', clients: [`${one}\tany-key`] };
+    S.filters = { ...S.filters, mode: 'key', tenants: [`${one}\tany-key`] };
     renderFiltersBtn(); renderLogs();
-    A7('key-selection-scopes-by-client-name', rows().length > 0
-      && !$('#log-scope').hidden && !/client\+label/.test($('#log-scope').textContent),
+    A7('key-selection-scopes-by-tenant-name', rows().length > 0
+      && !$('#log-scope').hidden && !/tenant\+label/.test($('#log-scope').textContent),
       `${rows().length} rows kept, chip: ${$('#log-scope').textContent}`);
-    S.filters = { ...S.filters, mode: 'client', clients: [], priority: ['top'] };
+    S.filters = { ...S.filters, mode: 'tenant', tenants: [], priority: ['top'] };
     renderFiltersBtn(); renderLogs();
     A7('priority-leaves-the-list-alone-and-says-so', rows().length === before && $('#log-scope').hidden,
       `${rows().length} rows, chip ${$('#log-scope').hidden ? 'hidden' : $('#log-scope').textContent}`);
@@ -1025,21 +1025,21 @@ addEventListener('load', () => setTimeout(async () => {
   A9('reviews-close-on-the-page-it-opened-from', rvBack && page() === 'page-reviews',
     `closed=${rvBack} page=${page()}`);
 }, 95000));
-// --- The Clients page's Blocked section. The page's own render path draws the
+// --- The Tenants page's Blocked section. The page's own render path draws the
 // section into its (hidden) DOM — no navigation, so this never disturbs the
 // other families' timelines.
 addEventListener('load', () => setTimeout(() => {
   const A10 = (name, ok, extra) => console.log(`ASSERT ${ok ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
   const st = S.state;
-  if (!st) { A10('blocked-clients-state-loaded', false, 'no state at 2 s'); return; }
-  renderClients(st); renderNav(st);   // the Clients page render path, section included
-  const sec = document.querySelector('#page-clients');
+  if (!st) { A10('blocked-tenants-state-loaded', false, 'no state at 2 s'); return; }
+  renderTenants(st); renderNav(st);   // the Tenants page render path, section included
+  const sec = document.querySelector('#page-tenants');
   const want = [...st.blocked.users, ...st.blocked.ips];
-  A10('blocked-section-inside-clients', !!sec.querySelector('#blocked-users')
-    && !!sec.querySelector('#blocked-ips'), 'the two lists live inside #page-clients');
+  A10('blocked-section-inside-tenants', !!sec.querySelector('#blocked-users')
+    && !!sec.querySelector('#blocked-ips'), 'the two lists live inside #page-tenants');
   A10('blocked-page-and-rollup-gone', !document.querySelector('#page-blocked')
-    && !document.querySelector('#blocked-clients') && !document.querySelector('[data-page="blocked"]')
-    && !document.querySelector('#nav-blocked'), 'no page, no disabled-clients list, no nav item');
+    && !document.querySelector('#blocked-tenants') && !document.querySelector('[data-page="blocked"]')
+    && !document.querySelector('#nav-blocked'), 'no page, no disabled-tenants list, no nav item');
   const rows = [...sec.querySelectorAll('#blocked-users td.mono, #blocked-ips td.mono')].map(t => t.textContent);
   A10('blocked-rows-listed', want.length > 0 && want.every(v => rows.includes(v)),
     `${rows.length} rows want ${want.length}: ${rows.join(' ')}`);
@@ -1048,20 +1048,20 @@ addEventListener('load', () => setTimeout(() => {
     `${c.textContent || '(empty)'} want ${want.length}`);
   A10('blocked-rows-unblock', sec.querySelectorAll('#blocked-users button[data-action="unblock"], #blocked-ips button[data-action="unblock"]').length === want.length,
     'one Unblock button per entry');
-  // The autopin switch moved to the Clients Settings section, not the toolbar:
+  // The autopin switch moved to the Tenants Settings section, not the toolbar:
   // under a Settings head that follows the Blocked head, inside its own Box.
   const heads = [...sec.querySelectorAll('.section-h h2')].map(h => h.textContent);
   A10('blocked-autopin-in-settings',
-    !!sec.querySelector('.section-h:not(.blocked-h) + .Box .set-row label.switch#autopin-wrap #client-autopin')
+    !!sec.querySelector('.section-h:not(.blocked-h) + .Box .set-row label.switch#autopin-wrap #tenant-autopin')
     && !sec.querySelector('.page-tools #autopin-wrap')
     && heads.indexOf('Settings') === heads.indexOf('Blocked') + 1,
     `heads: ${heads.join(' > ')}`);
   // The empty state: same render path against a blocklist with nothing on it
   // (a shallow copy — the live state stays as every other family sees it).
-  const st0 = { ...st, blocked: { users: [], ips: [], clients: [] } };
-  renderClients(st0); renderNav(st0);
+  const st0 = { ...st, blocked: { users: [], ips: [], tenants: [] } };
+  renderTenants(st0); renderNav(st0);
   A10('blocked-empty-states', !!sec.querySelector('#blocked-users .empty')
     && !!sec.querySelector('#blocked-ips .empty'), 'both panels say they are empty');
   A10('blocked-count-hidden-when-empty', c.hidden && c.textContent === '', 'no count without entries');
-  renderClients(st); renderNav(st);   // leave the section as the real state draws it
+  renderTenants(st); renderNav(st);   // leave the section as the real state draws it
 }, 2000));
