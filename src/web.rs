@@ -1900,6 +1900,9 @@ struct UsageView {
     window: UsageWindowView,
     totals: UsageTotalView,
     rows: Vec<UsageRowView>,
+    /// True when day buckets joined an answer whose ends cut a day in
+    /// pieces: the boundary days counted whole, and the UI says so.
+    day_partial: bool,
     /// Per-day totals for the period, oldest first — answered only to a split
     /// query, and complete whatever `rows` holds.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1983,6 +1986,7 @@ async fn usage_api(
         },
         totals: usage_total_view(&t.counts),
         rows: t.rows.into_iter().map(usage_row_view).collect(),
+        day_partial: t.day_partial,
         days: split_name.as_ref().map(|_| t.days.into_iter().map(usage_row_view).collect()),
         rows_total: split_name.as_ref().map(|_| t.rows_total),
         options: UsageOptionsView {
@@ -2410,10 +2414,13 @@ mod tests {
         let now = crate::stats::now_ms();
         let old = now - 60 * 86_400_000; // long since folded into its day
         for (at, user, key, model, input) in [
+            // The old row goes first: a later record folds hour buckets out
+            // of the window, so it truly lives in its day bucket by the time
+            // the queries below run.
+            (old, "alice", "none", "qwen", 500),
             (now, "alice", "gen", "qwen", 100u64),
             (now, "bob", "none", "qwen", 40),
             (now, "carol", "none", "llama", 70),
-            (old, "alice", "none", "qwen", 500),
         ] {
             state.usage.record(
                 at,
@@ -2452,6 +2459,9 @@ mod tests {
         assert_eq!(j["window"]["from_ms"], from, "the ms ends are echoed back");
         assert_eq!(j["window"]["to_ms"], to);
         assert_eq!(j["totals"]["input"], 100 + 40 + 500, "alice and bob on qwen, old day included");
+        // The span reaches the folded old day and its own ends cut that day
+        // in pieces, so the answer is honest about counting it whole.
+        assert_eq!(j["day_partial"], true, "a cut day boundary is flagged");
         let labels: Vec<&str> = j["rows"].as_array().unwrap().iter().map(|r| r["label"].as_str().unwrap()).collect();
         assert!(labels.contains(&"alice") && labels.contains(&"bob"));
         assert!(!labels.contains(&"carol"), "the unlisted client and model stay out");
@@ -2466,6 +2476,10 @@ mod tests {
         // A backwards millisecond range refuses with 400, like a date range.
         let (status, _) = get(format!("period=custom&from={to}&to={from}")).await;
         assert_eq!(status, 400);
+
+        // A period whose day bounds are whole days is never flagged.
+        let (_, j) = get("period=all".to_string()).await;
+        assert_eq!(j["day_partial"], false, "whole-day bounds count whole anyway");
 
         // An empty list parameter is the explicit *nothing ticked* scope,
         // exactly as the Overview reads it: it selects no row.

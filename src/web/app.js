@@ -345,9 +345,13 @@ async function fetchLogs() {
     // that happen to be the same length are different questions.
     if (win === 'custom') tag = `custom|${span.from}|${span.to}`;
   }
-  const winMs_ = span ? span.to - span.from : winMs(win);
+  // The `win` parameter is the window identity the server hashes into the
+  // change-tag. A calendar period's end slides with the poll tick but its
+  // start is fixed, so it travels as the start; a custom interval's ends are
+  // both fixed, so its width tells two same-length picks apart.
+  const winId = span ? (win === 'custom' ? span.to - span.from : span.from) : winMs(win);
   const since = Math.floor(span ? span.from : nowish() - winMs(win));
-  const q = `since=${since}&win=${winMs_}`;
+  const q = `since=${since}&win=${winId}`;
   if (DEMO) return window.DemoApi.handle('GET', `logs?${q}`);
   const headers = { 'X-Llmherd-UI': '1' };
   // Keyed on the window, not on `since`: `since` slides forward every poll, and
@@ -550,15 +554,19 @@ function spanLabel(from, to) {
  *  to retention or the 24 h cap names what it drew. */
 function winWhen() {
   const f = S.filters;
-  if (f.win === 'week') return 'this week';
-  if (f.win === 'month') return 'this month';
-  if (f.win === 'all') return 'ever';
+  const ov = S.overview;
+  const echoed = msEnd(ov?.from_ms) && msEnd(ov?.to_ms)
+    ? { from: ov.from_ms, to: ov.to_ms } : null;
   if (f.win === 'custom') {
-    const ov = S.overview;
-    const sp = msEnd(ov?.from_ms) && msEnd(ov?.to_ms)
-      ? { from: ov.from_ms, to: ov.to_ms }
-      : scopeSpan();
+    const sp = echoed || scopeSpan();
     return `in ${spanLabel(sp.from, sp.to)}`;
+  }
+  if (FCALENDAR.includes(f.win)) {
+    // Overview draws at most 24 h of a calendar period: when the answered
+    // window is smaller than the period picked, name what was drawn.
+    const nominal = scopeSpan();
+    if (echoed && echoed.from > nominal.from + 60_000) return `in ${spanLabel(echoed.from, echoed.to)}`;
+    return f.win === 'week' ? 'this week' : f.win === 'month' ? 'this month' : 'ever';
   }
   return `in the last ${winLabel(f.win)}`;
 }
@@ -2012,9 +2020,11 @@ function usDayLabel(d) {
  *  fall back to the default window. */
 function usagePath() {
   const u = S.us, f = S.filters;
-  const period = f.win === '24h' || FCALENDAR.includes(f.win) ? f.win : null;
-  const span = period ? null : scopeSpan();
-  let p = period ? `usage?period=${period}&group=${u.group}`
+  // Only `all` keeps a period name; every other window travels as explicit
+  // millisecond ends, so week and month break at the browser's local Monday
+  // and first of the month — the bounds the operator picked on.
+  const span = f.win === 'all' ? null : scopeSpan();
+  let p = span === null ? `usage?period=all&group=${u.group}`
     : `usage?period=custom&group=${u.group}&from=${span.from}&to=${span.to}`;
   // Day grouping split by day is the same answer twice, so the page never asks.
   if (u.split && u.group !== 'day') p += `&by=${u.split}`;
@@ -2256,7 +2266,12 @@ function renderUsage() {
     ? ` — ${usDayLabel(drawn[0].label)} – ${usDayLabel(drawn[drawn.length - 1].label)}` : '';
   setHTML($('#us-chart-h'), esc(split ? `Tokens per ${head.what} per day${win}` : `Tokens by ${head.what}`));
   setHTML($('#us-table-h'), esc(split ? `${head.panel} × day` : head.panel));
-  setHTML($('#us-summary'), usSummary(u?.totals || usZero));
+  setHTML($('#us-summary'), usSummary(u?.totals || usZero)
+    // Ranges reaching folded days count those days whole — the ledger holds
+    // no finer rows for them. Say so instead of pretending minute precision.
+    + (u?.day_partial
+      ? `<p class="us-note">rows older than the hourly ledger exist only as whole days: the boundary days of this range are counted whole.</p>`
+      : ''));
   const wait = '<div class="empty">Loading…</div>';
   setHTML($('#us-chart'), u ? (split ? usSplitChart(u) : usChart(u.rows)) : wait);
   setHTML($('#us-table'), u ? usTable(u.rows) + usTrunc(u) : wait);
@@ -4028,6 +4043,10 @@ function rvConvName(r) {
 function rvVisible() {
   const q = ($('#rv-filter').value || '').trim().toLowerCase();
   const show = $('#rv-show input:checked')?.value || 'all';
+  // A rolling preset is the live "recent" view, not a dated question: reviews
+  // are history, so only a chosen calendar period or a custom interval gates
+  // the list — the default filters leave it untouched, chip or no chip.
+  const timed = FCALENDAR.includes(S.filters.win) || S.filters.win === 'custom';
   const span = scopeSpan();
   return S.reviews.filter(r => {
     const open = r.status === 'queued' || r.status === 'running';
@@ -4038,8 +4057,8 @@ function rvVisible() {
     if (show === 'attention' && !(r.auto && r.status === 'done' && r.attention === true)) return false;
     // The shared Filters scope: the chosen interval, and the same client /
     // model / backend rules the Logs list applies (a review knows no key label).
-    if (!(r.created_ms >= span.from && r.created_ms <= span.to)) return false;
-    if (!clientNamed(r.user) || !modelSel(r.model) || !backendSel(r.backend)) return false;
+    if (timed && !(r.created_ms >= span.from && r.created_ms <= span.to)) return false;
+    if (!(clientNamed(r.user) && modelSel(r.model) && backendSel(r.backend))) return false;
     if (!q) return true;
     return [r.conv_key, r.label, r.user, r.prompt_name, r.model, r.backend, r.status, r.rule_name]
       .some(v => String(v ?? '').toLowerCase().includes(q));

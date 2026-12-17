@@ -300,6 +300,10 @@ pub struct Totals {
     pub users: Vec<String>,
     pub models: Vec<String>,
     pub backends: Vec<String>,
+    /// True when day buckets joined a sum whose ends do not sit on whole-day
+    /// bounds: the folded days at the edges count whole, the ledger holds no
+    /// finer rows there. A caller labels its answer accordingly.
+    pub day_partial: bool,
 }
 
 #[derive(Default)]
@@ -312,6 +316,22 @@ struct Store {
     seen_keys: HashSet<String>,
     seen_models: HashSet<String>,
     seen_backends: HashSet<String>,
+}
+
+/// Whether the period's day bounds coincide with the hour window's ends: if
+/// they do, any day bucket that joined covers whole days exactly (the named
+/// periods and the date-string custom path always align; only an
+/// epoch-millisecond span can cut a day in pieces).
+fn whole_day_ends(p: &Period) -> bool {
+    let start_ok = match &p.day_from {
+        None => true,
+        Some(d) => local_midnight_ms(d).map_or(true, |m| m == p.hour_from_ms),
+    };
+    let end_ok = match &p.day_to {
+        None => true,
+        Some(d) => date_shift(d, 1).map_or(true, |(end, _)| end == p.hour_to_ms),
+    };
+    start_ok && end_ok
 }
 
 /// The ledger. Cheap to share behind `AppState`'s `Arc`; every request adds
@@ -536,6 +556,7 @@ impl UsageLedger {
                 consume(dims, counts, &day, &mut rows, &mut days);
             }
         }
+        let mut day_rows = false;
         for (date, bucket) in &store.days {
             if period
                 .day_from
@@ -548,10 +569,14 @@ impl UsageLedger {
             {
                 continue;
             }
+            day_rows = true;
             for (dims, counts) in bucket {
                 consume(dims, counts, date, &mut rows, &mut days);
             }
         }
+        // A sum that joined day buckets on ends that are not whole-day bounds
+        // counted its edge days whole — the fold erased anything finer.
+        out.day_partial = day_rows && !whole_day_ends(period);
         let mut all: Vec<Row> = rows
             .into_iter()
             .map(|((label, sub), counts)| Row {

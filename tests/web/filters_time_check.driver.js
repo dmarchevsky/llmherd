@@ -155,4 +155,29 @@ addEventListener('load', () => {
     A('reviews-scope-chip-opens', $('#dlg-filters').open, 'the chip opens the Filters dialog');
     $('#dlg-filters').close();
   }, 9500);
+
+  // --- reviews-default: a rolling preset (the default 15 m first) lists
+  // every review — the live "recent" window is not a dated scope — and the
+  // client axis still bites on a preset.
+  setTimeout(() => {
+    $('#dlg-filters').returnValue = '';
+    S.filters = plainFilters('15m');
+    saveFilters();
+    poll();
+  }, 9900);
+  setTimeout(() => {
+    const rows = $$('#rv-list .rv-row');
+    A('reviews-default-rolling-all', rows.length === 6 && $('#rv-scope').hidden,
+      `${rows.length} rows at the default 15 min, no chip`);
+    S.filters = plainFilters('1h');
+    S.filters.clients = ['codex-laptop'];
+    saveFilters();
+    poll();
+  }, 10700);
+  setTimeout(() => {
+    const rows = [...document.querySelectorAll('#rv-list .rv-row')];
+    A('reviews-default-preset-time-open', rows.length === 3
+      && rows.every(r => r.textContent.includes('codex-laptop')),
+      `${rows.length} rows: a rolling preset gates clients, not the list's age`);
+  }, 11500);
 }, { once: true });
