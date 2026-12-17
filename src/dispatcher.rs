@@ -916,7 +916,7 @@ pub struct AppState {
     /// gigabytes to pile up; this bounds it in bytes. Read and updated only
     /// under the `queues` lock, so the checks are atomic with the push/pop.
     pub queued_bytes: std::sync::atomic::AtomicU64,
-    /// Clients and their API keys (see [`crate::tenants`]). Starts empty and
+    /// Tenants and their API keys (see [`crate::tenants`]). Starts empty and
     /// in memory; `main` swaps in the store loaded from `tenants_file`.
     pub tenants: Mutex<crate::tenants::TenantStore>,
     /// Which models are served (see [`crate::model_policy`]). Starts open and

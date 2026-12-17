@@ -772,7 +772,7 @@ pub fn render(state: &Arc<AppState>) -> String {
     gauge(
         &mut out,
         "llmherd_tenants",
-        "Clients by state.",
+        "Tenants by state.",
         &["state"],
         vec![
             (vec!["registered".into()], tenants.len() as f64),

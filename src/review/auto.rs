@@ -1,6 +1,6 @@
 //! Standing rules that turn finished conversations into reviews.
 //!
-//! A rule watches conversations that match its filters (backend, client, label)
+//! A rule watches conversations that match its filters (backend, tenant, label)
 //! and reviews each one — or a batch of them in one call — after the
 //! conversation has gone quiet for its cooldown. The conversation is considered
 //! over at `cooldown` after its last turn: agent sessions pause for minutes at
