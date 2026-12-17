@@ -26,8 +26,7 @@ The dashboard covers:
 - **Logs** — the request log, by conversation or by request, and the conversation viewer — see [Logs and the conversation viewer](#logs-and-the-conversation-viewer)
 - **Usage** — token totals by client, model, backend or day, with a per-day split (see below)
 - **Reviews** — conversations sent to an LLM review (**✎ Review** in the conversation viewer): each one's status — queued with the reason it waits, running and where, done, failed with the backend's answer — and the review itself, with the prompt it was sent with; **Run now**, **Re-run**, **Retry**, **Cancel**, **Delete**, the prompt library under **Prompts…**, and standing **auto-review rules** under **Auto-reviews…** that review finished conversations on their own and badge what needs attention (see [Conversation Review](review.md))
-- **Settings** — limits, model aliases, metrics token, the admin password, and the version you are running (see below)
-- **Reload config** — re-read `appconf.yaml`
+- **Settings** — every runtime setting, grouped into six tabs (queue limits, routing, security, audit, review, logging), plus **Reload config** to re-read a hand-edited `appconf.yaml` and the version you are running (see below)
 
 ## Overview and Activity
 
@@ -57,18 +56,21 @@ The **Backends** page lists the configured backends and edits the backend list w
 ## Settings
 
 The **Settings** page edits `appconf.yaml` itself while the proxy runs.
+- **Tabs:** the settings are grouped into six tabs — **Limits**, **Routing**, **Security**, **Audit**, **Review**, **Logging** — one open at a time. Edits from several tabs share one draft and one **Save**, so a tweak here and a knob there commit together; a `#settings/<tab>` link (e.g. `#settings/audit`) opens that tab.
 - **The file is rewritten on save** — comments and custom formatting do not survive it; the previous version is kept as `appconf.yaml.bak`. The process must be able to write `appconf.yaml`.
 - **Precedence:** command-line flags and environment variables > `appconf.yaml` > built-in defaults. A value set on the command line or in the environment shows as locked.
-- **Source:** each setting shows where its value comes from, and **Use the default value** removes it from the file.
+- **Source:** each setting shows where its value comes from, and **Use the default value** removes it from the file — for the audit and review knobs, from their section in the file, so the built-in default applies again.
 - **Undo last save** restores the previous `appconf.yaml`, kept as `appconf.yaml.bak` (undo again redoes).
+- **Reload config** sits in the page's save bar: it re-reads `appconf.yaml`, applies everything live (backends, models, settings), and refreshes the form. It is how a hand-edited file on the server gets picked up without a restart.
 
 **What applies at once:**
-- **Live:** timeouts, slots and queue limits, model aliases, keyless IP identity, unknown-route proxying, and the metrics token.
+- **Live:** timeouts, slots and queue limits, model aliases, keyless IP identity, label autopin, how far a client's own priority claim reaches, unknown-route proxying, the metrics token, the Activity history window and record cap, the audit knobs (mode, thresholds, watch floor, guard and spotter models, extra watch hosts) and the review knobs (model, backend, waits, transcript and per-message budgets, concurrency).
 - **After a restart:** largest request body.
 - **Read-only:** listen address, log files and store paths. Set these in `appconf.yaml`.
 
 **Admin password:**
 - **Change password** stores an argon2id hash as `settings.web_ui.password_hash` in `appconf.yaml`.
+- **User name:** `settings.web_ui.username`, else `LLMHERD_UI_USER`, else `admin`.
 - **Precedence:** the hash wins over `LLMHERD_UI_PASSWORD` and `settings.web_ui.password`. Those become the first-run password.
 - **Sessions:** other sessions are signed out.
 - **Forgot it?** Delete `password_hash` from `appconf.yaml` and restart; the configured password works again.
