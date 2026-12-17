@@ -419,3 +419,88 @@ instead of falling back to the Overview.
 
 - **WHEN** the operator follows a `#models` link
 - **THEN** the Backends page opens
+
+### Requirement: Activity groups by backend or by user
+
+The Activity box SHALL carry a grouping toggle with two choices: "By backend"
+(the default, grouping rows under backend headers as before) and "By user"
+(one header per display identity — the client, or `client:key` in key mode).
+In both modes group headers sort alphabetically, the per-group session cap and
+row content are identical, and the choice is remembered per browser.
+
+#### Scenario: Switch to user groups
+
+- **WHEN** the operator picks "By user" in the Activity box
+- **THEN** rows regroup under one header per identity carrying its colour
+  swatch, sorted alphabetically, and clicking a row still focuses its
+  conversation in the list below
+
+#### Scenario: The choice survives a reload
+
+- **WHEN** the page reloads after "By user" was picked
+- **THEN** Activity draws the user grouping again
+
+#### Scenario: Key mode splits identities
+
+- **WHEN** key mode is on and grouping is "By user"
+- **THEN** each `client:key` identity forms its own group, as everywhere the
+  identity is shown
+
+### Requirement: Activity name column resizes
+
+A drag handle between the name column and the track SHALL resize the Activity
+name column: dragging widens or narrows it between 110 px and half the box,
+the track takes the remaining width so the Activity box keeps its own width,
+the width is remembered per browser, and double-clicking the handle restores
+the default. On phones, where no name column is drawn, the handle is absent.
+
+#### Scenario: A long name becomes readable
+
+- **WHEN** the operator drags the handle to the right
+- **THEN** the name column grows, the track shortens by the same amount, and
+  more of each session name reads
+
+#### Scenario: The width persists
+
+- **WHEN** the page reloads after a drag
+- **THEN** the name column keeps the width it was dragged to
+
+#### Scenario: Double-click restores the default
+
+- **WHEN** the operator double-clicks the handle
+- **THEN** the column returns to its default width
+
+### Requirement: Capacity shows session pills
+
+Each online backend's capacity row SHALL list running sessions as squared
+pills, each showing the priority mark left of the session name, colour-keyed
+to the identity, instead of proportional bar segments. Waiting requests SHALL
+draw the same pills with a dashed border; each free slot SHALL get its own
+muted pill; pills SHALL try to stay on one row per backend and wrap when they
+cannot fit; each pill SHALL keep the tooltip its segment carried.
+
+#### Scenario: Running sessions read as named pills
+
+- **WHEN** two sessions run on a backend
+- **THEN** the row shows one pill per session with its priority mark left of
+  the name and its identity colour, clipped with an ellipsis when long, each
+  tooltip naming tokens, state and elapsed time
+
+#### Scenario: Waiting keeps its dashed shape
+
+- **WHEN** a request waits for a backend with runs on it
+- **THEN** it draws as a dashed-border pill on the row whose tooltip names
+  its queue position and wait
+
+#### Scenario: Each free slot gets its own pill
+
+- **WHEN** a backend has free slots
+- **THEN** the row carries one muted pill per free slot, so the free capacity
+  reads as a row of empty pills
+
+#### Scenario: Non-running states keep their text
+
+- **WHEN** a backend is offline or loading a model
+- **THEN** its row shows the text state instead of pills, and a waiting
+  request any backend could take lists on the shared "any backend" row as
+  dashed pills like the others
