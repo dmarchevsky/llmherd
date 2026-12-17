@@ -50,7 +50,7 @@ pub fn verify(hash: &str, password: &str) -> bool {
 ///    `web_ui.listen` on localhost can still administer over the network;
 /// 3. an enabled client key from `keys.toml`, but only when neither door above
 ///    exists — a client key is what a *client* holds, and a box full of client
-///    keys is not a box whose clients may reconfigure it.
+///    keys is not a box whose tenants may reconfigure it.
 pub struct AdminGate {
     api_key: Option<String>,
     web: Option<std::sync::Arc<crate::web::AuthState>>,
@@ -66,7 +66,7 @@ impl AdminGate {
 
     /// How the gate stands, for the startup log: one line naming what to hand
     /// out (or what to create) before `/admin/*` will answer.
-    pub fn describe(&self, clients: usize) -> String {
+    pub fn describe(&self, tenants: usize) -> String {
         let mut doors = Vec::new();
         if self.api_key.is_some() {
             doors.push("the proxy key (LLMHERD_API_KEY)");
@@ -77,7 +77,7 @@ impl AdminGate {
         if !doors.is_empty() {
             return format!("open to {}", doors.join(" or "));
         }
-        if clients > 0 {
+        if tenants > 0 {
             return "open to any enabled client key from keys.toml — everyone who can send a chat can also reconfigure the proxy; a dashboard password is the credential meant for this".to_string();
         }
         "CLOSED — answering 403 until a dashboard password exists (settings.web_ui.password or LLMHERD_UI_PASSWORD) or keys.toml has a client".to_string()
@@ -97,7 +97,7 @@ impl AdminGate {
         self.web.is_none()
             && self.api_key.is_none()
             && state
-                .clients
+                .tenants
                 .lock_or_recover()
                 .resolve(key)
                 .is_some_and(|c| !c.disabled)
@@ -143,7 +143,7 @@ impl AdminGate {
         }
         let hint = if !doors.is_empty() {
             format!("sign in with {}", doors.join(" or "))
-        } else if !state.clients.lock_or_recover().is_empty() {
+        } else if !state.tenants.lock_or_recover().is_empty() {
             "enable a client key in keys.toml, or set a dashboard password".to_string()
         } else {
             "set a dashboard password (settings.web_ui.password or LLMHERD_UI_PASSWORD) \
@@ -182,7 +182,7 @@ pub async fn guard(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clients::ClientStore;
+    use crate::tenants::TenantStore;
     use crate::dispatcher::AppState;
     use crate::lock::LockExt;
     use crate::web::{self, WebAuth};
@@ -202,15 +202,15 @@ mod tests {
             512 * 1024 * 1024,
         ));
         {
-            let mut clients = state.clients.lock_or_recover();
+            let mut tenants = state.tenants.lock_or_recover();
             for name in names {
-                clients.create_client(name, "").unwrap();
-                clients
+                tenants.create_tenant(name, "").unwrap();
+                tenants
                     .add_key(name, Some(&format!("{name}-key-0001")), "", false)
                     .unwrap();
             }
         }
-        let _ = ClientStore::in_memory;
+        let _ = TenantStore::in_memory;
         state
     }
 
@@ -258,7 +258,7 @@ mod tests {
         );
         assert!(gate.describe(0).starts_with("CLOSED"));
         // A client key does not help either once it is the only door and there
-        // are no clients: the answer explains how to make one.
+        // are no tenants: the answer explains how to make one.
         let with_client = state_with_clients(&["alice"]);
         assert!(
             gate.door(&with_client, &headers(&[("authorization", "Bearer nope")]))
@@ -308,9 +308,9 @@ mod tests {
     }
 
     /// With no credential of its own the box still has to be drivable, and the
-    /// only thing it can compare against is the key its clients already hold.
+    /// only thing it can compare against is the key its tenants already hold.
     #[tokio::test]
-    async fn a_client_key_drives_admin_only_when_nothing_better_exists() {
+    async fn a_tenant_key_drives_admin_only_when_nothing_better_exists() {
         let state = state_with_clients(&["alice"]);
         let gate = AdminGate::new(None, None);
         let bearer = headers(&[("authorization", "Bearer alice-key-0001")]);
@@ -334,7 +334,7 @@ mod tests {
     async fn a_disabled_client_key_is_not_a_door() {
         let state = state_with_clients(&["bob"]);
         state
-            .clients
+            .tenants
             .lock_or_recover()
             .set_disabled("bob", true)
             .unwrap();

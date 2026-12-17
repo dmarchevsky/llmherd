@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode},
     response::IntoResponse,
 };
-use crate::config::{ClientPriority, StickyMode};
+use crate::config::{TenantPriority, StickyMode};
 use crate::classify;
 use serde::Deserializer as _;
 use std::hash::Hasher;
@@ -85,7 +85,7 @@ pub struct Task {
     /// How many cache-hot dispatches this request was held behind by
     /// [`cold_hold`]; bounds the hold-back's delay.
     pub cache_passes: u8,
-    /// Label (or id) of the client API key that sent it, for per-key metrics.
+    /// Label (or id) of the tenant API key that sent it, for per-key metrics.
     pub key_label: Option<String>,
     /// Sticky-routing key for this request (see [`derive_session_key`]): the
     /// conversation it belongs to, and the backend that should serve it. `None`
@@ -94,13 +94,13 @@ pub struct Task {
     /// Human label for the session (`X-Session-name`), display only.
     pub session_label: Option<String>,
     /// Resolved scheduling level of this request (operator pin, else what the
-    /// client claimed, capped by `settings.client_priority`).
+    /// tenant claimed, capped by `settings.tenant_priority`).
     pub priority: Priority,
     /// Correlation id shared by this request's IN and OUT log events
     /// (see [`LogEvent::rid`]).
     pub rid: u64,
     /// True when body-text capture is switched off for this request: its
-    /// client or key does, or the request itself carries `X-Redact-Log`
+    /// tenant or key does, or the request itself carries `X-Redact-Log`
     /// (see [`redact_log_header`]). Log entries keep their metadata and
     /// carry no content.
     pub redact_text: bool,
@@ -797,7 +797,7 @@ impl BackendStatus {
             kv_free_pct: None,
             name: None,
             disabled: false,
-            last_user_ms: crate::clients::now_ms(),
+            last_user_ms: crate::tenants::now_ms(),
             review_running: false,
         }
     }
@@ -838,15 +838,15 @@ pub struct AppState {
     pub sticky_lag: std::sync::atomic::AtomicU64,
     /// `settings.sticky_max_entries`.
     pub sticky_max_entries: std::sync::atomic::AtomicU64,
-    /// `settings.client_priority` as a [`crate::config::ClientPriority`] disc.
-    pub client_priority: std::sync::atomic::AtomicU8,
+    /// `settings.tenant_priority` as a [`crate::config::TenantPriority`] disc.
+    pub tenant_priority: std::sync::atomic::AtomicU8,
     /// Operator-set priority pins, keyed by the six-hex **tag** the UI shows.
     /// Keyed by the tag and not by the conversation behind it on purpose: a tag
     /// is what an operator can see, and the conversation carrying it may not be
     /// resolvable yet (during its first request there is no affinity entry and
     /// the request has left the queue). An operator pin wins over what the
-    /// client claims, including pinning a session *down* to `Normal` so a noisy
-    /// client cannot lift itself. In memory only; the stale ones are pruned.
+    /// tenant claims, including pinning a session *down* to `Normal` so a noisy
+    /// tenant cannot lift itself. In memory only; the stale ones are pruned.
     pub session_pins: Mutex<HashMap<String, SessionPin>>,
     pub notify: Notify,
     pub backend_freed: Notify,
@@ -916,9 +916,9 @@ pub struct AppState {
     /// gigabytes to pile up; this bounds it in bytes. Read and updated only
     /// under the `queues` lock, so the checks are atomic with the push/pop.
     pub queued_bytes: std::sync::atomic::AtomicU64,
-    /// Clients and their API keys (see [`crate::clients`]). Starts empty and
-    /// in memory; `main` swaps in the store loaded from `clients_file`.
-    pub clients: Mutex<crate::clients::ClientStore>,
+    /// Clients and their API keys (see [`crate::tenants`]). Starts empty and
+    /// in memory; `main` swaps in the store loaded from `tenants_file`.
+    pub tenants: Mutex<crate::tenants::TenantStore>,
     /// Which models are served (see [`crate::model_policy`]). Starts open and
     /// in memory; `main` swaps in the store loaded from `models_file`. A leaf
     /// lock: nothing is acquired while it is held.
@@ -972,7 +972,7 @@ pub struct LogEvent {
     /// sticky-less traffic and control actions.
     pub session: Option<String>,
     /// True when `content` is absent because body-text capture is switched off
-    /// for this request's client, key or backend — not because there was none.
+    /// for this request's tenant, key or backend — not because there was none.
     pub redacted: bool,
 }
 
@@ -984,7 +984,7 @@ const FAIR_SHARE_HALF_LIFE: std::time::Duration = std::time::Duration::from_secs
 ///
 /// Ordering used to be by `processed_counts`, which is cumulative since
 /// startup and only counts fully delivered responses. Two things went wrong
-/// with that: a client whose requests always failed or disconnected never
+/// with that: a tenant whose requests always failed or disconnected never
 /// incremented it and so kept permanent priority over everyone else, and on a
 /// long-lived proxy a newcomer started thousands of requests "behind" an
 /// incumbent and monopolized every backend until it caught up. This score is
@@ -1052,12 +1052,12 @@ impl SessionKey {
 }
 
 /// How far a session jumps the queue. `Normal` is the fair order everything
-/// else follows; `High` is first inside its own client and cannot affect anyone
+/// else follows; `High` is first inside its own tenant and cannot affect anyone
 /// else's place; `Top` is first on the whole board, is never held back by the
 /// cache hold-back and may run one request over a backend's slot count to stay
 /// on the backend that holds its context. `Low` is the mirror of `High`: last
-/// inside its own client, and between clients it takes a turn only once no
-/// other client waits with a normal-or-above task that can route — scheduled
+/// inside its own tenant, and between tenants it takes a turn only once no
+/// other tenant waits with a normal-or-above task that can route — scheduled
 /// work fills free capacity, it never costs anyone a turn. After [`LOW_AGING`]
 /// of waiting a low task is scheduled as `Normal`, so it cannot starve.
 /// Ordering follows declaration order.
@@ -1071,7 +1071,7 @@ pub enum Priority {
 }
 
 impl Priority {
-    /// The level a client's `X-Session-Priority` asks for; anything unrecognised
+    /// The level a tenant's `X-Session-Priority` asks for; anything unrecognised
     /// (including an absent header) is `Normal`.
     fn parse(v: Option<&str>) -> Self {
         match v.map(str::trim).map(str::to_ascii_lowercase) {
@@ -1127,7 +1127,7 @@ pub fn sanitize_label(raw: Option<&str>) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// How many characters a client may claim as its identity.
+/// How many characters a tenant may claim as its identity.
 const MAX_IDENTITY_LEN: usize = 64;
 
 /// The queue/stats/blocking identity a keyless request claims with `X-User-ID`.
@@ -1137,7 +1137,7 @@ const MAX_IDENTITY_LEN: usize = 64;
 /// the request log and the dashboard, so an unbounded or control-character-laden value
 /// is an unbounded, terminal-poisoning one. Whitespace and control characters
 /// collapse to `-` (as session labels do), non-printing and symbolic characters
-/// outside ASCII (emoji, combining marks) are dropped, `:` is dropped — client
+/// outside ASCII (emoji, combining marks) are dropped, `:` is dropped — tenant
 /// names cannot contain one, so this is also what keeps the reserved
 /// `unverified:<name>` namespace unforgable from a header — and an empty result
 /// is `anonymous`. Case is preserved: identity equality is what it always was.
@@ -1192,7 +1192,7 @@ const CACHE_GRACE: usize = 2;
 const CACHE_HOLD_PASSES: u8 = 16;
 
 /// A `low` task that has waited this long is scheduled as `Normal`: the
-/// starvation guard on [`Priority::Low`]'s between-client deference, bounding
+/// starvation guard on [`Priority::Low`]'s between-tenant deference, bounding
 /// the worst-case wait for scheduled work under sustained normal traffic.
 const LOW_AGING: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
@@ -1426,7 +1426,7 @@ fn conv_cache_prior(state: &AppState, key: &SessionKey, backend_url: &str) -> Op
 /// never waste. Ollama folds model loading into its `prompt_eval_duration`,
 /// so its numbers are an upper bound.
 /// `shortcut: assumes one live conversation per session key per backend; a
-/// client whose turns interleave two models never accumulates two turns under
+/// tenant whose turns interleave two models never accumulates two turns under
 /// one key here (the model is part of the key), so nothing is misattributed.`
 fn estimate_cache_waste(prompt: u64, prompt_secs: f64, prev: Option<&ConvCache>) -> Option<f64> {
     let prev = prev.filter(|p| p.turns >= 1)?;
@@ -1728,8 +1728,8 @@ pub fn is_conversation_path(path: &str) -> bool {
 /// that tells us which thread a request belongs to is more reliable than any
 /// guess we can make from the prompt. Otherwise `prompt` mode fingerprints the
 /// conversation (chat clients resend the whole history every turn, so two turns
-/// of one thread share a prefix) and `identity` mode falls back to the client
-/// id, which is right for one-session-per-user setups and wrong for a client
+/// of one thread share a prefix) and `identity` mode falls back to the tenant
+/// id, which is right for one-session-per-user setups and wrong for a tenant
 /// running several conversations at once.
 ///
 /// Only completion routes are keyed; a metadata read or a pull has no cache to
@@ -1862,9 +1862,9 @@ fn parse_prompt(body: &[u8]) -> Option<Fp> {
 /// boilerplate. A parse problem means no fingerprint, never a wrong one.
 ///
 /// Two threads that open with the same words (say "hello") collide onto one
-/// preference. That is harmless: the key is per client and per model, and a
+/// preference. That is harmless: the key is per tenant and per model, and a
 /// preference the scheduler may still override, so the worst case is that one
-/// client's conversations queue together — which is what they do anyway.
+/// tenant's conversations queue together — which is what they do anyway.
 ///
 /// Cost: one more pass over an already-buffered body per completion request, with
 /// the conversation fields held as a tree while they are hashed. That is
@@ -2087,16 +2087,16 @@ fn session_label_header(headers: &HeaderMap) -> Option<String> {
 /// Whether the client asked to keep this request's body text out of the log:
 /// the `X-Redact-Log` header, whose *presence* is the whole flag — the value
 /// is ignored. One-way by construction: a client can only ever reduce what is
-/// stored about its own request; clearing a client/key/backend `redact_log`
+/// stored about its own request; clearing a tenant/key/backend `redact_log`
 /// from the request side is not possible.
 fn redact_log_header(headers: &HeaderMap) -> bool {
     headers.contains_key("x-redact-log")
 }
 
 /// The level a request goes out at: the operator's pin if there is one (a pin
-/// can also hold a session down at `Normal`), else what the client claimed
-/// (`X-Session-Priority`), capped by `settings.client_priority` and refused
-/// outright for unauthenticated traffic — a keyless client gets no say in the
+/// can also hold a session down at `Normal`), else what the tenant claimed
+/// (`X-Session-Priority`), capped by `settings.tenant_priority` and refused
+/// outright for unauthenticated traffic — a keyless tenant gets no say in the
 /// order everyone else queues in. The cap only strips *jumping* privileges, so
 /// a `low` claim — deference, not privilege — passes every mode untouched.
 pub fn resolve_priority(
@@ -2119,26 +2119,26 @@ pub fn resolve_priority(
             .and_then(|v| v.to_str().ok()),
     );
     // Neither ordinary traffic nor a request to be *last* needs the cap: the
-    // cap exists to stop a client jumping the order, and `low` never jumps.
+    // cap exists to stop a tenant jumping the order, and `low` never jumps.
     if claimed == Priority::Normal || claimed == Priority::Low {
         return claimed;
     }
-    match crate::config::ClientPriority::from_u8(
-        state.client_priority.load(std::sync::atomic::Ordering::Relaxed),
+    match crate::config::TenantPriority::from_u8(
+        state.tenant_priority.load(std::sync::atomic::Ordering::Relaxed),
     ) {
-        ClientPriority::Off => Priority::Normal,
-        // `top` asks to jump other clients; `self` only allows the intra-client
+        TenantPriority::Off => Priority::Normal,
+        // `top` asks to jump other tenants; `self` only allows the intra-tenant
         // jump, so the claim is clamped rather than ignored.
-        ClientPriority::Intra => Priority::High,
-        ClientPriority::Global => claimed,
+        TenantPriority::Intra => Priority::High,
+        TenantPriority::Global => claimed,
     }
 }
 
-/// The request a client would actually run next: the highest-priority queued
-/// one, and the earliest of those. Priority reorders **inside** a client only —
-/// between clients the fair order is untouched (the one exception: a client
+/// The request a tenant would actually run next: the highest-priority queued
+/// one, and the earliest of those. Priority reorders **inside** a tenant only —
+/// between tenants the fair order is untouched (the one exception: a tenant
 /// whose next task is effectively `low` waits behind the whole fair rotation,
-/// see [`low_tier_split`]), which is what keeps one loud client's `high`
+/// see [`low_tier_split`]), which is what keeps one loud tenant's `high`
 /// session from costing anyone else a turn.
 fn next_pos(q: &VecDeque<Task>) -> Option<usize> {
     (0..q.len()).max_by_key(|&p| (q[p].priority, std::cmp::Reverse(p)))
@@ -2380,7 +2380,7 @@ fn prune_low_sessions(state: &AppState) {
     });
 }
 
-/// True when the client's next task runs at `low` and has not aged into a
+/// True when the tenant's next task runs at `low` and has not aged into a
 /// normal turn yet (see [`LOW_AGING`]).
 fn front_is_low(
     user: &str,
@@ -2390,8 +2390,8 @@ fn front_is_low(
     next_task(queues.get(user)).is_some_and(|t| effective_priority(t, now) == Priority::Low)
 }
 
-/// Split the not-yet-placed clients of the fair rotation into the fair tier and
-/// the `low` tier: a client sits in the low tier while its next task is
+/// Split the not-yet-placed tenants of the fair rotation into the fair tier and
+/// the `low` tier: a tenant sits in the low tier while its next task is
 /// effectively `low`, and is dispatched only after every fair-tier candidate
 /// had (and lost) its turn this round — free capacity it soaks up, never a
 /// normal task's turn. Input order stands within each tier, so the caller's
@@ -2534,8 +2534,8 @@ impl AppState {
             sticky_ttl: std::sync::atomic::AtomicU64::new(1800),
             sticky_lag: std::sync::atomic::AtomicU64::new(0),
             sticky_max_entries: std::sync::atomic::AtomicU64::new(10_000),
-            client_priority: std::sync::atomic::AtomicU8::new(
-                crate::config::ClientPriority::Global as u8,
+            tenant_priority: std::sync::atomic::AtomicU8::new(
+                crate::config::TenantPriority::Global as u8,
             ),
             session_pins: Mutex::new(HashMap::new()),
             notify: Notify::new(),
@@ -2565,7 +2565,7 @@ impl AppState {
             audit: crate::audit::Audit::new(),
             review: crate::review::Review::new(),
             queued_bytes: std::sync::atomic::AtomicU64::new(0),
-            clients: Mutex::new(crate::clients::ClientStore::in_memory()),
+            tenants: Mutex::new(crate::tenants::TenantStore::in_memory()),
             model_policy: Mutex::new(crate::model_policy::ModelPolicyStore::in_memory()),
             metrics: crate::metrics::Metrics::new(),
             runs: crate::metrics::Runs::default(),
@@ -2655,16 +2655,16 @@ impl AppState {
         warn!("IP blocked: {}", ip);
     }
 
-    /// Block a queue identity. A registered client is blocked by disabling
-    /// it (saved with the client), so there is one switch per client rather
-    /// than a user block and a client flag that can disagree.
+    /// Block a queue identity. A registered tenant is blocked by disabling
+    /// it (saved with the tenant), so there is one switch per tenant rather
+    /// than a user block and a tenant flag that can disagree.
     pub fn block_user(&self, user_id: String) {
         {
-            let mut clients = self.clients.lock_or_recover();
-            if clients.is_registered(&user_id) {
-                match clients.set_disabled(&user_id, true) {
-                    Ok(()) => warn!("Client disabled: {}", user_id),
-                    Err(e) => warn!("Cannot disable client {}: {}", user_id, e),
+            let mut tenants = self.tenants.lock_or_recover();
+            if tenants.is_registered(&user_id) {
+                match tenants.set_disabled(&user_id, true) {
+                    Ok(()) => warn!("Tenant disabled: {}", user_id),
+                    Err(e) => warn!("Cannot disable tenant {}: {}", user_id, e),
                 }
                 return;
             }
@@ -2687,14 +2687,14 @@ impl AppState {
         info!("IP unblocked: {}", ip);
     }
 
-    /// Lift a block; for a registered client this enables it again.
+    /// Lift a block; for a registered tenant this enables it again.
     pub fn unblock_user(&self, user_id: &str) {
         {
-            let mut clients = self.clients.lock_or_recover();
-            if clients.is_disabled(user_id) {
-                match clients.set_disabled(user_id, false) {
-                    Ok(()) => info!("Client enabled: {}", user_id),
-                    Err(e) => warn!("Cannot enable client {}: {}", user_id, e),
+            let mut tenants = self.tenants.lock_or_recover();
+            if tenants.is_disabled(user_id) {
+                match tenants.set_disabled(user_id, false) {
+                    Ok(()) => info!("Tenant enabled: {}", user_id),
+                    Err(e) => warn!("Cannot enable tenant {}: {}", user_id, e),
                 }
             }
         }
@@ -2834,22 +2834,22 @@ impl AppState {
         !backends.is_empty() && !backends.iter().any(|(url, _)| policy.served(requested, url))
     }
 
-    /// Blocked user id, or disabled registered client.
+    /// Blocked user id, or disabled registered tenant.
     pub fn is_user_blocked(&self, user_id: &str) -> bool {
         // Separate statements: the two locks are never held together.
         let blocked = self.blocked_users.lock_or_recover().contains(user_id);
-        blocked || self.clients.lock_or_recover().is_disabled(user_id)
+        blocked || self.tenants.lock_or_recover().is_disabled(user_id)
     }
 
-    /// The queue identity for a request without a client key, from its
-    /// `X-User-ID`. Registered client names are reserved for requests that
-    /// present that client's key: a keyless claim of one is queued apart, as
-    /// `unverified:<name>`, so it gets none of the client's queue position,
-    /// priority or stats (client names cannot contain ':', so this never
-    /// collides with a real client).
+    /// The queue identity for a request without a tenant key, from its
+    /// `X-User-ID`. Registered tenant names are reserved for requests that
+    /// present that tenant's key: a keyless claim of one is queued apart, as
+    /// `unverified:<name>`, so it gets none of the tenant's queue position,
+    /// priority or stats (tenant names cannot contain ':', so this never
+    /// collides with a real tenant).
     pub fn unkeyed_identity(&self, claimed: &str) -> String {
         let claimed = sanitize_identity(claimed);
-        if self.clients.lock_or_recover().is_registered(&claimed) {
+        if self.tenants.lock_or_recover().is_registered(&claimed) {
             format!("unverified:{claimed}")
         } else {
             claimed
@@ -2857,9 +2857,9 @@ impl AppState {
     }
 
     /// Startup: turn user blocks on registered names (from before blocking a
-    /// client meant disabling it) into disabled clients.
-    pub fn apply_client_store(&self) {
-        let names = self.clients.lock_or_recover().names();
+    /// tenant meant disabling it) into disabled tenants.
+    pub fn apply_tenant_store(&self) {
+        let names = self.tenants.lock_or_recover().names();
         let migrate: Vec<String> = {
             let blocked = self.blocked_users.lock_or_recover();
             names.into_iter().filter(|n| blocked.contains(n)).collect()
@@ -2868,17 +2868,17 @@ impl AppState {
             return;
         }
         for name in &migrate {
-            if let Err(e) = self.clients.lock_or_recover().set_disabled(name, true) {
-                warn!("Cannot disable client {}: {}", name, e);
+            if let Err(e) = self.tenants.lock_or_recover().set_disabled(name, true) {
+                warn!("Cannot disable tenant {}: {}", name, e);
                 continue;
             }
             self.blocked_users.lock_or_recover().remove(name);
-            info!("User block on client {} converted to disabled client", name);
+            info!("User block on tenant {} converted to disabled tenant", name);
         }
         self.save_blocked_items();
     }
 
-    /// Move a renamed client's live state to its new name: queued requests,
+    /// Move a renamed tenant's live state to its new name: queued requests,
     /// counters, last IP, fair-share score. Requests already in
     /// flight finish under the old name (their accounting holds that key).
     pub fn rename_identity(&self, old: &str, new: &str) {
@@ -2904,14 +2904,14 @@ impl AppState {
         self.notify.notify_one();
     }
 
-    /// A client was just created. If its name was already in use as a plain
+    /// A tenant was just created. If its name was already in use as a plain
     /// id, carry that id's settings over: a user block becomes "disabled".
-    pub fn client_registered(&self, name: &str) {
+    pub fn tenant_registered(&self, name: &str) {
         let was_blocked = self.blocked_users.lock_or_recover().remove(name);
         if was_blocked {
             self.save_blocked_items();
-            if let Err(e) = self.clients.lock_or_recover().set_disabled(name, true) {
-                warn!("Cannot disable client {}: {}", name, e);
+            if let Err(e) = self.tenants.lock_or_recover().set_disabled(name, true) {
+                warn!("Cannot disable tenant {}: {}", name, e);
             }
         }
     }
@@ -3003,7 +3003,7 @@ fn model_base(id: &str) -> String {
 /// Every site that reads `models[].max_concurrent_requests` or touches
 /// `active_by_model` MUST use this one function. Keying the limits by one
 /// normalization and the in-flight counters by another meant a config entry
-/// `qwen/qwen3.8-27b` never matched a client asking for `qwen3.8-27b`: the
+/// `qwen/qwen3.8-27b` never matched a tenant asking for `qwen3.8-27b`: the
 /// limit silently fell back to 1, and the two spellings accumulated in
 /// separate counters, so the cap could be exceeded on a single backend.
 ///
@@ -3037,7 +3037,7 @@ fn name_matches_listed(requested: &str, listed: &str) -> bool {
 /// - equals the request after tag/case normalization (`smart_model_match_one`), or
 /// - equals it after full normalization (handles `@quant` suffixes on either side), or,
 /// - for bare requested names only — equals its publisher-stripped base, so a
-///   client asking `llama3` can reach `meta-llama/llama3:latest`.
+///   tenant asking `llama3` can reach `meta-llama/llama3:latest`.
 ///
 /// Owner-prefixed requests are strict: the backend must list that exact id up to
 /// tag/quant normalization.
@@ -3063,14 +3063,14 @@ pub fn strip_olla_prefix(path: &str) -> &str {
 /// generation time is measured from the first token to the end.
 fn record_speed(
     metrics: &crate::metrics::Metrics,
-    [client, model, backend]: [&str; 3],
+    [tenant, model, backend]: [&str; 3],
     usage: Option<crate::metrics::Usage>,
     first_token: Option<std::time::Instant>,
     live_tokens: u64,
     timing: &mut crate::stats::Timing,
 ) {
     use crate::metrics::{GEN_SECONDS, GEN_SPEED, GEN_TOKENS, PROMPT_EVAL_TOKENS, PROMPT_SECONDS, TTFT};
-    let labels = [client, model, backend];
+    let labels = [tenant, model, backend];
     let u = usage.unwrap_or_default();
     if first_token.is_none()
         && let Some(p) = u.prompt_secs
@@ -3717,7 +3717,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                 // Build candidate order: a `top` session first on the whole
                 // board (that is the point of `top`), then
                 // fair-share round-robin over the rest, and behind all of it
-                // the clients whose next turn is `low` (see [`low_tier_split`]).
+                // the tenants whose next turn is `low` (see [`low_tier_split`]).
                 // The order is
                 // a permutation of `active_users` held as indices — it used to
                 // be built by cloning the user ids into two more Vec<String>
@@ -3803,7 +3803,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                 }
                 // The `low` tier goes last — it takes a turn only when every
                 // fair-tier candidate above produced nothing routable this
-                // round — rotated among itself so low clients stay fair to
+                // round — rotated among itself so low tenants stay fair to
                 // each other.
                 if !low_tail.is_empty() {
                     let start = current_idx % low_tail.len();
@@ -3825,7 +3825,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                 'users: for &ui in &order {
                     let user_id = &active_users[ui];
                     let queue_len = queues.get(user_id).map(|q| q.len()).unwrap_or(0);
-                    // Inside one client the highest-priority request goes
+                    // Inside one tenant the highest-priority request goes
                     // first (an aged `low` counts as normal here, see
                     // [`effective_priority`]); among equals the queue order
                     // stands (the sort is stable). `pos` stays the queue index,
@@ -3834,7 +3834,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                     let mut positions: Vec<usize> = (0..queue_len).collect();
                     // Among equals, a large first prompt goes after the
                     // turns whose context is resident (see `defer_new_big`):
-                    // most agents share one client queue, so this is where a
+                    // most agents share one tenant queue, so this is where a
                     // new session would otherwise evict the working set.
                     if queue_len > 1
                         && let Some(q) = queues.get(user_id)
@@ -4134,7 +4134,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                                 );
                                 state.stats.record(crate::stats::Finished {
                                     at_ms: crate::stats::now_ms(),
-                                    client: user_id.clone(),
+                                    tenant: user_id.clone(),
                                     key: crate::stats::key_or_none(&dropped.key_label),
                                     model,
                                     backend: None,
@@ -4427,7 +4427,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                             .last_backend_idx
                             .store(last_idx, std::sync::atomic::Ordering::Relaxed);
                         if !metadata {
-                            backends[selected_backend_idx].last_user_ms = crate::clients::now_ms();
+                            backends[selected_backend_idx].last_user_ms = crate::tenants::now_ms();
                             backends[selected_backend_idx].active_requests += 1;
                             if let Some(ref m) = task.requested_model {
                                 let k = model_concurrency_key(m);
@@ -4516,7 +4516,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                     let m_key = task.key_label.clone();
                     let metrics = &state_clone.metrics;
                     // Tokens go to the per-request counter and, for requests
-                    // sent with a client key, the per-key one.
+                    // sent with a tenant key, the per-key one.
                     let count_tokens = |kind: &str, n: u64| {
                         metrics.inc(
                             &crate::metrics::TOKENS,
@@ -4558,7 +4558,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                         0 => None,
                         ms => Some(ms),
                     };
-                    // Either side can switch body text off: the client/key that
+                    // Either side can switch body text off: the tenant/key that
                     // sent it, or the backend serving it (a backend cannot reach
                     // back into the IN record, already written at arrival).
                     let redact = task.redact_text || backend_redact;
@@ -4587,7 +4587,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                         }
                         state_clone.stats.record(crate::stats::Finished {
                             at_ms: crate::stats::now_ms(),
-                            client: user_id.clone(),
+                            tenant: user_id.clone(),
                             key: crate::stats::key_or_none(&m_key),
                             model: m_model.clone(),
                             backend: Some(m_backend.clone()),
@@ -4664,7 +4664,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                                 .get(&user_id)
                                 .map(|ip| blocked_ips.contains(ip))
                                 .unwrap_or(false)
-                    } || state_clone.clients.lock_or_recover().is_disabled(&user_id);
+                    } || state_clone.tenants.lock_or_recover().is_disabled(&user_id);
 
                     if is_blocked || task.responder.is_closed() {
                         let mut dropped = state_clone.dropped_counts.lock_or_recover();
@@ -5018,7 +5018,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                                     let completion_tokens = timing.completion_tokens;
                                     let turn_end_ms = crate::convlog::now_unix_millis();
                                     outcome(
-                                        if client_disconnected { "client_gone" } else { "ok" },
+                                        if client_disconnected { "tenant_gone" } else { "ok" },
                                         timing,
                                         usage.is_some(),
                                     );
@@ -5082,7 +5082,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                                                 status: Some(status.as_u16()),
                                                 resp_bytes: Some(total_bytes),
                                                 backend: Some(backend_url.clone()),
-                                                outcome: "client_gone".into(),
+                                                outcome: "tenant_gone".into(),
                                                 prompt_tokens: Some(prompt_tokens),
                                                 completion_tokens: Some(completion_tokens),
                                                 waste_secs,
@@ -5090,13 +5090,13 @@ pub async fn run_worker(state: Arc<AppState>) {
                                             }),
                                         ));
                                         log_out(
-                                            "dropped (client gone)".into(),
+                                            "dropped (tenant gone)".into(),
                                             Some(backend_url.clone()),
                                             None,
                                         );
                                     }
                                 } else {
-                                    outcome("client_gone", Default::default(), false);
+                                    outcome("tenant_gone", Default::default(), false);
                                 }
                                 // Mark-only, and after the fact on purpose: the
                                 // client already has its answer. The audit judges
@@ -5196,7 +5196,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                         if !metadata {
                             // A long request ending starts the review's quiet
                             // window, not the moment it began.
-                            b.last_user_ms = crate::clients::now_ms();
+                            b.last_user_ms = crate::tenants::now_ms();
                             b.active_requests = b.active_requests.saturating_sub(1);
                             if let Some(ref m) = task.requested_model {
                                 let k = model_concurrency_key(m);
@@ -5265,13 +5265,13 @@ pub async fn proxy_handler(
     }
     let ip = addr.ip();
     let body = state.apply_model_alias(body);
-    // A client key decides the queue identity and beats `X-User-ID`, so a key
-    // holder cannot hop queues. No key, or one no client owns, falls back to
+    // A tenant key decides the queue identity and beats `X-User-ID`, so a key
+    // holder cannot hop queues. No key, or one no tenant owns, falls back to
     // `X-User-ID` as before.
-    let client = crate::auth::extract_api_key(&headers)
-        .and_then(|key| state.clients.lock_or_recover().resolve(&key));
-    let user_id = match &client {
-        Some(c) => c.client.clone(),
+    let tenant = crate::auth::extract_api_key(&headers)
+        .and_then(|key| state.tenants.lock_or_recover().resolve(&key));
+    let user_id = match &tenant {
+        Some(c) => c.tenant.clone(),
         None => match headers.get("X-User-ID").and_then(|h| h.to_str().ok()) {
             Some(claimed) => state.unkeyed_identity(claimed),
             None if state.ip_identity.load(std::sync::atomic::Ordering::Relaxed) => {
@@ -5290,14 +5290,14 @@ pub async fn proxy_handler(
             1.0,
         );
     };
-    if let Some(c) = &client {
+    if let Some(c) = &tenant {
         state.metrics.inc(
             &crate::metrics::KEY_REQUESTS,
-            &[&c.client, &c.key_id, &c.key_label],
+            &[&c.tenant, &c.key_id, &c.key_label],
             1.0,
         );
         if c.disabled {
-            warn!("Request with a key of disabled client: {} (IP: {})", user_id, ip);
+            warn!("Request with a key of disabled tenant: {} (IP: {})", user_id, ip);
             refused("blocked");
             return (StatusCode::FORBIDDEN, "Client disabled").into_response();
         }
@@ -5473,7 +5473,7 @@ pub async fn proxy_handler(
     // Which API key sent it, resolved once: the same string the stats ring and
     // the per-key metrics label carry, so it is also what a compaction links
     // its candidate parents on.
-    let key_label = client.as_ref().map(|c| {
+    let key_label = tenant.as_ref().map(|c| {
         if c.key_label.is_empty() {
             c.key_id.clone()
         } else {
@@ -5522,8 +5522,8 @@ pub async fn proxy_handler(
     // Kept copy of the conversation tag: `session_key` moves into the task.
     let session_tag = session_key.as_ref().map(SessionKey::tag);
     // The label is display-only and the priority is resolved here, once: the
-    // pin can also come from the operator, and the client's claim is capped by
-    // `settings.client_priority`. A linked compaction goes out at the level its
+    // pin can also come from the operator, and the tenant's claim is capped by
+    // `settings.tenant_priority`. A linked compaction goes out at the level its
     // thread is being served at — so an inherited `top` also takes the one extra
     // overbook slot that level buys, which is what "same priority as the parent"
     // means taken literally.
@@ -5536,7 +5536,7 @@ pub async fn proxy_handler(
         None => resolve_priority(
             state.as_ref(),
             &headers,
-            client.is_some(),
+            tenant.is_some(),
             session_key.as_ref(),
         ),
     };
@@ -5546,7 +5546,7 @@ pub async fn proxy_handler(
     // Request-log content is captured before `body` moves into the Task.
     let body_len = body.len() as u64;
     let redact_text =
-        client.as_ref().is_some_and(|c| c.redact_log) || redact_log_header(&headers);
+        tenant.as_ref().is_some_and(|c| c.redact_log) || redact_log_header(&headers);
     let content = (!redact_text).then(|| {
         Arc::new(crate::convlog::truncate_utf8(
             &body,
@@ -5623,7 +5623,7 @@ pub async fn proxy_handler(
             );
             state.stats.record(crate::stats::Finished {
                 at_ms: crate::stats::now_ms(),
-                client: user_id.clone(),
+                tenant: user_id.clone(),
                 key: crate::stats::key_or_none(&task.key_label),
                 model: model_label.clone(),
                 backend: None,
@@ -5687,7 +5687,7 @@ pub async fn proxy_handler(
             );
             state.stats.record(crate::stats::Finished {
                 at_ms: crate::stats::now_ms(),
-                client: user_id.clone(),
+                tenant: user_id.clone(),
                 key: crate::stats::key_or_none(&task.key_label),
                 model: model_label.clone(),
                 backend: None,
@@ -6486,7 +6486,7 @@ mod tests {
     }
 
     /// The wiring proof for the `low` tier: with the only routable work
-    /// waiting in the low tier while a normal-fronted client waits on work no
+    /// waiting in the low tier while a normal-fronted tenant waits on work no
     /// backend can route, the scheduled task still dispatches — free capacity
     /// is taken, and the normal task (whose fail-fast cannot fire before its
     /// 1 s `stuck_timeout`) is still waiting when it does.
@@ -6756,20 +6756,20 @@ mod tests {
         assert_eq!(chat[0].1.as_deref(), Some("Bearer client-key"));
     }
 
-    fn add_test_client(state: &Arc<AppState>, name: &str, key: &str) {
-        let mut clients = state.clients.lock_or_recover();
-        clients.create_client(name, "").expect("create client");
-        clients.add_key(name, Some(key), "", false).expect("add key");
+    fn add_test_tenant(state: &Arc<AppState>, name: &str, key: &str) {
+        let mut tenants = state.tenants.lock_or_recover();
+        tenants.create_tenant(name, "").expect("create tenant");
+        tenants.add_key(name, Some(key), "", false).expect("add key");
     }
 
-    /// A client key picks the queue (over the client's own `X-User-ID`) and
+    /// A tenant key picks the queue (over the tenant's own `X-User-ID`) and
     /// is stripped before forwarding, so the backend token applies instead.
     #[tokio::test]
-    async fn client_key_sets_queue_user_and_is_not_forwarded() {
+    async fn tenant_key_sets_queue_identity_and_is_not_forwarded() {
         let (url, calls) = spawn_recording_backend().await;
         let state = new_test_state(vec![url]);
         arm_ollama_backend(&state, Some("sekrit".to_string()));
-        add_test_client(&state, "alice", "alice-key-123");
+        add_test_tenant(&state, "alice", "alice-key-123");
         let worker = tokio::spawn(run_worker(state.clone()));
 
         let mut headers = HeaderMap::new();
@@ -6807,15 +6807,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disabled_client_key_is_rejected() {
+    async fn disabled_tenant_key_is_rejected() {
         let state = new_test_state(vec!["http://127.0.0.1:9".into()]);
-        add_test_client(&state, "bob", "bob-key-0001");
+        add_test_tenant(&state, "bob", "bob-key-0001");
         state
-            .clients
+            .tenants
             .lock_or_recover()
-            .update_client(
+            .update_tenant(
                 "bob",
-                crate::clients::ClientPatch {
+                crate::tenants::TenantPatch {
                     disabled: Some(true),
                     ..Default::default()
                 },
@@ -6912,7 +6912,7 @@ mod tests {
     }
 
     /// Without the header text is still stored (no regression), and the
-    /// header can never switch *on* what a client key's `redact_log` switched
+    /// header can never switch *on* what a tenant key's `redact_log` switched
     /// off — the flag is one-way even when it asks nicely (`: 0`).
     #[tokio::test]
     async fn redact_log_header_is_one_way() {
@@ -6920,9 +6920,9 @@ mod tests {
         let state = new_test_state(vec![url]);
         arm_ollama_backend(&state, None);
         {
-            let mut clients = state.clients.lock_or_recover();
-            clients.create_client("alice", "").expect("create client");
-            clients
+            let mut tenants = state.tenants.lock_or_recover();
+            tenants.create_tenant("alice", "").expect("create tenant");
+            tenants
                 .add_key("alice", Some("alice-key-123"), "", true)
                 .expect("add key");
         }
@@ -6949,12 +6949,12 @@ mod tests {
         worker.abort();
     }
 
-    /// A key no client owns changes nothing: `X-User-ID` still decides.
+    /// A key no tenant owns changes nothing: `X-User-ID` still decides.
     /// (Observed through a block on that user, so no backend is needed.)
     #[tokio::test]
     async fn unknown_key_falls_back_to_user_header() {
         let state = new_test_state(vec!["http://127.0.0.1:9".into()]);
-        add_test_client(&state, "alice", "alice-key-123");
+        add_test_tenant(&state, "alice", "alice-key-123");
         // Set directly: `block_user` would persist to the working directory.
         state.blocked_users.lock_or_recover().insert("carol".to_string());
 
@@ -6981,12 +6981,12 @@ mod tests {
         assert_eq!(&body[..], b"User blocked");
     }
 
-    /// A keyless request may not take a registered client's name through
+    /// A keyless request may not take a registered tenant's name through
     /// `X-User-ID`: it is queued apart as `unverified:<name>`.
     #[tokio::test]
-    async fn unkeyed_claim_of_client_name_is_queued_apart() {
+    async fn unkeyed_claim_of_tenant_name_is_queued_apart() {
         let state = new_test_state(vec!["http://127.0.0.1:9".into()]);
-        add_test_client(&state, "alice", "alice-key-123");
+        add_test_tenant(&state, "alice", "alice-key-123");
 
         let mut headers = HeaderMap::new();
         headers.insert("X-User-ID", "alice".parse().expect("header value"));
@@ -7012,17 +7012,17 @@ mod tests {
     }
 
     #[test]
-    fn blocking_a_client_disables_it() {
+    fn blocking_a_tenant_disables_it() {
         let state = new_test_state(vec!["http://127.0.0.1:9".into()]);
-        add_test_client(&state, "alice", "alice-key-123");
+        add_test_tenant(&state, "alice", "alice-key-123");
 
         state.block_user("alice".into());
-        assert!(state.clients.lock_or_recover().is_disabled("alice"));
+        assert!(state.tenants.lock_or_recover().is_disabled("alice"));
         assert!(state.blocked_users.lock_or_recover().is_empty());
         assert!(state.is_user_blocked("alice"));
 
         state.unblock_user("alice");
-        assert!(!state.clients.lock_or_recover().is_disabled("alice"));
+        assert!(!state.tenants.lock_or_recover().is_disabled("alice"));
         assert!(!state.is_user_blocked("alice"));
 
         // Unregistered ids still use the user block list.
@@ -7031,15 +7031,15 @@ mod tests {
     }
 
     #[test]
-    fn client_store_converts_blocks_to_disabled() {
+    fn tenant_store_converts_blocks_to_disabled() {
         let state = new_test_state(vec!["http://127.0.0.1:9".into()]);
-        add_test_client(&state, "alice", "alice-key-123");
-        add_test_client(&state, "bob", "bob-key-0001");
+        add_test_tenant(&state, "alice", "alice-key-123");
+        add_test_tenant(&state, "bob", "bob-key-0001");
         state.blocked_users.lock_or_recover().insert("bob".into());
         state.blocked_users.lock_or_recover().insert("carol".into());
 
-        state.apply_client_store();
-        assert!(state.clients.lock_or_recover().is_disabled("bob"));
+        state.apply_tenant_store();
+        assert!(state.tenants.lock_or_recover().is_disabled("bob"));
         let blocked = state.blocked_users.lock_or_recover().clone();
         assert_eq!(blocked, ["carol".to_string()].into_iter().collect());
     }
@@ -7047,7 +7047,7 @@ mod tests {
     #[test]
     fn rename_moves_live_state() {
         let state = new_test_state(vec!["http://127.0.0.1:9".into()]);
-        add_test_client(&state, "old", "rename-key-01");
+        add_test_tenant(&state, "old", "rename-key-01");
         let (tx, _rx) = mpsc::channel(1);
         state.queues.lock_or_recover().entry("old".into()).or_default().push_back(Task {
             kind: None,
@@ -7074,11 +7074,11 @@ mod tests {
         state.processed_counts.lock_or_recover().insert("old".into(), 7);
 
         state
-            .clients
+            .tenants
             .lock_or_recover()
-            .update_client(
+            .update_tenant(
                 "old",
-                crate::clients::ClientPatch {
+                crate::tenants::TenantPatch {
                     name: Some("new".into()),
                     ..Default::default()
                 },
@@ -7139,7 +7139,7 @@ mod tests {
         let text = crate::metrics::render(&state);
         assert!(
             // No key, no X-User-ID: identified by address (`ip_identity`).
-            text.contains(r#"llmherd_requests_total{client="ip-127.0.0.1",model="llama3",endpoint="/v1/chat/completions",outcome="hidden_model"} 1"#),
+            text.contains(r#"llmherd_requests_total{tenant="ip-127.0.0.1",model="llama3",endpoint="/v1/chat/completions",outcome="hidden_model"} 1"#),
             "{text}"
         );
         assert!(!state.model_blocked("phi4:14b"));
@@ -7202,7 +7202,7 @@ mod tests {
         assert!(names(res).await.is_empty());
     }
 
-    /// One request end to end: per-client/model counters, latency
+    /// One request end to end: per-tenant/model counters, latency
     /// histograms and token usage parsed from the backend's answer.
     #[tokio::test]
     async fn metrics_record_a_served_request() {
@@ -7234,9 +7234,9 @@ mod tests {
         let state = new_test_state(vec![url.clone()]);
         arm_ollama_backend(&state, None);
         {
-            let mut clients = state.clients.lock_or_recover();
-            clients.create_client("alice", "").expect("client");
-            clients
+            let mut tenants = state.tenants.lock_or_recover();
+            tenants.create_tenant("alice", "").expect("tenant");
+            tenants
                 .add_key("alice", Some("alice-key-123"), "laptop", false)
                 .expect("key");
         }
@@ -7269,32 +7269,32 @@ mod tests {
         let backend = crate::metrics::backend_label(&url);
         let text = crate::metrics::render(&state);
         for line in [
-            r#"llmherd_requests_total{client="alice",model="llama3",endpoint="/api/chat",outcome="ok"} 1"#.to_string(),
-            format!(r#"llmherd_backend_responses_total{{client="alice",model="llama3",backend="{backend}",code="200"}} 1"#),
-            format!(r#"llmherd_tokens_total{{client="alice",model="llama3",backend="{backend}",kind="prompt"}} 7"#),
-            format!(r#"llmherd_tokens_total{{client="alice",model="llama3",backend="{backend}",kind="completion"}} 9"#),
-            r#"llmherd_request_bytes_total{client="alice",model="llama3"} 32"#.to_string(),
-            r#"llmherd_queue_wait_seconds_count{client="alice",model="llama3"} 1"#.to_string(),
+            r#"llmherd_requests_total{tenant="alice",model="llama3",endpoint="/api/chat",outcome="ok"} 1"#.to_string(),
+            format!(r#"llmherd_backend_responses_total{{tenant="alice",model="llama3",backend="{backend}",code="200"}} 1"#),
+            format!(r#"llmherd_tokens_total{{tenant="alice",model="llama3",backend="{backend}",kind="prompt"}} 7"#),
+            format!(r#"llmherd_tokens_total{{tenant="alice",model="llama3",backend="{backend}",kind="completion"}} 9"#),
+            r#"llmherd_request_bytes_total{tenant="alice",model="llama3"} 32"#.to_string(),
+            r#"llmherd_queue_wait_seconds_count{tenant="alice",model="llama3"} 1"#.to_string(),
             format!(r#"llmherd_request_duration_seconds_count{{model="llama3",backend="{backend}"}} 1"#),
             format!(r#"llmherd_backend_up{{backend="{backend}",api_type="Ollama"}} 1"#),
-            r#"llmherd_client_key_tokens_total{client="alice",key="laptop",kind="completion"} 9"#.to_string(),
-            r#"llmherd_client_key_tokens_total{client="alice",key="laptop",kind="prompt"} 7"#.to_string(),
+            r#"llmherd_tenant_key_tokens_total{tenant="alice",key="laptop",kind="completion"} 9"#.to_string(),
+            r#"llmherd_tenant_key_tokens_total{tenant="alice",key="laptop",kind="prompt"} 7"#.to_string(),
             format!(r#"llmherd_backend_free_slots{{backend="{backend}"}} 1"#),
             // Speed from Ollama's durations: 9 tokens in 0.3 s = 30 tok/s.
-            format!(r#"llmherd_generation_seconds_total{{client="alice",model="llama3",backend="{backend}"}} 0.3"#),
-            format!(r#"llmherd_generation_tokens_total{{client="alice",model="llama3",backend="{backend}"}} 9"#),
-            format!(r#"llmherd_prompt_seconds_total{{client="alice",model="llama3",backend="{backend}"}} 0.25"#),
-            format!(r#"llmherd_prompt_eval_tokens_total{{client="alice",model="llama3",backend="{backend}"}} 7"#),
+            format!(r#"llmherd_generation_seconds_total{{tenant="alice",model="llama3",backend="{backend}"}} 0.3"#),
+            format!(r#"llmherd_generation_tokens_total{{tenant="alice",model="llama3",backend="{backend}"}} 9"#),
+            format!(r#"llmherd_prompt_seconds_total{{tenant="alice",model="llama3",backend="{backend}"}} 0.25"#),
+            format!(r#"llmherd_prompt_eval_tokens_total{{tenant="alice",model="llama3",backend="{backend}"}} 7"#),
             format!(r#"llmherd_generation_speed_tokens_per_second_bucket{{model="llama3",backend="{backend}",le="30"}} 1"#),
             format!(r#"llmherd_generation_speed_tokens_per_second_bucket{{model="llama3",backend="{backend}",le="20"}} 0"#),
             // Not streamed: TTFT is the backend's prompt time.
-            format!(r#"llmherd_time_to_first_token_seconds_sum{{client="alice",model="llama3",backend="{backend}"}} 0.25"#),
+            format!(r#"llmherd_time_to_first_token_seconds_sum{{tenant="alice",model="llama3",backend="{backend}"}} 0.25"#),
         ] {
             assert!(text.contains(&line), "missing: {line}\n{text}");
         }
     }
 
-    /// Waiting requests are reported by client and model, with the age of
+    /// Waiting requests are reported by tenant and model, with the age of
     /// the oldest; an offline backend has no free slots.
     #[test]
     fn queue_and_slot_gauges() {
@@ -7304,10 +7304,10 @@ mod tests {
         state.backends.lock_or_recover()[0].is_online = false;
         let text = crate::metrics::render(&state);
         assert!(
-            text.contains(r#"llmherd_queue_depth{client="tester",model="llama3"} 1"#),
+            text.contains(r#"llmherd_queue_depth{tenant="tester",model="llama3"} 1"#),
             "{text}"
         );
-        assert!(text.contains(r#"llmherd_queue_oldest_seconds{client="tester",model="llama3"} "#));
+        assert!(text.contains(r#"llmherd_queue_oldest_seconds{tenant="tester",model="llama3"} "#));
         assert!(text.contains(r#"llmherd_backend_free_slots{backend="127.0.0.1:9"} 0"#));
     }
 
@@ -7329,7 +7329,7 @@ mod tests {
             kind: None,
             link: None,
             at_ms: crate::stats::now_ms(),
-            client: "tester".into(),
+            tenant: "tester".into(),
             key: "none".into(),
             model: "llama3".into(),
             backend: Some("127.0.0.1:10".into()),
@@ -7526,8 +7526,8 @@ mod tests {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = call(&state, "/api/chat", br#"{"model":"llama3"}"#).await;
         let text = crate::metrics::render(&state);
-        assert!(text.contains(r#"client="ip-127.0.0.1",model="llama3",endpoint="/api/chat",outcome="hidden_model"} 1"#), "{text}");
-        assert!(text.contains(r#"client="anonymous",model="llama3",endpoint="/api/chat",outcome="hidden_model"} 1"#), "{text}");
+        assert!(text.contains(r#"tenant="ip-127.0.0.1",model="llama3",endpoint="/api/chat",outcome="hidden_model"} 1"#), "{text}");
+        assert!(text.contains(r#"tenant="anonymous",model="llama3",endpoint="/api/chat",outcome="hidden_model"} 1"#), "{text}");
     }
 
     // -- Scheduler-tier integration tests ------------------------------------
@@ -8392,7 +8392,7 @@ mod tests {
         assert_eq!(queued_rids(&state), vec![2], "the held slot did not go to another session");
         assert_eq!(state.backends.lock().unwrap()[0].processed_count, 0);
 
-        // The owner's follow-up arrives (same client queue, behind the other).
+        // The owner's follow-up arrives (same tenant queue, behind the other).
         let _rx_owner = enqueue_session(&state, "dm", &owner, Priority::Normal, 3);
         let served = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
@@ -8885,9 +8885,9 @@ mod tests {
     // -- Session priority ---------------------------------------------------
     //
     // Three levels: `normal` is the fair order, `high` jumps only inside its own
-    // client, `top` jumps everybody and pays for it with a context switch. Two
-    // sources: what the client claims in a header (capped by
-    // `settings.client_priority`) and what an operator pins by tag, which always
+    // tenant, `top` jumps everybody and pays for it with a context switch. Two
+    // sources: what the tenant claims in a header (capped by
+    // `settings.tenant_priority`) and what an operator pins by tag, which always
     // wins — in both directions.
 
     fn prio_headers(v: &str) -> HeaderMap {
@@ -8924,29 +8924,29 @@ mod tests {
     }
 
     #[test]
-    fn client_priority_caps_what_a_client_may_claim() {
+    fn tenant_priority_caps_what_a_tenant_may_claim() {
         let state = new_test_state(vec!["http://127.0.0.1:11434".into()]);
         let cases = [
-            (ClientPriority::Off, "high", Priority::Normal),
-            (ClientPriority::Off, "top", Priority::Normal),
-            (ClientPriority::Intra, "high", Priority::High),
-            // `self` may not jump other clients, so `top` is clamped, not ignored.
-            (ClientPriority::Intra, "top", Priority::High),
-            (ClientPriority::Global, "high", Priority::High),
-            (ClientPriority::Global, "top", Priority::Top),
+            (TenantPriority::Off, "high", Priority::Normal),
+            (TenantPriority::Off, "top", Priority::Normal),
+            (TenantPriority::Intra, "high", Priority::High),
+            // `self` may not jump other tenants, so `top` is clamped, not ignored.
+            (TenantPriority::Intra, "top", Priority::High),
+            (TenantPriority::Global, "high", Priority::High),
+            (TenantPriority::Global, "top", Priority::Top),
             // `low` is deference, not privilege: the cap never upgrades it, so
             // it passes every mode — scheduled work keeps its lane even when
-            // the deployment tells clients their claims are ignored.
-            (ClientPriority::Off, "low", Priority::Low),
-            (ClientPriority::Intra, "low", Priority::Low),
-            (ClientPriority::Global, "low", Priority::Low),
+            // the deployment tells tenants their claims are ignored.
+            (TenantPriority::Off, "low", Priority::Low),
+            (TenantPriority::Intra, "low", Priority::Low),
+            (TenantPriority::Global, "low", Priority::Low),
             // Anything unrecognised is ordinary traffic, as is no header at all.
-            (ClientPriority::Global, "please", Priority::Normal),
-            (ClientPriority::Global, "", Priority::Normal),
+            (TenantPriority::Global, "please", Priority::Normal),
+            (TenantPriority::Global, "", Priority::Normal),
         ];
         for (mode, claimed, want) in cases {
             state
-                .client_priority
+                .tenant_priority
                 .store(mode as u8, std::sync::atomic::Ordering::Relaxed);
             assert_eq!(
                 resolve_priority(&state, &prio_headers(claimed), true, None),
@@ -9003,17 +9003,17 @@ mod tests {
     }
 
     #[test]
-    fn low_tasks_yield_to_normal_turns_across_clients() {
+    fn low_tasks_yield_to_normal_turns_across_tenants() {
         let active: Vec<String> = vec!["sched".into(), "user".into()];
         let mut queues: HashMap<String, VecDeque<Task>> = HashMap::new();
         queues.insert("sched".into(), std::iter::once(task_with(Priority::Low)).collect());
         queues.insert("user".into(), std::iter::once(task_with(Priority::Normal)).collect());
         let now = std::time::Instant::now();
         let (fair, low) = low_tier_split(&active, &queues, &[], now);
-        assert_eq!(fair, vec![1], "the normal-fronted client keeps its fair turn");
+        assert_eq!(fair, vec![1], "the normal-fronted tenant keeps its fair turn");
         assert_eq!(
             low, vec![0],
-            "the low-fronted client waits behind the whole rotation"
+            "the low-fronted tenant waits behind the whole rotation"
         );
         // An aged low task rejoins the fair tier: the deference is bounded.
         let mut aged = task_with(Priority::Low);
@@ -9022,17 +9022,17 @@ mod tests {
         let (fair, low) = low_tier_split(&active, &queues, &[], now);
         assert_eq!(fair, vec![0, 1], "aged low queues as normal, in load order");
         assert!(low.is_empty());
-        // Already-placed clients (top) are not re-split.
+        // Already-placed tenants (top) are not re-split.
         let (fair, low) = low_tier_split(&active, &queues, &[1], now);
         assert_eq!((fair.as_slice(), low.as_slice()), ([0].as_ref(), [].as_ref()));
     }
 
     #[test]
-    fn an_operator_pin_outranks_the_clients_claim_in_both_directions() {
+    fn an_operator_pin_outranks_the_tenant_claim_in_both_directions() {
         let state = new_test_state(vec!["http://127.0.0.1:11434".into()]);
         state
-            .client_priority
-            .store(ClientPriority::Global as u8, std::sync::atomic::Ordering::Relaxed);
+            .tenant_priority
+            .store(TenantPriority::Global as u8, std::sync::atomic::Ordering::Relaxed);
         let k = key("thread", "m");
         let loud = prio_headers("top");
         assert_eq!(
@@ -9104,7 +9104,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clients_own_queue_runs_priority_first_then_arrival_order() {
+    fn a_tenants_own_queue_runs_priority_first_then_arrival_order() {
         let q: std::collections::VecDeque<Task> = [
             Priority::Normal,
             Priority::High,
@@ -9192,7 +9192,7 @@ mod tests {
             "the escape bytes go and the split collapses to one dash"
         );
         assert_eq!(sanitize_identity("\u{1b}\u{7}"), "anonymous");
-        // A `:` would let a keyless client spell itself into the reserved
+        // A `:` would let a keyless tenant spell itself into the reserved
         // `unverified:<name>` namespace.
         assert_eq!(sanitize_identity("unverified:alice"), "unverifiedalice");
         assert_eq!(sanitize_identity("a".repeat(300).as_str()).chars().count(), 64);
@@ -9216,7 +9216,7 @@ mod tests {
     #[test]
     fn the_claimed_identity_is_the_sanitized_one() {
         let state = new_test_state(vec!["http://127.0.0.1:9".into()]);
-        add_test_client(&state, "alice", "alice-key-123");
+        add_test_tenant(&state, "alice", "alice-key-123");
         assert_eq!(state.unkeyed_identity("alice"), "unverified:alice");
         assert_eq!(state.unkeyed_identity("unverified:alice"), "unverifiedalice");
         assert_eq!(state.unkeyed_identity("\u{1b}\u{7}"), "anonymous");
@@ -9345,7 +9345,7 @@ mod tests {
         .unwrap();
         assert!(fp.conversation.starts_with("p:"));
 
-        // Identity mode pins a whole client id, and `identity` is not `prompt`.
+        // Identity mode pins a whole tenant id, and `identity` is not `prompt`.
         assert_eq!(
             derive_session_key(
                 StickyMode::Identity,

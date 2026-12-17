@@ -950,7 +950,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "omq-usage-{}-{}",
             std::process::id(),
-            crate::clients::random_hex(6)
+            crate::tenants::random_hex(6)
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("llmherd-usage.json").to_string_lossy().into_owned();
@@ -1030,11 +1030,11 @@ mod tests {
         let t = l.totals(Group::User, Split::Day, &f, &p);
         let old_day = local_date(old);
         let today = local_date(now);
-        assert_eq!(t.rows_total, 3, "two clients on the old day plus one today");
+        assert_eq!(t.rows_total, 3, "two tenants on the old day plus one today");
         assert_eq!(t.rows.len(), 3);
         // A split reads as a timeline: the older day first, biggest first in it.
         assert_eq!((t.rows[0].label.as_str(), t.rows[0].sub.as_str()), ("alice", old_day.as_str()));
-        assert_eq!(t.rows[0].counts.input, 100, "one row per client per day");
+        assert_eq!(t.rows[0].counts.input, 100, "one row per tenant per day");
         assert_eq!((t.rows[1].label.as_str(), t.rows[1].sub.as_str()), ("bob", old_day.as_str()));
         assert_eq!((t.rows[2].label.as_str(), t.rows[2].sub.as_str()), ("alice", today.as_str()));
         assert_eq!(t.counts.input, 180, "the summary counts every token once");
@@ -1080,7 +1080,7 @@ mod tests {
     fn split_keeps_the_largest_rows_and_complete_days() {
         let l = UsageLedger::default();
         let now = crate::stats::now_ms();
-        // 120 clients over five days: 600 entity-day rows, past the cap.
+        // 120 tenants over five days: 600 entity-day rows, past the cap.
         for d in 0..5 {
             for i in 0..120 {
                 rec(
@@ -1103,9 +1103,9 @@ mod tests {
         assert!((4..=5).contains(&t.days.len()), "the day list is never truncated");
         let days_sum: u64 = t.days.iter().map(|r| r.counts.input).sum();
         assert_eq!(days_sum, t.counts.input, "the days still sum to the summary");
-        // Falsifiable, not a tautology: every client spends `100 + i` in and 10
+        // Falsifiable, not a tautology: every tenant spends `100 + i` in and 10
         // out a day, so the 500 largest of the 600 pairs are exactly the 100
-        // biggest clients — `user-20` is the smallest one that may appear, and
+        // biggest tenants — `user-20` is the smallest one that may appear, and
         // nobody below it may. A swapped sort-and-truncate, or an ascending
         // sort, lets `user-0` in and fails here.
         assert!(

@@ -32,7 +32,7 @@ pub const EDITABLE: &[(&str, bool)] = &[
     ("sticky_ttl", true),
     ("sticky_lag", true),
     ("sticky_max_entries", true),
-    ("client_priority", true),
+    ("tenant_priority", true),
     ("allow_all_routes", true),
     ("metrics_token", true),
     ("log_content_limit", true),
@@ -72,7 +72,7 @@ pub const STARTUP_ONLY: &[&str] = &[
     "request_log_max_total_bytes",
     "request_log_max_days",
     "request_log_flush_secs",
-    "clients_file",
+    "tenants_file",
     "models_file",
 ];
 
@@ -94,7 +94,7 @@ pub fn defaults() -> Settings {
         sticky_ttl: Some(1800),
         sticky_lag: Some(0),
         sticky_max_entries: Some(10_000),
-        client_priority: Some(crate::config::ClientPriority::Global),
+        tenant_priority: Some(crate::config::TenantPriority::Global),
         request_log_path: Some("llmherd-requests.jsonl".into()),
         request_log_max_bytes: None,
         request_log_max_files: None,
@@ -106,7 +106,7 @@ pub fn defaults() -> Settings {
         history_max_records: Some(50_000),
         max_body_bytes: Some(64 * 1024 * 1024),
         max_queued_bytes: Some(512 * 1024 * 1024),
-        clients_file: Some(crate::clients::DEFAULT_CLIENTS_FILE.into()),
+        tenants_file: Some(crate::tenants::DEFAULT_TENANTS_FILE.into()),
         models_file: Some(crate::model_policy::DEFAULT_MODELS_FILE.into()),
         metrics_token: None,
         web_ui: None,
@@ -229,7 +229,7 @@ pub fn apply(state: &AppState, eff: &Settings) {
     // Label autopin lives on the store itself, so every door that resolves a
     // key (proxy auth, proxy identity, admin gate) sees the same switch.
     state
-        .clients
+        .tenants
         .lock_or_recover()
         .set_label_autopin(eff.label_autopin.unwrap_or(false));
     state.sticky_mode.store(
@@ -246,11 +246,11 @@ pub fn apply(state: &AppState, eff: &Settings) {
             .unwrap_or(10_000) as u64,
         Relaxed,
     );
-    state.client_priority.store(
+    state.tenant_priority.store(
         *eff
-            .client_priority
+            .tenant_priority
             .as_ref()
-            .unwrap_or(&crate::config::ClientPriority::Global)
+            .unwrap_or(&crate::config::TenantPriority::Global)
             as u8,
         Relaxed,
     );
@@ -313,7 +313,7 @@ pub fn reload(state: &Arc<AppState>) -> Result<usize, String> {
     Ok(n)
 }
 
-/// Where a store file named in the settings (`clients_file`, `models_file`)
+/// Where a store file named in the settings (`tenants_file`, `models_file`)
 /// lives.
 ///
 /// An absolute path is used as given. A relative one is resolved from
@@ -630,7 +630,7 @@ mod tests {
         for at_ms in [1, 2, 3] {
             state.stats.record(crate::stats::Finished {
                 at_ms,
-                client: "a".into(),
+                tenant: "a".into(),
                 key: "none".into(),
                 model: "m".into(),
                 backend: None,
@@ -690,11 +690,11 @@ mod tests {
         assert!(!state.backends.lock_or_recover()[0].redact_log);
     }
 
-    /// The autopin switch reaches the live client store: off nothing enrols,
-    /// on a `<client>:<label>` key does, and an apply with off stops further
+    /// The autopin switch reaches the live tenant store: off nothing enrols,
+    /// on a `<tenant>:<label>` key does, and an apply with off stops further
     /// enrolments without hiding the enrolled key.
     #[test]
-    fn label_autopin_applies_to_client_store() {
+    fn label_autopin_applies_to_tenant_store() {
         let state = Arc::new(AppState::new(
             vec![("http://a:1".to_string(), None)],
             5,
@@ -708,26 +708,26 @@ mod tests {
             512 * 1024 * 1024,
         ));
         state
-            .clients
+            .tenants
             .lock_or_recover()
-            .create_client("alice", "")
+            .create_tenant("alice", "")
             .unwrap();
 
         let mut eff = defaults();
         apply(&state, &eff);
         assert_eq!(
-            state.clients.lock_or_recover().resolve("alice:laptop"),
+            state.tenants.lock_or_recover().resolve("alice:laptop"),
             None
         );
 
         eff.label_autopin = Some(true);
         apply(&state, &eff);
         let r = state
-            .clients
+            .tenants
             .lock_or_recover()
             .resolve("alice:laptop")
             .unwrap();
-        assert_eq!(r.client, "alice");
+        assert_eq!(r.tenant, "alice");
         assert_eq!(r.key_label, "laptop");
 
         eff.label_autopin = Some(false);
@@ -735,15 +735,15 @@ mod tests {
         // The enrolled key is a normal key: it keeps resolving exactly.
         assert_eq!(
             state
-                .clients
+                .tenants
                 .lock_or_recover()
                 .resolve("alice:laptop")
                 .unwrap()
-                .client,
+                .tenant,
             "alice"
         );
         assert_eq!(
-            state.clients.lock_or_recover().resolve("alice:tablet"),
+            state.tenants.lock_or_recover().resolve("alice:tablet"),
             None
         );
     }
@@ -786,20 +786,20 @@ mod tests {
 
         // New setup: nothing anywhere yet -> next to the config.
         assert_eq!(
-            store_path("clients.json", &cfg, &cwd),
-            (cfg.join("clients.json"), false)
+            store_path("tenants.json", &cfg, &cwd),
+            (cfg.join("tenants.json"), false)
         );
         // Old layout: the file is only in the working directory -> keep using it.
-        std::fs::write(cwd.join("clients.json"), "{}").unwrap();
+        std::fs::write(cwd.join("tenants.json"), "{}").unwrap();
         assert_eq!(
-            store_path("clients.json", &cfg, &cwd),
-            (cwd.join("clients.json"), true)
+            store_path("tenants.json", &cfg, &cwd),
+            (cwd.join("tenants.json"), true)
         );
         // Moved next to the config: that copy wins.
-        std::fs::write(cfg.join("clients.json"), "{}").unwrap();
+        std::fs::write(cfg.join("tenants.json"), "{}").unwrap();
         assert_eq!(
-            store_path("clients.json", &cfg, &cwd),
-            (cfg.join("clients.json"), false)
+            store_path("tenants.json", &cfg, &cwd),
+            (cfg.join("tenants.json"), false)
         );
         // Absolute paths are taken as given.
         assert_eq!(
@@ -808,8 +808,8 @@ mod tests {
         );
         // Config in the working directory: one place, never "legacy".
         assert_eq!(
-            store_path("clients.json", &cwd, &cwd),
-            (cwd.join("clients.json"), false)
+            store_path("tenants.json", &cwd, &cwd),
+            (cwd.join("tenants.json"), false)
         );
         let _ = std::fs::remove_dir_all(&root);
 

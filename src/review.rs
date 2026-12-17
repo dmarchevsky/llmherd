@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
-use crate::clients::now_ms;
+use crate::tenants::now_ms;
 use crate::config::ReviewSettings;
 use crate::dispatcher::{ApiFamily, AppState, BackendStatus};
 use crate::lock::LockExt;

@@ -48,8 +48,8 @@ pub enum StickyMode {
     /// whole history get affinity without sending anything (default).
     #[default]
     Prompt,
-    /// Plus the client identity itself: each user gets one home backend. Right
-    /// for one-session-per-user setups, wrong for a client running several
+    /// Plus the tenant identity itself: each user gets one home backend. Right
+    /// for one-session-per-user setups, wrong for a tenant running several
     /// conversations at once.
     Identity,
 }
@@ -65,14 +65,14 @@ impl StickyMode {
     }
 }
 
-/// How far a client's self-declared session priority reaches. See
-/// `Settings::client_priority`.
+/// How far a tenant's self-declared session priority reaches. See
+/// `Settings::tenant_priority`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ClientPriority {
+pub enum TenantPriority {
     /// Priority is operator-set only; the header is ignored.
     Off,
-    /// `high` is honoured inside its own client; `top` is treated as `high`.
+    /// `high` is honoured inside its own tenant; `top` is treated as `high`.
     /// (`self` is a Rust keyword, hence the rename.)
     #[serde(rename = "self")]
     Intra,
@@ -81,12 +81,12 @@ pub enum ClientPriority {
     Global,
 }
 
-impl ClientPriority {
+impl TenantPriority {
     pub fn from_u8(v: u8) -> Self {
         match v {
-            0 => ClientPriority::Off,
-            1 => ClientPriority::Intra,
-            _ => ClientPriority::Global,
+            0 => TenantPriority::Off,
+            1 => TenantPriority::Intra,
+            _ => TenantPriority::Global,
         }
     }
 }
@@ -133,22 +133,22 @@ pub struct Settings {
     /// routing, the model policy and metrics; reloaded with the config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_aliases: Option<std::collections::BTreeMap<String, String>>,
-    /// Identify requests that carry neither a client key nor `X-User-ID` by
+    /// Identify requests that carry neither a tenant key nor `X-User-ID` by
     /// their address, as `ip-<address>` (default true). False: they all
     /// share the `anonymous` queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip_identity: Option<bool>,
-    /// Label autopin (default false): a presented key that no client owns and
-    /// reads `<client>:<label>` — an enabled client's name, a colon, a label —
-    /// becomes that client's key with that label, saved at once. On, knowing a
-    /// client name is enough to enrol a key for it; off keeps today's rules.
+    /// Label autopin (default false): a presented key that no tenant owns and
+    /// reads `<tenant>:<label>` — an enabled tenant's name, a colon, a label —
+    /// becomes that tenant's key with that label, saved at once. On, knowing a
+    /// tenant name is enough to enrol a key for it; off keeps today's rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_autopin: Option<bool>,
     /// Keep a conversation on the backend that served its previous turn, so a
     /// multi-turn prompt is not re-prefilled elsewhere (default `prompt`).
     /// `off` disables it, `header` honors only an explicit session id, `prompt`
     /// also fingerprints the conversation's first turn, `identity` pins a whole
-    /// client id to one backend.
+    /// tenant id to one backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticky_routing: Option<StickyMode>,
     /// How long a conversation may be idle and still keep its backend, in
@@ -165,15 +165,15 @@ pub struct Settings {
     /// (default 10000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticky_max_entries: Option<usize>,
-    /// How far a `X-Session-Priority` a client declares for itself reaches
+    /// How far a `X-Session-Priority` a tenant declares for itself reaches
     /// (default `global`). `off`: the header is ignored and priority is
-    /// operator-only. `self`: `high` (first within its own client) is honoured,
-    /// `top` is treated as `high`. `global`: both are honoured, so a client can
+    /// operator-only. `self`: `high` (first within its own tenant) is honoured,
+    /// `top` is treated as `high`. `global`: both are honoured, so a tenant can
     /// put its session first on the whole board. Either way the header is
-    /// honoured only for authenticated clients, and an operator pin always
-    /// wins over what the client claims.
+    /// honoured only for authenticated tenants, and an operator pin always
+    /// wins over what the tenant claims.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_priority: Option<ClientPriority>,
+    pub tenant_priority: Option<TenantPriority>,
     /// Path of the size-rotated request log file. Relative paths (and the
     /// default "llmherd-requests.jsonl") resolve from the folder holding
     /// `appconf.yaml`, like every other state file.
@@ -232,12 +232,12 @@ pub struct Settings {
     /// one oversized body can never deadlock the proxy against itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_queued_bytes: Option<u64>,
-    /// Where clients and their API keys are stored (default "clients.yaml").
+    /// Where tenants and their API keys are stored (default "tenants.yaml").
     /// Managed from the web UI. Like the other store files, a relative path
     /// is resolved from the folder holding this config file (see
     /// `settings::store_path`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clients_file: Option<String>,
+    pub tenants_file: Option<String>,
     /// Where the model filter rules are stored (default "models.yaml").
     /// Managed from the web UI's Models page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -599,7 +599,7 @@ pub struct Backend {
     /// Keep the log entry but store no response text for traffic served by this
     /// backend: status, size, timing and the rest of the record stay as they
     /// were. A request's own text is logged before routing, so it is covered by
-    /// the client/key setting, not by this one.
+    /// the tenant/key setting, not by this one.
     #[serde(default, skip_serializing_if = "is_false")]
     pub redact_log: bool,
 }
@@ -754,12 +754,12 @@ impl Settings {
             port, host, timeout, load_keep_alive, allow_all_routes, stuck_timeout,
             max_concurrent_per_backend, detect_backend_slots, model_aliases, ip_identity,
             label_autopin,
-            sticky_routing, sticky_ttl, sticky_lag, sticky_max_entries, client_priority,
+            sticky_routing, sticky_ttl, sticky_lag, sticky_max_entries, tenant_priority,
             request_log_path, request_log_max_bytes, request_log_max_files,
             request_log_max_total_bytes, request_log_max_days,
             request_log_flush_secs, log_content_limit,
             history_hours, history_max_records,
-            max_body_bytes, max_queued_bytes, clients_file, models_file,
+            max_body_bytes, max_queued_bytes, tenants_file, models_file,
             metrics_token, web_ui, audit, review
         )
     }

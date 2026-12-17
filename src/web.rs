@@ -25,7 +25,7 @@ use std::sync::atomic::Ordering;
 use tracing::{info, warn};
 
 use crate::auth::{basic_credentials, constant_time_eq};
-use crate::clients::{ClientPatch, StoreError};
+use crate::tenants::{TenantPatch, StoreError};
 use crate::control::{self, ControlAction, LoadOptions};
 use crate::dispatcher::AppState;
 
@@ -248,10 +248,10 @@ pub fn router_with_state(auth: Arc<AuthState>) -> Router<Arc<AppState>> {
         .route("/settings/backends", post(settings::add_backend).put(settings::update_backend))
         .route("/settings/backends/remove", post(settings::remove_backend))
         .route("/settings/backends/test", post(settings::test_backend))
-        .route("/clients", get(list_clients).post(create_client))
+        .route("/clients", get(list_clients).post(create_tenant))
         .route(
             "/clients/{name}",
-            axum::routing::patch(update_client).delete(delete_client),
+            axum::routing::patch(update_tenant).delete(delete_tenant),
         )
         .route("/clients/{name}/keys", post(add_key))
         .route("/models", get(get_models))
@@ -482,7 +482,7 @@ struct StateView {
 
 #[derive(Serialize)]
 struct RunView {
-    client: String,
+    tenant: String,
     /// API key label, or `none`.
     key: String,
     model: String,
@@ -716,7 +716,7 @@ async fn get_state(State(state): State<Arc<AppState>>) -> Json<StateView> {
                     rid: r.rid,
                     dispatch_ms: r.dispatch_ms,
                     first_token_ms: r.first_token_ms,
-                    client: r.client,
+                    tenant: r.tenant,
                     key: r.key,
                     model: r.model,
                     backend: r.backend,
@@ -727,12 +727,12 @@ async fn get_state(State(state): State<Arc<AppState>>) -> Json<StateView> {
             users: sorted(
                 &snap
                     .blocked_users
-                    .difference(&snap.disabled_clients)
+                    .difference(&snap.disabled_tenants)
                     .cloned()
                     .collect(),
             ),
             ips,
-            clients: sorted(&snap.disabled_clients),
+            clients: sorted(&snap.disabled_tenants),
         },
     })
 }
@@ -1032,7 +1032,7 @@ async fn list_logs(
             seq: next_seq + i as u64,
             at_ms: f.at_ms,
             dir: "OUT",
-            user: f.client,
+            user: f.tenant,
             model: if f.model == "none" { None } else { Some(f.model) },
             backend: f.backend,
             info: f.outcome.to_string(),
@@ -1383,8 +1383,8 @@ async fn reload_config(State(state): State<Arc<AppState>>) -> ApiResult<serde_js
 
 // ------------------------------------------------------- clients & keys
 
-async fn list_clients(State(state): State<Arc<AppState>>) -> Json<Vec<crate::clients::ClientView>> {
-    Json(state.clients.lock_or_recover().list())
+async fn list_clients(State(state): State<Arc<AppState>>) -> Json<Vec<crate::tenants::TenantView>> {
+    Json(state.tenants.lock_or_recover().list())
 }
 
 #[derive(Deserialize)]
@@ -1394,23 +1394,23 @@ struct NewClient {
     note: String,
 }
 
-async fn create_client(
+async fn create_tenant(
     State(state): State<Arc<AppState>>,
     Json(body): Json<NewClient>,
 ) -> ApiResult<serde_json::Value> {
     state
-        .clients
+        .tenants
         .lock_or_recover()
-        .create_client(&body.name, &body.note)?;
-    state.client_registered(body.name.trim());
+        .create_tenant(&body.name, &body.note)?;
+    state.tenant_registered(body.name.trim());
     info!("web: client '{}' created", body.name.trim());
     ok()
 }
 
-async fn update_client(
+async fn update_tenant(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
-    Json(patch): Json<ClientPatch>,
+    Json(patch): Json<TenantPatch>,
 ) -> ApiResult<serde_json::Value> {
     let disabled = patch.disabled;
     let renamed = patch
@@ -1420,9 +1420,9 @@ async fn update_client(
         .filter(|n| *n != name)
         .map(str::to_string);
     state
-        .clients
+        .tenants
         .lock_or_recover()
-        .update_client(&name, patch)?;
+        .update_tenant(&name, patch)?;
     if let Some(new) = &renamed {
         state.rename_identity(&name, new);
         info!("web: client '{}' renamed to '{}'", name, new);
@@ -1435,11 +1435,11 @@ async fn update_client(
     ok()
 }
 
-async fn delete_client(
+async fn delete_tenant(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> ApiResult<serde_json::Value> {
-    state.clients.lock_or_recover().delete_client(&name)?;
+    state.tenants.lock_or_recover().delete_tenant(&name)?;
     warn!("web: client '{}' deleted", name);
     ok()
 }
@@ -1458,9 +1458,9 @@ async fn add_key(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
     Json(body): Json<NewKey>,
-) -> ApiResult<crate::clients::ApiKey> {
+) -> ApiResult<crate::tenants::ApiKey> {
     let key = state
-        .clients
+        .tenants
         .lock_or_recover()
         .add_key(&name, body.key.as_deref(), &body.label, body.redact_log)?;
     // The key itself is never logged.
@@ -1491,7 +1491,7 @@ async fn patch_key(
         ));
     }
     state
-        .clients
+        .tenants
         .lock_or_recover()
         .update_key(&id, body.label.as_deref(), body.redact_log)?;
     info!("web: key {id} updated (label and/or capture switch)");
@@ -1502,7 +1502,7 @@ async fn delete_key(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<serde_json::Value> {
-    state.clients.lock_or_recover().delete_key(&id)?;
+    state.tenants.lock_or_recover().delete_key(&id)?;
     warn!("web: key {} revoked", id);
     ok()
 }
@@ -1998,7 +1998,7 @@ mod tests {
         let conf = std::env::temp_dir().join(format!(
             "omq-web-conf-{}-{}.yaml",
             std::process::id(),
-            crate::clients::random_hex(6)
+            crate::tenants::random_hex(6)
         ));
         Arc::new(AppState::new(
             vec![("http://127.0.0.1:9".to_string(), None)],
@@ -2019,7 +2019,7 @@ mod tests {
     fn test_convlog() -> crate::convlog::ConvLogger {
         // Its own folder: every logger keeps its sessions next to its path.
         let path = std::env::temp_dir()
-            .join(format!("omq-web-conv-{}-{}", std::process::id(), crate::clients::random_hex(6)))
+            .join(format!("omq-web-conv-{}-{}", std::process::id(), crate::tenants::random_hex(6)))
             .join("requests.jsonl");
         crate::convlog::ConvLogger::start(
             path.to_string_lossy().into_owned(),
@@ -2035,7 +2035,7 @@ mod tests {
     fn record_fresh(state: &AppState, key: &str, user: &str) {
         use crate::convlog::{Begin, MsgMeta, Note, Resp};
         let key = key.to_string();
-        let now = crate::clients::now_ms();
+        let now = crate::tenants::now_ms();
         state.convlog.note(Note::Begin(Box::new(Begin {
             kind: None,
             link: None,
@@ -2087,7 +2087,7 @@ mod tests {
             name: name.into(),
             enabled: true,
             backend: String::new(),
-            client: String::new(),
+            tenant: String::new(),
             label: String::new(),
             prompt_id: String::new(),
             model: String::new(),
@@ -2576,7 +2576,7 @@ mod tests {
         });
         let rec = |at_ms: u64, rid: Option<u64>, outcome: &'static str| crate::stats::Finished {
             at_ms,
-            client: "dm".into(),
+            tenant: "dm".into(),
             key: "main".into(),
             model: "qwen".into(),
             backend: Some("gpu1".into()),
@@ -2631,7 +2631,7 @@ mod tests {
         let now = crate::stats::now_ms();
         let rec = |at_ms: u64, rid: u64| crate::stats::Finished {
             at_ms,
-            client: "dm".into(),
+            tenant: "dm".into(),
             key: "main".into(),
             model: "qwen".into(),
             backend: Some("gpu1".into()),
@@ -2878,7 +2878,7 @@ mod tests {
         let now = crate::stats::now_ms();
         let rec = |at_ms: u64, rid: Option<u64>| crate::stats::Finished {
             at_ms,
-            client: "alice".into(),
+            tenant: "alice".into(),
             key: "main".into(),
             model: "qwen".into(),
             backend: Some("gpu1".into()),
@@ -2948,7 +2948,7 @@ mod tests {
     #[tokio::test]
     async fn conv_endpoints_resolve_history_in_a_fresh_process() {
         let dir = std::env::temp_dir()
-            .join(format!("omq-web-cold-{}-{}", std::process::id(), crate::clients::random_hex(6)));
+            .join(format!("omq-web-cold-{}-{}", std::process::id(), crate::tenants::random_hex(6)));
         let path = dir.join("requests.jsonl").to_string_lossy().into_owned();
         // A line has reached a conversation file under `sessions/`.
         let flushed = || {
@@ -3171,16 +3171,16 @@ mod tests {
         // The conversation was just recorded, so the sweep leaves it in its
         // cooldown; moving the clock past the cooldown sends exactly one
         // automatic review, and the next sweep claims the conversation no more.
-        crate::review::auto::sweep_now(&state, crate::clients::now_ms());
+        crate::review::auto::sweep_now(&state, crate::tenants::now_ms());
         assert!(state.review.list(None).is_empty(), "no review before the cooldown has passed");
-        crate::review::auto::sweep_now(&state, crate::clients::now_ms() + 6 * 60 * 1000);
+        crate::review::auto::sweep_now(&state, crate::tenants::now_ms() + 6 * 60 * 1000);
         let jobs = state.review.list(None);
         assert_eq!(jobs.len(), 1, "only the fresh conversation is inside the lookback");
         assert_eq!(jobs[0]["auto"], true);
         assert_eq!(jobs[0]["rule_id"], id.as_str());
         assert_eq!(jobs[0]["conv_key"], "alice#fresh");
         assert_eq!(jobs[0]["model"], "qwen3:32b", "the rule without a model uses the Settings default");
-        crate::review::auto::sweep_now(&state, crate::clients::now_ms() + 7 * 60 * 1000);
+        crate::review::auto::sweep_now(&state, crate::tenants::now_ms() + 7 * 60 * 1000);
         assert_eq!(state.review.list(None).len(), 1, "a rule reviews a conversation once");
 
         let res = send(c.delete(api(&format!("review-rules/{id}")))).send().await.unwrap();
@@ -3198,8 +3198,8 @@ mod tests {
         state
             .review
             .apply(crate::config::ReviewSettings { model: "m".into(), ..Default::default() });
-        state.review.upsert_rule(rule("digest", |r| { r.client = "alice".into(); r.batch = 3; })).unwrap();
-        let now = crate::clients::now_ms();
+        state.review.upsert_rule(rule("digest", |r| { r.tenant = "alice".into(); r.batch = 3; })).unwrap();
+        let now = crate::tenants::now_ms();
         crate::review::auto::sweep_now(&state, now + 6 * 60 * 1000);
         assert!(state.review.list(None).is_empty(), "the batch still waits for its third company");
         crate::review::auto::sweep_now(&state, now + 11 * 60 * 1000);
@@ -3222,8 +3222,8 @@ mod tests {
         state
             .review
             .apply(crate::config::ReviewSettings { model: "m".into(), ..Default::default() });
-        state.review.upsert_rule(rule("flood", |r| { r.client = "flood".into(); })).unwrap();
-        let now = crate::clients::now_ms();
+        state.review.upsert_rule(rule("flood", |r| { r.tenant = "flood".into(); })).unwrap();
+        let now = crate::tenants::now_ms();
         crate::review::auto::sweep_now(&state, now + 6 * 60 * 1000);
         assert_eq!(state.review.list(None).len(), crate::review::auto::MAX_SENDS_PER_SWEEP);
         crate::review::auto::sweep_now(&state, now + 7 * 60 * 1000);
@@ -3241,7 +3241,7 @@ mod tests {
         state
             .review
             .apply(crate::config::ReviewSettings { model: "m".into(), ..Default::default() });
-        let dir = std::env::temp_dir().join(format!("omq-retry-{}", crate::clients::random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("omq-retry-{}", crate::tenants::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("777-1.json"),
@@ -3316,7 +3316,7 @@ mod tests {
         {
             let mut b = state.backends.lock_or_recover();
             b[0].available_models = Arc::new(["qwen3:32b".to_string()].into_iter().collect());
-            b[0].last_user_ms = crate::clients::now_ms(); // a user was just here
+            b[0].last_user_ms = crate::tenants::now_ms(); // a user was just here
         }
         let cfg = crate::config::ReviewSettings { model: "qwen3:32b".into(), quiet_secs: 1, ..Default::default() };
         state.review.apply(cfg.clone());
@@ -3360,7 +3360,7 @@ mod tests {
         assert!(user.contains("=== Turn 1") && user.contains("hello back"), "{user}");
 
         // A user request touches the backend: the next review waits again.
-        state.backends.lock_or_recover()[0].last_user_ms = crate::clients::now_ms();
+        state.backends.lock_or_recover()[0].last_user_ms = crate::tenants::now_ms();
         let next = state.review.submit(&state, req("alice#a3f19c")).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert_eq!(state.review.get(&next.id).unwrap().status, crate::review::Status::Queued);
@@ -3602,7 +3602,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
-        assert_eq!(state.clients.lock_or_recover().len(), 0);
+        assert_eq!(state.tenants.lock_or_recover().len(), 0);
 
         let res = post("clients", json!({"name": "alice", "note": "n"}), true)
             .await
@@ -3644,7 +3644,7 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let labels: Vec<String> = state
-            .clients
+            .tenants
             .lock_or_recover()
             .list()
             .iter()
@@ -3654,7 +3654,7 @@ mod tests {
         // The capture switch rides the same PATCH route: off for this key means
         // its requests log entries without body text.
         let gkey = generated["key"].as_str().unwrap();
-        assert!(!state.clients.lock_or_recover().resolve(gkey).unwrap().redact_log);
+        assert!(!state.tenants.lock_or_recover().resolve(gkey).unwrap().redact_log);
         let res = c
             .patch(format!("{base}/ui/api/keys/{kid}"))
             .basic_auth("admin", Some("pw"))
@@ -3664,7 +3664,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert!(state.clients.lock_or_recover().resolve(gkey).unwrap().redact_log);
+        assert!(state.tenants.lock_or_recover().resolve(gkey).unwrap().redact_log);
         // A key no longer changes owner: that is a delete plus a new key.
         let res = c
             .patch(format!("{base}/ui/api/keys/{kid}"))
@@ -3686,11 +3686,11 @@ mod tests {
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             state
-                .clients
+                .tenants
                 .lock_or_recover()
                 .resolve("my-own-key-1")
                 .unwrap()
-                .client,
+                .tenant,
             "alice"
         );
 
@@ -3705,7 +3705,7 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         {
-            let mut st = state.clients.lock_or_recover();
+            let mut st = state.tenants.lock_or_recover();
             assert!(st.list().iter().any(|cl| cl.name == "alice" && cl.redact_log));
             assert!(
                 st.resolve("my-own-key-1").unwrap().redact_log,
@@ -3723,7 +3723,7 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         assert!(!state
-            .clients
+            .tenants
             .lock_or_recover()
             .resolve("my-own-key-1")
             .unwrap()
@@ -3780,7 +3780,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert!(!state.clients.lock_or_recover().is_disabled("alice"));
+        assert!(!state.tenants.lock_or_recover().is_disabled("alice"));
 
         // Renaming a registered client still answers OK.
         let res = c
@@ -3803,7 +3803,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert!(!state.clients.lock_or_recover().is_registered("alice2"));
+        assert!(!state.tenants.lock_or_recover().is_registered("alice2"));
     }
 
     #[tokio::test]
