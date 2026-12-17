@@ -8,6 +8,15 @@ Entries before the rename keep the names that were current at the time.
 
 ### Added
 
+- **Activity view enhancements.** The Activity graph takes a **By backend /
+  By user** toggle: rows group under the backend that served them or under
+  the client identity that sent them (`client:key` in key mode), remembered
+  per browser. The seam between the name column and the tracks is a drag
+  handle: dragging makes the names wider and the tracks narrower — the
+  panel's own width never moves — double-click resets, and the width is
+  remembered. The Capacity board drops the proportional bar: each session
+  stands as a squared pill (priority mark, name, identity colour; waiting
+  dashed), and every free slot is its own muted pill.
 - **Settings that were only in the file are now on the page.** The client
   priority claim, label autopin, the Activity history window and record cap,
   the audit watch floor, guard model and extra watch hosts, and the review

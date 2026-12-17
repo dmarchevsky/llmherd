@@ -45,6 +45,9 @@ const S = {
   us: storedUsage(),         // Usage page: period, grouping, custom range, filters
   usage: null,               // api/usage: the payload the Usage page renders
   reqShow: storedReqShow(),  // the Activity list: active rows only, or the window too
+  tlGroup: storedTlGroup(),  // the Activity graph: rows grouped by backend, or by user
+  tlLab: storedTlLab(),      // the Activity name column in px (null = stylesheet default)
+  tlDrag: false,             // true while the name column is being dragged
   hoverKey: null,            // Activity: the conversation the pointer is on (graph ⇄ list)
   collapsed: storedCollapsed(),// conversation headers the operator folded shut
   pins: {},                // session tag -> operator-pinned priority level
@@ -87,6 +90,23 @@ function storedReqShow() {
     if (localStorage.getItem('omq.reqShow') === 'all') return 'all';
   } catch { /* storage blocked */ }
   return 'active';
+}
+
+/** The Activity grouping from the last visit (per browser). */
+function storedTlGroup() {
+  try {
+    if (localStorage.getItem('omq.tlGroup') === 'user') return 'user';
+  } catch { /* storage blocked */ }
+  return 'backend';
+}
+
+/** The Activity name column dragged to, in px; anything unusable is the default. */
+function storedTlLab() {
+  try {
+    const n = +localStorage.getItem('omq.tlLab');
+    return n >= 110 ? n : null;
+  } catch { /* storage blocked */ }
+  return null;
 }
 
 /** A custom range that is empty or backwards gets the last 7 days, both ends
@@ -814,12 +834,12 @@ function renderOverview(st) {
 }
 
 /**
- * One row per backend. The capacity row carries solid client-coloured running
- * segments and visible free segments; widths are proportional to the request
- * size (estimated context tokens). When something waits, a slim waiting row
- * sits under the bar on the SAME token scale, so a backlog visibly passes the
- * end of the capacity. CSS clamps every segment to a readable minimum and
- * lets segments shrink, so one giant request cannot push the rest off screen.
+ * One row per backend, named sessions instead of shapes. The capacity row
+ * lists each running session as a squared pill — identity-coloured, led by
+ * the priority mark, labelled the way the Activity rows name it; waiting
+ * requests draw the same pill dashed, and every free slot stands as its own
+ * empty muted pill. The row tries to hold them on one line and wraps only
+ * under crowding; what the old bar segments measured, the tooltips say.
  */
 function renderCapacity(st, ov) {
   const runsAt = new Map();
@@ -830,63 +850,51 @@ function renderCapacity(st, ov) {
     else shared.push(w);
   }
   const label = new Map(ov.backends.map(b => [b.idx, b.name || b.label]));
-  // An unseen-size request is drawn as the average seen one.
+  // An unseen-size request is quoted as the average seen one.
   const sizes = [...(st.runs || []), ...ov.queue].map(x => x.est_prompt_tokens || 0).filter(n => n > 0);
   const avg = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : 1;
-  const pct = (n, scale) => (Math.max(0, n / scale) * 100).toFixed(2) + '%';
-  const waitSeg = (w, style) => `<i class="seg q ${colorClass(fmtWho(w))}" style="${style}" title="${esc(
-    `${fmtWho(w)} · ${w.model}\n~${fmtTok(w.est_prompt_tokens)} tokens · waiting ${fmtDur(w.waited_secs)} · #${w.pos} in its client's queue`
-    + (w.backends.length > 1 ? `\ncan run on ${w.backends.map(i => label.get(i)).join(', ')}` : ''))}"></i>`;
-  const row = (nameCell, barHtml, noteHtml) =>
-    `<div class="cap-row"><div class="cap-name">${nameCell}</div>${barHtml}<div class="cap-note">${noteHtml}</div></div>`;
+  // A pill is named exactly as the timeline names the same conversation.
+  const pillName = o => (o.session_label ? `#${o.session_label}` : fmtWho(o));
+  const runPill = r => `<b class="cpill ${colorClass(fmtWho(r))}" title="${esc(
+    `${fmtWho(r)} · ${r.model}\n~${fmtTok(r.est_prompt_tokens || avg)} tokens · ${r.state === 'generating' ? 'generating' : 'waiting for first token'} · ${fmtDur(r.elapsed_secs)}${r.tokens_per_sec ? ` · ${r.tokens_per_sec.toFixed(1)} tok/s` : ''}`)}">${priMark(r)}${esc(pillName(r))}</b>`;
+  const waitPill = w => `<b class="cpill q ${colorClass(fmtWho(w))}" title="${esc(
+    `${fmtWho(w)} · ${w.model}\n~${fmtTok(w.est_prompt_tokens || avg)} tokens · waiting ${fmtDur(w.waited_secs)} · #${w.pos} in its client's queue`
+    + (w.backends.length > 1 ? `\ncan run on ${w.backends.map(i => label.get(i)).join(', ')}` : ''))}">${priMark(w)}${esc(pillName(w))}</b>`;
+  // One empty square per free slot; the kv share, when known, rides on the first.
+  const freePills = (n, tip) => Array.from({ length: n },
+    (_, i) => `<b class="cpill free" title="${i === 0 && tip ? tip : 'free slot'}"></b>`).join('');
+  const row = (nameCell, pills, noteHtml) =>
+    `<div class="cap-row"><div class="cap-name">${nameCell}</div><div class="cap-pills">${pills}</div><div class="cap-note">${noteHtml}</div></div>`;
   const rows = ov.backends.map(b => {
     const name = `<span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.label, true)}`;
-    if (!b.online) return row(name, '<div class="q2-bar"><div class="cap-bar"></div></div>', '<span class="st-bad">offline</span>');
-    if (b.loading) return row(name,
-      `<div class="q2-bar"><div class="cap-bar"><i class="seg load" style="flex:1" title="${esc(`${b.loading.verb} ${b.loading.model}`)}"></i></div></div>`,
-      `<span class="st-warn">${esc(b.loading.verb)} ${esc(b.loading.model)}</span>`);
+    if (!b.online) return row(name, '', '<span class="st-bad">offline</span>');
+    if (b.loading) return row(name, '', `<span class="st-warn">${esc(b.loading.verb)} ${esc(b.loading.model)}</span>`);
     const runs = runsAt.get(b.label) || [];
     const waits = waitAt.get(b.idx) || [];
-    // Token budget of the bar: running's estimated tokens plus the free share.
-    // A backend reporting KV usage sizes free from it; otherwise each free
-    // slot is worth the average request size seen on the board.
-    const runTok = runs.reduce((a, r) => a + (r.est_prompt_tokens || avg), 0);
-    let freeTok = Math.max(b.free, 0) * avg;
-    if (b.kv_free_pct != null && b.kv_free_pct > 0 && b.kv_free_pct < 100 && runTok > 0)
-      freeTok = runTok * b.kv_free_pct / (100 - b.kv_free_pct);
-    const freeN = Math.max(b.free, 1);
-    const capTok = Math.max(1, runTok + (b.free > 0 ? freeTok : 0));
-    const waitTok = waits.reduce((a, w) => a + (w.est_prompt_tokens || avg), 0);
-    const scale = Math.max(capTok, waitTok);
-    let bar = runs.map(r => `<i class="seg run ${colorClass(fmtWho(r))}" style="flex:0 1 ${pct(r.est_prompt_tokens || avg, scale)}" title="${esc(
-      `${fmtWho(r)} · ${r.model}\n~${fmtTok(r.est_prompt_tokens)} tokens · ${r.state === 'generating' ? 'generating' : 'waiting for first token'} · ${fmtDur(r.elapsed_secs)}${r.tokens_per_sec ? ` · ${r.tokens_per_sec.toFixed(1)} tok/s` : ''}`)}"></i>`).join('');
-    if (b.free > 0) {
-      bar += `${runs.length ? '<span class="bar-gap"></span>' : ''}`
-        + Array.from({ length: freeN }, () => `<i class="seg free" style="flex:0 1 ${pct(freeTok / freeN, scale)}" title="${b.kv_free_pct != null ? `free · ${b.kv_free_pct}% of the KV cache free` : 'free'}"></i>`).join('');
-    }
-    const q = waits.length ? `<div class="q-track">${waits.map(w => waitSeg(w, `flex:0 1 ${pct(w.est_prompt_tokens || avg, scale)}`)).join('')}</div>` : '';
-    const kv = b.kv_free_pct != null ? `<span title="KV cache ${100 - b.kv_free_pct}% used — the free segments are sized by it">kv ${b.kv_free_pct}% free</span>` : '';
-    return row(name, `<div class="q2-bar"><div class="cap-bar">${bar}</div>${q}</div>`, kv);
+    const kv = b.kv_free_pct != null ? `<span title="KV cache ${100 - b.kv_free_pct}% used — the free pills say how much is left">kv ${b.kv_free_pct}% free</span>` : '';
+    const freeTip = b.kv_free_pct != null ? `free · ${b.kv_free_pct}% of the KV cache free` : '';
+    return row(name,
+      runs.map(runPill).join('') + waits.map(waitPill).join('') + (b.free > 0 ? freePills(b.free, freeTip) : ''),
+      kv);
   }).join('');
   // Requests more than one backend could take (or none lists their model).
   const sharedRow = shared.length ? row(
     '<span class="cap-shared" title="Several backends can serve these models, or none lists them">any backend</span>',
-    `<div class="q2-bar"><div class="q-track">${shared.map(w => waitSeg(w, 'flex:1 1 26px')).join('')}</div></div>`, '') : '';
+    shared.map(waitPill).join(''), '') : '';
   // Legend of the board's colours: everyone Activity shows in the window under
   // the current filters (reqRows is what Activity draws from, so the two never
-  // disagree), plus whoever is on the bar now — the bar draws the whole queue,
-  // which the priority filter would otherwise leave unkeyed. Same identity
-  // (client, or client:keylabel) the rows and segments are coloured by, sorted
-  // by name so a poll never reshuffles it. The stage chips are keyed under
-  // Activity, where they are drawn.
+  // disagree), plus whoever is on the board now — the pills draw the whole
+  // queue, which the priority filter would otherwise leave unkeyed. Same
+  // identity (client, or client:keylabel) the rows and pills are coloured by,
+  // sorted by name so a poll never reshuffles it. The stage chips are keyed
+  // under Activity, where they are drawn.
   const ids = [...new Set([
     ...reqRows(st, ov, true).rows.map(r => fmtWho(r.o)),
     ...(st.runs || []).map(fmtWho), ...ov.queue.map(fmtWho),
   ])]
     .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
     .map(id => `<span>${swatch(id)}${esc(id)}</span>`);
-  const legend = legendRow([...ids, swItem('free', 'free'), swItem('loading', 'loading a model'),
-    '<span class="dim">waiting rows share the bar’s token scale</span>']);
+  const legend = legendRow([...ids, swItem('free', 'free')]);
   setHTML($('#ov-capacity'), ov.backends.length
     ? `<div class="caps">${rows}${sharedRow}</div>${legend}`
     : '<div class="empty">No backends configured</div>');
@@ -900,7 +908,7 @@ function renderCapacity(st, ov) {
  * the exact numbers are in the chip tooltip and the Details lines below.
  * A backend with nothing in the window takes no row.
  */
-const TL_ROWS = 12;          // sessions per backend before the oldest fold away
+const TL_ROWS = 12;          // sessions per group before the oldest fold away
 const STAGE = { w: 'waiting', p: 'prefill', g: 'decode', e: 'error', c: 'compaction' };
 /** One legend component, used by both Overview panels: the same markup and the
  *  same swatch shape, one vocabulary per panel — Capacity keys its identity
@@ -919,6 +927,9 @@ const compactionLine = o => `${fmtTok(o.prompt_tokens)} tok → ${fmtTok(o.compl
 
 function renderTimeline(st, ov) {
   const el = $('#ov-timeline');
+  // Mid-drag the panel must not rebuild: setHTML would tear out the handle
+  // holding the pointer capture and freeze the drag wherever it stood.
+  if (S.tlDrag && el.firstChild) return;
   const now = ov.now_ms;
   const span = ov.window_secs * 1000;
   const pctOf = ms => Math.max(0, Math.min(100, (ms - (now - span)) / span * 100));
@@ -930,9 +941,13 @@ function renderTimeline(st, ov) {
   }
   for (const r of rows) r.plan = stagePlan(r, now);
   const laneOf = new Map((ov.lanes || []).map(l => [l.idx, l]));
+  // Two ways to stand the rows up: under the backend that served them, or
+  // under the display identity that sent them. The identity is fmtWho, so
+  // key mode splits client:key here the way it does everywhere else.
+  const userMode = S.tlGroup === 'user';
   const groups = new Map();
   for (const r of rows) {
-    const bk = rowBackend(r, ov);
+    const bk = userMode ? { k: 'u' + fmtWho(r.o), name: fmtWho(r.o) } : rowBackend(r, ov);
     if (!groups.has(bk.k)) groups.set(bk.k, { ...bk, last: 0, reqs: 0, run: 0, wait: 0, sess: new Map() });
     const g = groups.get(bk.k);
     g.reqs++;
@@ -946,9 +961,10 @@ function renderTimeline(st, ov) {
   const axis = `<div class="tl-axis">${[0, 1 / 3, 2 / 3].map(tick).join('')}<span style="left:100%">now</span></div>`;
   let hidden = 0;
   const body = [...groups.values()]
-    // Backends alphabetically, so the panel does not rearrange itself every
-    // time a request lands; the pseudo-group ("no free backend") stays last.
-    .sort((a, b) => (a.pseudo - b.pseudo) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+    // Groups alphabetically, so the panel does not rearrange itself every
+    // time a request lands; in backend mode the pseudo-group ("no free
+    // backend") stays last.
+    .sort((a, b) => ((a.pseudo || 0) - (b.pseudo || 0)) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
     .map(g => {
       // Same order as Details: sessions are ordered by when they **started**
       // (newest start first) — a stable position that ongoing traffic inside a
@@ -958,20 +974,34 @@ function renderTimeline(st, ov) {
         .sort((a, b) => b.start - a.start);
       const shown = sess.slice(0, TL_ROWS);
       hidden += sess.length - shown.length;
-      const lane = g.idx != null ? laneOf.get(g.idx) : null;
+      const lane = !userMode && g.idx != null ? laneOf.get(g.idx) : null;
       // Nothing but the name stands on the canvas — what the backend is doing
       // now rides on the header's tooltip, next to the time it is read against.
       const tip = [`${shown.length} session${shown.length === 1 ? '' : 's'}`, `${g.reqs} req`]
         .concat(g.run ? [`${g.run} running`] : [], g.wait ? [`${g.wait} waiting`] : [],
           lane ? [`peak ${lane.peak_run}/${lane.max}`] : [],
           g.free != null ? [`${g.free} free`] : []).join(' · ');
-      return `<div class="tl-grp" title="${esc(tip)}">`
-        + `<span class="sdot ${g.online ? 'on' : 'off'}"></span><span class="bk-name">${esc(g.name)}</span>`
-        + (g.online ? '' : '<span class="off-tag">offline</span>') + '</div>'
+      // A user group is keyed by its identity swatch; a backend group by its
+      // status dot, offline tag included.
+      const head = userMode
+        ? `<div class="tl-grp" title="${esc(tip)}">${swatch(g.name)}<span class="bk-name">${esc(g.name)}</span></div>`
+        : `<div class="tl-grp" title="${esc(tip)}">`
+          + `<span class="sdot ${g.online ? 'on' : 'off'}"></span><span class="bk-name">${esc(g.name)}</span>`
+          + (g.online ? '' : '<span class="off-tag">offline</span>') + '</div>';
+      return head
         + shown.map(s => tlRow(s.rs, pctOf, span)).join('');
     }).join('');
   const foot = hidden ? `+${hidden} older session${hidden === 1 ? '' : 's'} hidden` : '';
-  setHTML(el, `<div class="tl">${axis}${body}${stageLegend()}${foot ? `<div class="tl-foot">${foot}</div>` : ''}</div>`);
+  // Desktop only: the name/track seam doubles as a drag handle. The width
+  // lives in S.tlLab, so the 1 s poll stamps it back onto every rebuild —
+  // the DOM is never the source of truth, a drag could outlive its handle.
+  // A width stored on a wider window is re-clamped here, so a narrow desktop
+  // window never hands the track less than half the box.
+  const wide = innerWidth > 720;
+  const labW = S.tlLab ? Math.max(110, Math.min(S.tlLab, el.clientWidth / 2)) : null;
+  setHTML(el, `<div class="tl"${wide && labW ? ` style="--tl-lab:${labW}px"` : ''}>`
+    + `${axis}${body}${wide ? '<div class="tl-resizer" role="separator" title="drag to resize · double-click to reset"><i></i></div>' : ''}`
+    + `${stageLegend()}${foot ? `<div class="tl-foot">${foot}</div>` : ''}</div>`);
   wireTimeline();
 }
 
@@ -1064,6 +1094,41 @@ function rowBackend(r, ov) {
  */
 function wireTimeline() {
   const target = k => $$('#ov-now [data-key]').find(e => e.dataset.key === k);
+  // The name-column splitter. Dragging writes the --tl-lab custom property
+  // directly, so the whole panel (axis, labels, tracks — all keyed on that
+  // var) follows without a re-render; the track is flex, so the box itself
+  // never changes width. Double-click forgets the stored width.
+  const tl = $('#ov-timeline .tl');
+  const rz = tl && tl.querySelector('.tl-resizer');
+  if (rz) {
+    rz.onpointerdown = e => {
+      e.preventDefault();
+      const w0 = parseFloat(getComputedStyle(tl).getPropertyValue('--tl-lab')) || 156;
+      const x0 = e.clientX, max = tl.clientWidth / 2;
+      S.tlDrag = true;
+      let moved = false;
+      try { rz.setPointerCapture(e.pointerId); } catch { /* a scripted event has no active pointer */ }
+      rz.onpointermove = ev => {
+        moved = true;
+        S.tlLab = Math.round(Math.max(110, Math.min(max, w0 + ev.clientX - x0)));
+        tl.style.setProperty('--tl-lab', S.tlLab + 'px');
+      };
+      const up = () => {
+        rz.onpointermove = rz.onpointerup = rz.onpointercancel = rz.onlostpointercapture = null;
+        S.tlDrag = false;
+        // A plain click is not a resize — only a real drag stores a width.
+        if (moved) { try { localStorage.setItem('omq.tlLab', S.tlLab); } catch { /* storage blocked */ } }
+      };
+      rz.onpointerup = up;
+      rz.onpointercancel = up;
+      rz.onlostpointercapture = up;
+    };
+    rz.ondblclick = () => {
+      S.tlLab = null;
+      try { localStorage.removeItem('omq.tlLab'); } catch { /* storage blocked */ }
+      render();
+    };
+  }
   $$('#ov-timeline .tl-row').forEach(row => {
     row.onclick = () => {
       const key = row.dataset.key;
@@ -5178,6 +5243,7 @@ $('#client-autopin').addEventListener('change', async e => {
 });
 $('#model-mode').addEventListener('change', e => setModelMode(e.target.value));
 $(`#ov-req-show input[value="${S.reqShow}"]`).checked = true;
+$(`#ov-tl-group input[value="${S.tlGroup}"]`).checked = true;
 ['input', 'change'].forEach(t => $('#set-form').addEventListener(t, onSettingsInput));
 $('#set-tools').addEventListener('change', e => {
   const t = e.target.closest('input[data-tab]');
@@ -5190,6 +5256,13 @@ window.addEventListener('beforeunload', e => { if (S.draft.size) e.preventDefaul
 $('#ov-req-show').addEventListener('change', e => {
   S.reqShow = e.target.value;
   try { localStorage.setItem('omq.reqShow', S.reqShow); } catch { /* storage blocked */ }
+  render();
+});
+// The Activity graph grouping is the same kind of per-browser view choice.
+$('#ov-tl-group').addEventListener('change', e => {
+  if (!e.target.matches('input')) return;
+  S.tlGroup = e.target.value;
+  try { localStorage.setItem('omq.tlGroup', S.tlGroup); } catch { /* storage blocked */ }
   render();
 });
 // The Usage page's controls are view state like the other choices, and each

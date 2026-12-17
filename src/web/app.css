@@ -733,10 +733,7 @@ pre.content {
 .c5 { --c: var(--c5); } .c6 { --c: var(--c6); } .c7 { --c: var(--c7); } .c8 { --c: var(--c8); }
 .cother { --c: var(--c-other); }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--c, var(--c-other)); margin-right: 7px; vertical-align: -1px; }
-.sw.free { background: light-dark(color-mix(in srgb, var(--accent) 12%, var(--bgColor-default)), color-mix(in srgb, var(--accent) 22%, transparent)); border: 1.5px solid light-dark(color-mix(in srgb, var(--accent) 48%, transparent), color-mix(in srgb, var(--accent) 72%, transparent)); }
-.sw.q2 { background: color-mix(in srgb, var(--c, var(--c-other)) 40%, transparent); border: 1.5px dashed var(--c, var(--c-other)); }
-.sw.loading { background: repeating-linear-gradient(135deg, var(--warn) 0 2px, transparent 2px 5px); }
-.sw.run { background: var(--accent); } .sw.que { background: var(--warn); }
+.sw.free { background: light-dark(color-mix(in srgb, var(--accent) 12%, var(--bgColor-default)), color-mix(in srgb, var(--accent) 22%, transparent)); border: 1.5px solid light-dark(color-mix(in srgb, var(--accent) 48%, transparent), var(--accent)); }
 
 .caps { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 8px 16px; align-items: center; }
 .cap-row { display: contents; }
@@ -744,23 +741,24 @@ pre.content {
 .cap-shared { color: var(--fgColor-muted); font-size: 12.5px; padding-left: 16px; }
 .cap-note { text-align: right; color: var(--fgColor-muted); font-size: 13px; white-space: nowrap; }
 .cap-note.kv { color: var(--fgColor-muted); }
-/* Capacity: proportional segments sized by estimated request tokens; the
-   waiting row under the bar shares the bar's scale, so a backlog passes
-   the end of the capacity. */
-.q2-bar { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.cap-bar { display: flex; gap: 4px; min-height: 22px; align-items: stretch; min-width: 0; }
-.cap-bar .seg { border-radius: 5px; min-width: 18px; }
-.cap-bar .seg.run { background: var(--c, var(--c-other)); max-width: 42%; }
-.cap-bar .seg.q { background: color-mix(in srgb, var(--c) 42%, transparent); border: 2px dashed var(--c); max-width: 260px; }
-.cap-bar .seg.load { background: repeating-linear-gradient(135deg, var(--warn) 0 2px, transparent 2px 5px); border: 1.5px solid var(--warn); }
-/* The free slot, visible on purpose: tinted box with a solid accent border,
-   stronger in dark where an outline-only slot used to vanish. */
-.cap-bar .seg.free { background: light-dark(color-mix(in srgb, var(--accent) 12%, var(--bgColor-default)), color-mix(in srgb, var(--accent) 22%, transparent)); border: 1.5px solid light-dark(color-mix(in srgb, var(--accent) 48%, transparent), color-mix(in srgb, var(--accent) 72%, transparent)); }
-.q-track { display: flex; gap: 4px; height: 14px; }
-.q-track:empty { display: none; }
-.q-track .seg { border-radius: 4px; min-width: 10px; }
-.q-track .seg.q { background: color-mix(in srgb, var(--c) 42%, transparent); border: 2px dashed var(--c); }
-.bar-gap { width: 1px; align-self: stretch; background: var(--borderColor-default); margin: 0 4px; }
+/* Capacity: a row of squared pills, one per session. Solid for running, dashed
+   for waiting, an empty square per free slot; identity colour as everywhere.
+   The row takes one line and wraps only when crowded. */
+.cap-pills { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.cpill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+  border-radius: 4px; border: 1.5px solid var(--c, var(--c-other));
+  background: color-mix(in srgb, var(--c, var(--c-other)) 16%, transparent);
+  font: 11.5px var(--mono); color: var(--fgColor-default); min-width: 0;
+  max-width: 170px; overflow: hidden; white-space: nowrap; }
+.cpill.q { border-style: dashed;
+  background: color-mix(in srgb, var(--c, var(--c-other)) 8%, transparent); }
+/* the free slot, visible on purpose: an empty dashed square, stronger in dark
+   where an outline-only slot used to vanish */
+.cpill.free { min-width: 20px; padding: 0 8px; border: 1.5px dashed
+  light-dark(color-mix(in srgb, var(--accent) 48%, transparent), var(--accent));
+  background: light-dark(color-mix(in srgb, var(--accent) 12%, var(--bgColor-default)),
+    color-mix(in srgb, var(--accent) 22%, transparent)); }
+.cpill .pri { flex: 0 0 auto; margin-right: 5px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 12px; font-size: 12px; color: var(--fgColor-muted); }
 .legend span { display: inline-flex; align-items: center; }
 .legend .sw { margin-right: 5px; }
@@ -864,7 +862,7 @@ tr.is-off td { color: var(--fgColor-muted); }
    One panel: a session-per-row timeline on top, the request list below.
    Bars are positioned in % of the window (no SVG scaling tricks), so a row
    stays aligned with the axis and a tooltip is a plain title attribute. */
-.tl { --tl-lab: 156px; padding: 4px 0 2px; }
+.tl { --tl-lab: 156px; padding: 4px 0 2px; position: relative; }
 .tl-axis { position: relative; height: 15px; margin-left: var(--tl-lab, 132px);
   font: 11px var(--mono); color: var(--fgColor-disabled); }
 .tl-axis span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
@@ -880,7 +878,7 @@ tr.is-off td { color: var(--fgColor-muted); }
 .tl-lab { flex: 0 0 var(--tl-lab, 132px); display: flex; align-items: center; gap: 5px;
   font: 11.5px var(--mono); color: var(--fgColor-muted); min-width: 0; overflow: hidden;
   white-space: nowrap; }
-.tl-lab b { color: var(--fgColor-default); font-weight: 600; }
+.tl-lab b { color: var(--fgColor-default); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .tl-lab .sw { margin: 0; flex: 0 0 auto; }
 .tl-track { position: relative; flex: 1 1 auto; height: 14px; overflow: hidden; }
 /* the dotted baseline is what makes a gap read as idle rather than missing */
@@ -905,6 +903,16 @@ tr.is-off td { color: var(--fgColor-muted); }
 .tl-track .now { position: absolute; right: 0; top: -1px; bottom: -1px;
   border-left: 1px solid var(--fgColor-muted); }
 .tl-foot { padding: 7px 0 0; font-size: 11.5px; color: var(--fgColor-disabled); }
+/* The name-column splitter: a 9 px grab zone sits on the name/track seam, the
+   drawn grip is the 1 px line inside it. Tracks are flex, so widening the
+   column shortens them — the box itself never moves. */
+.tl-resizer { position: absolute; top: 14px; bottom: 0; width: 9px; cursor: col-resize;
+  left: var(--tl-lab, 132px); touch-action: none; }
+.tl-resizer i { position: absolute; left: 3px; top: 0; bottom: 0; width: 1px;
+  background: var(--fgColor-disabled); opacity: .8; }
+.tl-resizer:hover i { opacity: 1; width: 2px; }
+/* the identity swatch on a user-group header sits on the line, not its baseline */
+.tl-grp .sw { align-self: center; }
 /* Details: one collapsible block per session. */
 .det-h { display: flex; align-items: baseline; gap: 7px; width: 100%; text-align: left;
   background: color-mix(in srgb, var(--c, var(--accent)) 7%, var(--bgColor-default));
