@@ -5299,7 +5299,7 @@ pub async fn proxy_handler(
         if c.disabled {
             warn!("Request with a key of disabled tenant: {} (IP: {})", user_id, ip);
             refused("blocked");
-            return (StatusCode::FORBIDDEN, "Client disabled").into_response();
+            return (StatusCode::FORBIDDEN, "Tenant disabled").into_response();
         }
         // The key is a credential for llmherd, not for the backend: drop it
         // so it never leaves the proxy and the backend's own token applies.
