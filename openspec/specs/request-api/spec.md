@@ -45,7 +45,7 @@ The proxy SHALL not make metadata routes wait for a free backend slot or occupy 
 
 ### Requirement: Proxy key authentication is opt-in
 
-Auth SHALL be disabled while `LLMHERD_API_KEY` is unset or empty. When set, every request except `/health` SHALL present the proxy key (or an enabled client key) via `Authorization: Bearer <key>` or `X-API-Key`, and a missing or wrong key SHALL get `401` with body `{"error":"unauthorized"}`. `/health` SHALL always stay unauthenticated.
+Auth SHALL be disabled while `LLMHERD_API_KEY` is unset or empty. When set, every request except `/health` SHALL present the proxy key (or an enabled tenant key) via `Authorization: Bearer <key>` or `X-API-Key`, and a missing or wrong key SHALL get `401` with body `{"error":"unauthorized"}`. `/health` SHALL always stay unauthenticated.
 
 #### Scenario: Keyed request accepted, keyless refused
 
@@ -54,7 +54,7 @@ Auth SHALL be disabled while `LLMHERD_API_KEY` is unset or empty. When set, ever
 
 ### Requirement: Admin model control fails closed
 
-The `/admin/*` endpoints SHALL be served by the proxy (never proxied onward) and accepted only from, in order: the proxy key when set; otherwise the dashboard credential (session cookie or basic auth); otherwise — only when neither exists — any enabled client key. Anything else SHALL get `403` with a body naming what to configure. Client keys are a last resort, not a co-existing door.
+The `/admin/*` endpoints SHALL be served by the proxy (never proxied onward) and accepted only from, in order: the proxy key when set; otherwise the dashboard credential (session cookie or basic auth); otherwise — only when neither exists — any enabled tenant key. Anything else SHALL get `403` with a body naming what to configure. Tenant keys are a last resort, not a co-existing door.
 
 #### Scenario: Closed control explains itself
 

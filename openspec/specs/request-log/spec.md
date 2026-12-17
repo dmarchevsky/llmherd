@@ -8,7 +8,7 @@ The conversation log: what is captured per conversation, how the delta files are
 
 ### Requirement: Per-conversation delta files
 
-Each conversation SHALL have its own file under the log's `sessions/<day>/` folder named by client and session tag; each appended line carries the conversation header and only the turns changed since the last write, a streamed reply SHALL be stored as the one completion it amounts to, an idle tail SHALL be sealed into a zstd frame that a later resume continues, and an oversized file SHALL continue in numbered parts.
+Each conversation SHALL have its own file under the log's `sessions/<day>/` folder named by tenant and session tag; each appended line carries the conversation header and only the turns changed since the last write, a streamed reply SHALL be stored as the one completion it amounts to, an idle tail SHALL be sealed into a zstd frame that a later resume continues, and an oversized file SHALL continue in numbered parts.
 
 #### Scenario: Long agent session stays small
 
@@ -17,7 +17,7 @@ Each conversation SHALL have its own file under the log's `sessions/<day>/` fold
 
 ### Requirement: Capture opt-outs are one-way
 
-A `redact_log` switch on a client, an API key, or a backend (response half), and the per-request `X-Redact-Log` header, SHALL keep body text out of the log while still storing the turn's structure — timeline, sizes, roles, status, token counts — and a key SHALL never opt text back in that its client switched off.
+A `redact_log` switch on a tenant, an API key, or a backend (response half), and the per-request `X-Redact-Log` header, SHALL keep body text out of the log while still storing the turn's structure — timeline, sizes, roles, status, token counts — and a key SHALL never opt text back in that its tenant switched off.
 
 #### Scenario: Redacted turn keeps its shape
 
