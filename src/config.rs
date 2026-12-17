@@ -880,6 +880,7 @@ fn is_one(v: &u32) -> bool {
 pub fn load_config(path: &str) -> Result<AppConfig, String> {
     let content =
         fs::read_to_string(path).map_err(|e| format!("cannot read '{}': {}", path, e))?;
+    warn_stale_store_keys(&content);
     let cfg: AppConfig =
         serde_yaml::from_str(&content).map_err(|e| format!("invalid YAML in '{}': {}", path, e))?;
 
@@ -905,8 +906,28 @@ pub fn load_config(path: &str) -> Result<AppConfig, String> {
     Ok(cfg)
 }
 
+/// The renamed settings keys are not aliases: a stale `appconf.yaml` keeps
+/// them and the parser silently falls back to the defaults. Scan the raw text
+/// and say so loudly instead of letting the fall-back pass unnoticed.
+fn warn_stale_store_keys(text: &str) -> bool {
+    let stale = text.contains("clients_file") || text.contains("client_priority");
+    if stale {
+        tracing::warn!(
+            "found the old client store keys (clients_file / client_priority) in the config; rename them to tenants_file / tenant_priority"
+        );
+    }
+    stale
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stale_store_keys_are_detected() {
+        assert!(super::warn_stale_store_keys("settings:\n  clients_file old.yaml\n"));
+        assert!(super::warn_stale_store_keys("settings:\n  client_priority self\n"));
+        assert!(!super::warn_stale_store_keys("settings:\n  tenants_file t.yaml\n"));
+    }
+
     use super::*;
 
     #[test]

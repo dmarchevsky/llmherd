@@ -243,8 +243,14 @@ impl TenantStore {
     /// Load the store from `path`; a missing file is an empty store. A file
     /// that exists but cannot be parsed is an error: starting with an empty
     /// store would overwrite every key on the first change.
+    ///
+    /// One-time upgrade: when `path` is the default `tenants.yaml`, it does
+    /// not exist yet and a plain `clients.yaml` sits beside it, the old store
+    /// is renamed to the new name and the rename is logged. An explicit
+    /// non-default path is never guessed at.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref().to_path_buf();
+        migrate_legacy_clients_file(&path);
         let mut tenants = match read_store_or_migrate::<TenantsFile>(&path)? {
             Some(f) => f.tenants,
             None => Vec::new(),
@@ -572,6 +578,38 @@ fn write_atomic(path: &Path, tenants: &[Tenant]) -> std::io::Result<()> {
             tenants: tenants.to_vec(),
         },
     )
+}
+
+/// Rename a pre-rename `clients.yaml` over the default `tenants.yaml` path
+/// once (see [`TenantStore::load`]). Best effort: any error just leaves the
+/// old file where it is and the store starts empty, as before.
+fn migrate_legacy_clients_file(path: &Path) {
+    if path.file_name().and_then(|n| n.to_str()) != Some(DEFAULT_TENANTS_FILE) {
+        return;
+    }
+    if path.exists() {
+        return;
+    }
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let mut legacy = dir.join("clients.yaml");
+    if !legacy.is_file() && dir.as_os_str().is_empty() {
+        legacy = Path::new("clients.yaml").to_path_buf();
+    }
+    if !legacy.is_file() {
+        return;
+    }
+    match fs::rename(&legacy, path) {
+        Ok(()) => tracing::info!(
+            "Renamed {} to {} (old client store name; new name tenants.yaml)",
+            legacy.display(),
+            path.display()
+        ),
+        Err(e) => tracing::warn!(
+            "Could not rename {} to {}: {e}",
+            legacy.display(),
+            path.display()
+        ),
+    }
 }
 
 /// Read a YAML store; `None` when there is no file at all. When the YAML file
@@ -984,6 +1022,37 @@ mod tests {
         // A change persists the store with full detail; the file still loads.
         s.add_key("idle", Some("idle-key-1234"), "", false).unwrap();
         assert!(TenantStore::load(&path).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `clients.yaml` sitting at the default store location is renamed to
+    /// `tenants.yaml` on first load, keys and all, and the old top-level
+    /// `clients:` key still parses.
+    #[test]
+    fn legacy_clients_yaml_is_renamed_on_load() {
+        let dir = std::env::temp_dir().join(format!("omq-tenants-mig-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("clients.yaml"),
+            "clients:\n- name: alice\n  keys:\n  - legacy-store-key\n",
+        )
+        .unwrap();
+        let path = dir.join("tenants.yaml");
+
+        let mut s = TenantStore::load(&path).unwrap();
+        assert_eq!(s.resolve("legacy-store-key").unwrap().tenant, "alice");
+        assert!(path.is_file());
+        assert!(!dir.join("clients.yaml").exists());
+
+        // A second load reads the renamed file; nothing fires again.
+        let again = TenantStore::load(&path).unwrap();
+        assert_eq!(again.len(), 1);
+
+        // An explicit non-default path never guesses at a rename.
+        let other = dir.join("elsewhere.yaml");
+        fs::write(dir.join("clients.yaml"), "tenants: []\n").unwrap();
+        assert_eq!(TenantStore::load(&other).unwrap().len(), 0);
+        assert!(dir.join("clients.yaml").is_file());
         fs::remove_dir_all(&dir).unwrap();
     }
 
