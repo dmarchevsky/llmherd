@@ -771,16 +771,19 @@ Success — the fix is right and verified; two small inefficiencies.`;
       F('model_aliases', { 'codex-auto-review': 'Qwen3.8-Flash-Next' }, 'file'), F('ip_identity', true, 'default'),
       F('label_autopin', false, 'default'),
       F('sticky_routing', 'prompt', 'default'), F('sticky_ttl', 1800, 'default'), F('sticky_lag', 0, 'default'),
-      F('sticky_max_entries', 10000, 'default'),
+      F('sticky_max_entries', 10000, 'default'), F('client_priority', 'global', 'default'),
       F('allow_all_routes', false, 'file'), F('metrics_token', null, 'default'), F('log_content_limit', 1048576, 'default'),
-      F('audit_mode', 'full', 'file'), F('audit_flag_threshold', 0.85, 'default'),
+      F('history_hours', 24, 'default'), F('history_max_records', 50000, 'default'),
+      F('audit_mode', 'full', 'file'), F('audit_flag_threshold', 0.85, 'default'), F('audit_watch_floor', 0.6, 'default'),
       F('audit_scan_redacted', true, 'default'), F('audit_backend', 'http://192.168.6.11:8731', 'default'),
+      F('audit_guard_model', 'qwen3guard-gen-0.6b', 'default'), F('audit_extra_watch_hosts', [], 'default'),
       F('audit_tool_model', 'halogen-spotter-0.6b', 'default'), F('audit_tool_flag_threshold', 0.4, 'default'),
       F('audit_chain_turns', 3, 'default'),
       F('request_log_flush_secs', 60, 'default'),
       F('review_enabled', true, 'default'), F('review_model', 'Qwen3.8-27B', 'file', true, ''),
       F('review_backend', '', 'default'), F('review_quiet_secs', 300, 'default'), F('review_swap_idle_secs', 600, 'default'),
       F('review_timeout_secs', 1800, 'default'), F('review_max_transcript_chars', 200000, 'default'),
+      F('review_max_message_chars', 4000, 'default'), F('review_concurrency', 1, 'default'),
     ],
     startup: [
       F('host', '0.0.0.0', 'file', false), F('port', 11435, 'file', false),
@@ -807,7 +810,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
     lastSaved = structuredClone(settings.fields);
     for (const [k, v] of Object.entries(set)) {
       const f = settings.fields.find(x => x.key === k) || err(`'${k}' cannot be changed here`);
-      if (typeof v === 'number' && v < 1 && k !== 'load_keep_alive') err(`${k} must be at least 1`);
+      if (typeof v === 'number' && v < 1 && k !== 'load_keep_alive' && !k.startsWith('audit_')) err(`${k} must be at least 1`);
       if (v === null) { f.value = f.fallback; f.source = f.fallback_source; }
       else { f.value = k === 'metrics_token' ? (v ? '••••••••' : null) : v; f.source = 'ui'; }
     }

@@ -6,12 +6,13 @@ The operator's dashboard at `/ui`: how it is gated, what it edits live (settings
 
 ## Where it lives
 
-`src/web/` holds the single-page app: `index.html` carries the `<aside
-class="nav">` side rail (brand row, section links, foot), `app.css`
-sizes it through the `.shell` grid column and the nav gradient, and
-`app.js` renders nav badges and routes `#page` links. The phone layout
-turns the same rail into an off-canvas drawer via `body.nav-open`. The
-sign-in page `login.html` renders its own brand line in the login card.
+`src/web.rs` serves the page and its JSON under `/ui` and `/ui/api/*`,
+with the Primer stylesheet and app bundle beside it; `src/web/` holds
+the single-page app (`index.html`, `app.js`, `app.css`, `demo.js` for
+`?demo`). The Settings form renders from `GET /ui/api/settings`; the
+flat `audit_*`/`review_*` keys fold into their sections in
+`src/web/settings.rs`. Save, undo and source display stay as the
+baseline's "Settings page edits appconf.yaml live" specifies.
 
 ## Requirements
 
@@ -324,3 +325,45 @@ The sign-in card SHALL show the llmherd logo image beside the word
 
 - **WHEN** an anonymous browser requests `/ui/logo.png`
 - **THEN** it gets the image, not the login redirect
+
+### Requirement: Settings page groups its settings into tabs
+
+The Settings page SHALL present its settings as tabs (Limits, Routing, Security, Audit, Review, Logging) with one open at a time, sharing one draft and one save bar so edits from several tabs save together, and a `#settings/<tab>` link SHALL open the named tab.
+
+#### Scenario: A draft spans tabs
+
+- **WHEN** the operator edits one row in Limits, switches to Routing and saves
+- **THEN** both changes are written in the one save and the tab switch lost neither
+
+#### Scenario: A deep link opens a tab
+
+- **WHEN** the operator follows a `#settings/review` link
+- **THEN** the Settings page opens with the Review panel showing
+
+### Requirement: Settings page offers every editable setting
+
+Every setting the settings API accepts for editing SHALL have a control on the page: client priority and label autopin in Routing, Activity history hours and the history record cap in Logging, the audit watch floor, guard model and extra watch hosts in Audit, and the review per-message budget and review concurrency in Review. Every startup-only key SHALL carry a human label in the read-only block.
+
+#### Scenario: A new knob saves into its section
+
+- **WHEN** the operator sets the audit watch floor to `0.7` in the Audit tab and saves
+- **THEN** `appconf.yaml` holds `settings.audit.watch_floor: 0.7` and no flat `audit_watch_floor` key
+
+#### Scenario: Review limits are editable
+
+- **WHEN** the operator sets the per-message budget and review concurrency in the Review tab and saves
+- **THEN** `settings.review.max_message_chars` and `settings.review.concurrency` hold the new values
+
+#### Scenario: Retention is editable
+
+- **WHEN** the operator sets the Activity history hours to `48` and saves
+- **THEN** `settings.history_hours` reads `48` and the Overview accepts a 48 h window
+
+### Requirement: Config reload sits on the Settings page
+
+The top bar SHALL carry no Reload config button. The Settings page SHALL offer **Reload config** in its save bar: it re-reads `appconf.yaml`, applies it, and redraws the form from the file's values.
+
+#### Scenario: A hand edit is picked up from the page
+
+- **WHEN** an operator edits `appconf.yaml` on the server and clicks **Reload config** on the Settings page
+- **THEN** the form shows the file's new values and other live settings still apply without a restart

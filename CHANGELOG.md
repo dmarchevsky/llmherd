@@ -8,6 +8,11 @@ Entries before the rename keep the names that were current at the time.
 
 ### Added
 
+- **Settings that were only in the file are now on the page.** The client
+  priority claim, label autopin, the Activity history window and record cap,
+  the audit watch floor, guard model and extra watch hosts, and the review
+  per-message budget and concurrency all get editors (the hosts as a simple
+  comma-separated list), and every startup-only key is labelled.
 - **The side rail collapses.** The chevron in the sidebar's brand row shrinks
   the rail to a 60 px icon column: section labels, counters and the version
   hide, each section keeps its centred icon (the name shows on hover), and
@@ -23,6 +28,15 @@ Entries before the rename keep the names that were current at the time.
   the only secret; keep it off where names are public.
 
 ### Changed
+
+- **The Settings page is tabs now.** Six tabs — Limits, Routing, Security,
+  Audit, Review, Logging — replace one long scroll; edits from several tabs
+  share one draft and one Save, and `#settings/<tab>` opens a tab directly.
+  Resetting an audit or review knob removes its key from the `audit:` /
+  `review:` section, so the built-in default really applies again.
+- **Reload config moved.** The button left the global top bar for the
+  Settings save bar, where re-reading `appconf.yaml` belongs; after a reload
+  the form shows the file's values.
 
 - **The dashboard wears Primer.** Shared components (buttons, forms, boxes,
   tables, labels, counters, toasts) render with Primer Product UI styles;

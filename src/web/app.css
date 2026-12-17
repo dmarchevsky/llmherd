@@ -555,8 +555,6 @@ pre.content {
   .topbar { flex-wrap: wrap; gap: 4px 10px; padding: 8px 12px 10px; }
   .nav-toggle { display: inline-flex; margin-left: -4px; }
   .top-title { display: block; flex: 1; min-width: 0; font-weight: 650; font-size: 16px; }
-  .reload-label { display: none; }
-  .btn.reload { padding: 6px 10px; }
   .stats { order: 3; flex-basis: 100%; gap: 2px 12px; font-size: 12.5px; padding: 0 4px; }
 
   /* Page titles move to the top bar. */
@@ -653,6 +651,9 @@ pre.content {
 @media (max-width: 720px) {
   .page-tools { width: 100%; justify-content: space-between; }
   .page-tools .seg span { padding: 5px 10px; }
+  /* the Settings tab strip scrolls instead of squashing its labels */
+  .set-tabs { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
+  .set-tabs label { flex: 0 0 auto; }
 }
 .client-name .mono { font-size: 13px; }
 

@@ -217,13 +217,29 @@ fn audit_fields(full: &Settings, layers: &settings::Layers) -> Vec<FieldView> {
             serde_json::to_value(eff.chain_turns).unwrap_or_default(),
             serde_json::to_value(fallback.chain_turns).unwrap_or_default(),
         ),
+        make(
+            "audit_watch_floor",
+            serde_json::to_value(eff.watch_floor).unwrap_or_default(),
+            serde_json::to_value(fallback.watch_floor).unwrap_or_default(),
+        ),
+        make(
+            "audit_guard_model",
+            Value::String(eff.guard_model.clone()),
+            Value::String(fallback.guard_model.clone()),
+        ),
+        make(
+            "audit_extra_watch_hosts",
+            serde_json::to_value(&eff.extra_watch_hosts).unwrap_or_default(),
+            serde_json::to_value(&fallback.extra_watch_hosts).unwrap_or_default(),
+        ),
     ]
 }
 
 /// Fold a flat `audit_*` key into the `audit:` object the file keeps. A value of
 /// the wrong shape is passed through unchanged and rejected by `Settings`'
 /// validation on the way in, so the operator gets the real message rather than a
-/// silently dropped edit.
+/// silently dropped edit. `null` drops the sub-key, so the built-in default
+/// applies again — the same thing the flat keys do when the UI resets one.
 fn fold_audit_key(settings: &mut Map<String, Value>, key: &str, value: Value) {
     let Some(sub) = (match key {
         "audit_mode" => Some("enabled"),
@@ -233,6 +249,9 @@ fn fold_audit_key(settings: &mut Map<String, Value>, key: &str, value: Value) {
         "audit_tool_model" => Some("tool_model"),
         "audit_tool_flag_threshold" => Some("tool_flag_threshold"),
         "audit_chain_turns" => Some("chain_turns"),
+        "audit_watch_floor" => Some("watch_floor"),
+        "audit_guard_model" => Some("guard_model"),
+        "audit_extra_watch_hosts" => Some("extra_watch_hosts"),
         _ => None,
     }) else {
         return;
@@ -241,8 +260,16 @@ fn fold_audit_key(settings: &mut Map<String, Value>, key: &str, value: Value) {
         Some(Value::Object(map)) => map.clone(),
         _ => Map::new(),
     };
-    audit.insert(sub.to_string(), value);
-    settings.insert("audit".to_string(), Value::Object(audit));
+    if value.is_null() {
+        audit.remove(sub);
+    } else {
+        audit.insert(sub.to_string(), value);
+    }
+    if audit.is_empty() {
+        settings.remove("audit");
+    } else {
+        settings.insert("audit".to_string(), Value::Object(audit));
+    }
 }
 
 /// The review's rows on the Settings page: flat names over the `review:`
@@ -276,6 +303,16 @@ fn review_fields(full: &Settings, layers: &settings::Layers) -> Vec<FieldView> {
             "review_max_transcript_chars",
             num(eff.max_transcript_chars as u64),
             num(fallback.max_transcript_chars as u64),
+        ),
+        make(
+            "review_max_message_chars",
+            num(eff.max_message_chars as u64),
+            num(fallback.max_message_chars as u64),
+        ),
+        make(
+            "review_concurrency",
+            num(eff.concurrency as u64),
+            num(fallback.concurrency as u64),
         ),
     ]
 }
@@ -362,17 +399,13 @@ pub async fn put_settings(
             }
             match value {
                 v if key.starts_with("review_") => fold_review_key(&mut settings, &key, v),
+                v if key.starts_with("audit_") => fold_audit_key(&mut settings, &key, v),
                 Value::Null => {
                     settings.remove(&key);
                 }
                 Value::String(s) if SECRET.contains(&key.as_str()) && s == MASK => {}
                 v => {
-                    if key.starts_with("audit_") {
-                        // Folded into the `audit:` section, never written flat.
-                        fold_audit_key(&mut settings, &key, v);
-                    } else {
-                        settings.insert(key, v);
-                    }
+                    settings.insert(key, v);
                 }
             }
         }
@@ -613,6 +646,63 @@ mod tests {
             serde_yaml::from_str(&serde_yaml::to_string(&audit).unwrap()).unwrap();
         assert_eq!(saved.tool_model, "");
         for key in ["audit_tool_model", "audit_tool_flag_threshold", "audit_chain_turns"] {
+            assert!(EDITABLE.iter().any(|(k, live)| *k == key && *live), "{key} is a live setting");
+        }
+    }
+
+    /// A reset of a folded audit key drops the sub-key from the section, so the
+    /// default applies again — not a silent no-op on the flat name.
+    #[test]
+    fn resetting_a_folded_audit_key_drops_it_from_the_section() {
+        let mut settings = Map::new();
+        fold_audit_key(&mut settings, "audit_watch_floor", serde_json::json!(0.7));
+        fold_audit_key(&mut settings, "audit_watch_floor", Value::Null);
+        assert!(!settings.contains_key("audit"), "an emptied section goes: {settings:?}");
+
+        fold_audit_key(&mut settings, "audit_watch_floor", serde_json::json!(0.7));
+        fold_audit_key(&mut settings, "audit_backend", Value::String("b:1".into()));
+        fold_audit_key(&mut settings, "audit_watch_floor", Value::Null);
+        let audit: crate::config::AuditSettings =
+            serde_json::from_value(settings["audit"].clone()).expect("the section parses");
+        assert_eq!(audit.watch_floor, crate::config::AuditSettings::default().watch_floor);
+        assert_eq!(audit.backend, "b:1");
+    }
+
+    /// The knobs that joined the Settings page later fold into their sections
+    /// too: an array reaches `extra_watch_hosts`, not a flat key nobody reads.
+    #[test]
+    fn the_new_audit_and_review_knobs_fold_into_their_sections() {
+        let mut settings = Map::new();
+        fold_audit_key(&mut settings, "audit_watch_floor", serde_json::json!(0.7));
+        fold_audit_key(&mut settings, "audit_guard_model", Value::String("guard-x".into()));
+        fold_audit_key(
+            &mut settings,
+            "audit_extra_watch_hosts",
+            serde_json::json!(["a.com", "b.com"]),
+        );
+        assert!(!settings.keys().any(|k| k.starts_with("audit_")), "no flat key left behind: {settings:?}");
+        let audit: crate::config::AuditSettings =
+            serde_json::from_value(settings["audit"].clone()).expect("the section parses");
+        assert_eq!(audit.watch_floor, 0.7);
+        assert_eq!(audit.guard_model, "guard-x");
+        assert_eq!(audit.extra_watch_hosts, vec!["a.com".to_string(), "b.com".to_string()]);
+
+        let mut settings = Map::new();
+        fold_review_key(&mut settings, "review_max_message_chars", serde_json::json!(5000));
+        fold_review_key(&mut settings, "review_concurrency", serde_json::json!(3));
+        assert!(!settings.keys().any(|k| k.starts_with("review_")), "no flat key left behind: {settings:?}");
+        let review: crate::config::ReviewSettings =
+            serde_json::from_value(settings["review"].clone()).expect("the section parses");
+        assert_eq!(review.max_message_chars, 5000);
+        assert_eq!(review.concurrency, 3);
+
+        for key in [
+            "audit_watch_floor",
+            "audit_guard_model",
+            "audit_extra_watch_hosts",
+            "review_max_message_chars",
+            "review_concurrency",
+        ] {
             assert!(EDITABLE.iter().any(|(k, live)| *k == key && *live), "{key} is a live setting");
         }
     }
