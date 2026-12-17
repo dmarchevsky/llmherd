@@ -1823,7 +1823,9 @@ async fn toggle_model(
 // ------------------------------------------------------------------ usage
 
 /// Query for `GET /ui/api/usage`: period + grouping + optional day split +
-/// exact-match filters.
+/// filters. `user`/`model`/`backend` take comma-separated lists (a user
+/// entry is a bare client name or `name\tkey-label`); a `custom` period takes
+/// local dates or epoch-millisecond `from`/`to` ends.
 #[derive(Deserialize)]
 struct UsageQuery {
     period: Option<String>,
@@ -1950,11 +1952,18 @@ async fn usage_api(
         .ok_or_else(|| bad("unknown group".into()))?;
     let split = Split::parse(q.by.as_deref().unwrap_or(""))
         .ok_or_else(|| bad(format!("unknown split {:?}", q.by.as_deref().unwrap_or(""))))?;
-    let pick = |v: Option<String>| v.filter(|s| !s.is_empty());
+    let list = |v: Option<String>| {
+        v.filter(|s| !s.is_empty()).map(|s| {
+            s.split(',')
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect::<std::collections::HashSet<String>>()
+        })
+    };
     let filters = Filters {
-        user: pick(q.user),
-        model: pick(q.model),
-        backend: pick(q.backend),
+        user: list(q.user),
+        model: list(q.model),
+        backend: list(q.backend),
     };
     let t = state.usage.totals(group, split, &filters, &period);
     // The day grouping has nothing to split, so `totals()` answers it plain.
@@ -2388,6 +2397,73 @@ mod tests {
         assert!(j["rows"][0].get("sub").is_none());
         assert!(j.get("days").is_none());
         assert!(j.get("rows_total").is_none());
+    }
+
+    /// A `custom` period answers epoch-millisecond `from`/`to` ends, and the
+    /// filter params take comma lists — the shared-Filters shape. Old callers
+    /// (date strings, single values) are covered by the tests above.
+    #[tokio::test]
+    async fn usage_answers_millisecond_range_and_list_filters() {
+        let state = test_state();
+        let now = crate::stats::now_ms();
+        let old = now - 60 * 86_400_000; // long since folded into its day
+        for (at, user, key, model, input) in [
+            (now, "alice", "gen", "qwen", 100u64),
+            (now, "bob", "none", "qwen", 40),
+            (now, "carol", "none", "llama", 70),
+            (old, "alice", "none", "qwen", 500),
+        ] {
+            state.usage.record(
+                at,
+                user,
+                key,
+                model,
+                "b:1",
+                crate::usage::Counts { input, cached: 0, output: 10, requests: 1 },
+            );
+        }
+        let base = serve(state).await;
+        let c = http();
+        let get = |q: String| {
+            let c = c.clone();
+            let base = base.clone();
+            async move {
+                let r = c
+                    .get(format!("{base}/ui/api/usage?{q}"))
+                    .basic_auth("admin", Some("pw"))
+                    .send()
+                    .await
+                    .unwrap();
+                let status = r.status();
+                let body: serde_json::Value = r.json().await.unwrap();
+                (status, body)
+            }
+        };
+
+        // Two clients plus one model, over an explicit ms span that also
+        // reaches the folded old day: only those rows sum, each once.
+        let from = old - 3_600_000;
+        let to = now + 60_000;
+        let (status, j) =
+            get(format!("period=custom&from={from}&to={to}&group=user&user=alice,bob&model=qwen")).await;
+        assert_eq!(status, 200, "{j}");
+        assert_eq!(j["window"]["from_ms"], from, "the ms ends are echoed back");
+        assert_eq!(j["window"]["to_ms"], to);
+        assert_eq!(j["totals"]["input"], 100 + 40 + 500, "alice and bob on qwen, old day included");
+        let labels: Vec<&str> = j["rows"].as_array().unwrap().iter().map(|r| r["label"].as_str().unwrap()).collect();
+        assert!(labels.contains(&"alice") && labels.contains(&"bob"));
+        assert!(!labels.contains(&"carol"), "the unlisted client and model stay out");
+
+        // A `name\tkey-label` entry travels percent-encoded and narrows to
+        // that one key.
+        let (_, j) = get(format!("period=custom&from={from}&to={to}&group=userkey&user=alice%09gen")).await;
+        assert_eq!(j["totals"]["input"], 100);
+        assert_eq!(j["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(j["rows"][0]["label"], "alice:gen");
+
+        // A backwards millisecond range refuses with 400, like a date range.
+        let (status, _) = get(format!("period=custom&from={to}&to={from}")).await;
+        assert_eq!(status, 400);
     }
 
     #[tokio::test]
