@@ -1953,7 +1953,9 @@ async fn usage_api(
     let split = Split::parse(q.by.as_deref().unwrap_or(""))
         .ok_or_else(|| bad(format!("unknown split {:?}", q.by.as_deref().unwrap_or(""))))?;
     let list = |v: Option<String>| {
-        v.filter(|s| !s.is_empty()).map(|s| {
+        // An empty parameter is the explicit *nothing ticked* scope (as in
+        // overview): it yields an empty set, which matches no row.
+        v.map(|s| {
             s.split(',')
                 .filter(|x| !x.is_empty())
                 .map(str::to_string)
@@ -2464,6 +2466,11 @@ mod tests {
         // A backwards millisecond range refuses with 400, like a date range.
         let (status, _) = get(format!("period=custom&from={to}&to={from}")).await;
         assert_eq!(status, 400);
+
+        // An empty list parameter is the explicit *nothing ticked* scope,
+        // exactly as the Overview reads it: it selects no row.
+        let (_, j) = get(format!("period=custom&from={from}&to={to}&user=")).await;
+        assert_eq!(j["totals"]["input"], 0, "an empty user list matches nothing");
     }
 
     #[tokio::test]

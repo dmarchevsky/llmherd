@@ -5398,7 +5398,7 @@ $('#dlg-filters').addEventListener('close', e => {
 $('#dlg-filters form').addEventListener('submit', e => {
   if (e.submitter?.value !== 'ok' || !customTorn()) return;
   e.preventDefault();
-  toast('Pick a start before the end.');
+  toast('Pick a start before the end.', false);
 });
 // Modal interactions: every time choice excludes the others — the presets, the
 // free last-N box, the calendar segment and the custom pickers are one group —
