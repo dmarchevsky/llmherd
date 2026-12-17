@@ -690,11 +690,21 @@ function drawFilters() {
   const f = S.filters, st = S.state, ov = S.overview || {};
   const cm = /^(\d+)(m|h)$/.exec(f.win);
   const preset = fPresets().includes(f.win);
+  const typed = !preset && cm;                       // a free `last N` value
+  const cal = FCALENDAR.includes(f.win);
+  const cus = f.win === 'custom';
   setHTML($('#f-time'), `<div class="fhead"><b>Time interval</b><span class="hint">or last N — history is kept for ${historyHours()} h</span></div>
-    <div class="frow"><span class="seg" role="radiogroup" aria-label="Time window">
+    <div class="frow"><span class="seg" role="radiogroup" aria-label="Rolling window">
       ${fPresets().map(w => `<label><input type="radio" name="fwin" value="${w}"${preset && f.win === w ? ' checked' : ''}><span>${winLabel(w)}</span></label>`).join('')}
-    </span><input class="form-control" type="text" id="f-win-n" inputmode="numeric" placeholder="last" value="${preset ? '' : cm[1]}">
-    <select class="form-select" id="f-win-u"><option value="m"${!preset && cm?.[2] === 'm' ? ' selected' : ''}>minutes</option><option value="h"${cm?.[2] === 'h' ? ' selected' : ''}>hours</option></select></div>`);
+    </span><input class="form-control" type="text" id="f-win-n" inputmode="numeric" placeholder="last" value="${typed ? cm[1] : ''}">
+    <select class="form-select" id="f-win-u"><option value="m"${typed && cm[2] === 'm' ? ' selected' : ''}>minutes</option><option value="h"${typed && cm[2] === 'h' ? ' selected' : ''}>hours</option></select></div>
+    <div class="frow"><span class="seg" role="radiogroup" aria-label="Calendar period">
+      ${FCALENDAR.map(w => `<label><input type="radio" name="fwin" value="${w}"${cal && f.win === w ? ' checked' : ''}><span>${winLabel(w)}</span></label>`).join('')}
+    </span></div>
+    <div class="frow"><span class="seg" role="radiogroup" aria-label="Custom interval"><label><input type="radio" name="fwin" value="custom"${cus ? ' checked' : ''}><span>Custom</span></label></span>
+      <input class="form-control f-dt" type="datetime-local" id="f-from" aria-label="Custom interval start" value="${cus && msEnd(f.from) ? fLocalMs(f.from) : ''}">
+      <span class="hint">–</span>
+      <input class="form-control f-dt" type="datetime-local" id="f-to" aria-label="Custom interval end" value="${cus && msEnd(f.to) ? fLocalMs(f.to) : ''}"></div>`);
   setHTML($('#f-mode'), `<div class="fhead"><b>Client identity</b><span class="hint">label mode lists and shows client:key (API key label)</span></div>
     <div class="frow"><span class="seg" role="radiogroup" aria-label="Client identity">
       <label><input type="radio" name="fmode" value="client"${f.mode === 'client' ? ' checked' : ''}><span>Clients</span></label>
@@ -737,12 +747,33 @@ function modelChoices(st) {
     .sort((a, b) => a.localeCompare(b));
 }
 
+/** A `datetime-local` value in local time (the picker's own naive form). */
+function fLocalMs(ms) {
+  const d = new Date(ms), p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** The same string back to epoch ms; an empty or unpickable field is no end. */
+const fLocalMsParse = v => { const t = v ? new Date(v).getTime() : NaN; return Number.isFinite(t) ? t : null; };
+
+/** Does the open modal ask for a custom interval it cannot answer — a missing
+ *  end, or an end at or before its start? Apply refuses it, so no page ever
+ *  draws an empty dashboard under a confident date range. */
+function customTorn() {
+  if ($('#dlg-filters input[name="fwin"]:checked')?.value !== 'custom') return false;
+  const from = fLocalMsParse($('#f-from').value), to = fLocalMsParse($('#f-to').value);
+  return !from || !to || to <= from;
+}
+
 /** Read the modal back into S.filters. A list with every box ticked stores
  *  empty — "everything" travels compactly, matching the server's scope rule;
  *  a list with no box ticked stores `FNONE`, which travels as an empty scope
- *  parameter and shows nothing. A clicked preset beats whatever text is
- *  still in the custom box (typing there unchecks the presets, so whichever
- *  control was touched last wins). */
+ *  parameter and shows nothing. A clicked choice beats whatever text is
+ *  still in the custom box or the date pickers (typing in either unchecks the
+ *  others, so whichever control was touched last wins). Only a picked custom
+ *  interval keeps ends: every other choice clears them, so a date that lost
+ *  its radio never outlives it.
+ */
 function collectFilters() {
   const f = S.filters;
   const win = $('#dlg-filters input[name="fwin"]:checked')?.value;
@@ -751,6 +782,8 @@ function collectFilters() {
     ? Math.min(+n || 1, $('#f-win-u').value === 'h' ? historyHours() : historyHours() * 60) + $('#f-win-u').value
     : null;
   f.win = win || custom || '15m';
+  f.from = f.win === 'custom' ? fLocalMsParse($('#f-from').value) : null;
+  f.to = f.win === 'custom' ? fLocalMsParse($('#f-to').value) : null;
   f.mode = $('#dlg-filters input[name="fmode"]:checked').value;
   const read = id => {
     const all = $$('#' + id + ' input');
@@ -5388,17 +5421,36 @@ $('#dlg-filters').addEventListener('close', e => {
     poll();
   }
 });
-// Modal interactions: the custom interval and the presets exclude each other,
+// Apply is the form's `value=ok` submit. A custom interval with a missing end,
+// or one that runs backwards, is refused here: preventing the submit leaves the
+// dialog open with its pickers as they were, and the toast says what to fix.
+$('#dlg-filters form').addEventListener('submit', e => {
+  if (e.submitter?.value !== 'ok' || !customTorn()) return;
+  e.preventDefault();
+  toast('Pick a start before the end.');
+});
+// Modal interactions: every time choice excludes the others — the presets, the
+// free last-N box, the calendar segment and the custom pickers are one group —
 // switching identity repopulates the Clients list at once, and the all/none
 // links tick whole lists.
 {
   const dlg = $('#dlg-filters');
-  const clearPresets = () => $$('input[name="fwin"]', dlg).forEach(r => { r.checked = false; });
-  dlg.addEventListener('input', e => { if (e.target.id === 'f-win-n') clearPresets(); });
+  const clearWins = () => $$('input[name="fwin"]', dlg).forEach(r => { r.checked = false; });
+  const clearDates = () => { $('#f-from', dlg).value = ''; $('#f-to', dlg).value = ''; };
+  dlg.addEventListener('input', e => {
+    const t = e.target;
+    if (t.id === 'f-win-n') { clearWins(); clearDates(); }
+    else if (t.id === 'f-from' || t.id === 'f-to') {
+      // Touching a picker is picking Custom, so the row owns the choice.
+      clearWins();
+      $('input[name="fwin"][value="custom"]', dlg).checked = true;
+      $('#f-win-n', dlg).value = '';
+    }
+  });
   dlg.addEventListener('change', e => {
     const t = e.target;
-    if (t.name === 'fwin') $(dlg).querySelector('#f-win-n').value = '';
-    else if (t.id === 'f-win-u') clearPresets();
+    if (t.name === 'fwin') { $('#f-win-n', dlg).value = ''; if (t.value !== 'custom') clearDates(); }
+    else if (t.id === 'f-win-u') { clearWins(); clearDates(); }
     else if (t.name === 'fmode') { collectFilters(); drawFilters(); }
     else if (t.type === 'checkbox' && t.closest('.flist')) updCnt(t.closest('.flist').id);
   });
@@ -5410,7 +5462,7 @@ $('#dlg-filters').addEventListener('close', e => {
   });
 }
 $('#f-reset').addEventListener('click', () => {
-  S.filters = { win: '15m', mode: 'client', clients: [], backends: [], models: [] };
+  S.filters = { win: '15m', mode: 'client', clients: [], backends: [], models: [], priority: [], from: null, to: null };
   drawFilters();
 });
 // Cards on a phone, table on a desktop: repaint when the viewport crosses over.

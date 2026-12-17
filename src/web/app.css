@@ -388,6 +388,12 @@ dialog p { color: var(--fgColor-muted); margin: 0 0 14px; }
 #dlg-filters .fhead .ftog { margin-left: auto; font-size: 11.5px; color: var(--fgColor-disabled); white-space: nowrap; }
 #dlg-filters .frow input[type=text] { width: 64px; margin-top: 0; display: inline; }
 #dlg-filters .frow select { width: auto; margin-top: 0; }
+/* The custom interval's two date-time pickers: one line with the Custom
+   segment while there is room, full width when the dialog gets phone-narrow. */
+#dlg-filters .frow .f-dt { width: auto; margin-top: 0; font-size: 12.5px; }
+@media (max-width: 420px) {
+  #dlg-filters .frow .f-dt { flex: 1 1 100%; }
+}
 #dlg-filters .ftwo { display: flex; gap: 18px; flex-wrap: wrap; }
 #dlg-filters .ftwo > div { flex: 1 1 250px; min-width: 0; }
 #dlg-filters .flist { border: 1px solid var(--borderColor-default); border-radius: 8px;
