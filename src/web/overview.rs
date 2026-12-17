@@ -1,4 +1,4 @@
-//! `GET /ui/api/overview?window=Nm|Nh&clients=a,b&backends=..&models=..&mode=key`:
+//! `GET /ui/api/overview?window=Nm|Nh&tenants=a,b&backends=..&models=..&mode=key`:
 //! the Overview page's numbers, computed from the rolling history in
 //! [`crate::stats`] plus the live state, narrowed by the filter modal's scope.
 
@@ -17,8 +17,8 @@ use crate::metrics::backend_label;
 use crate::snapshot;
 use crate::stats::{self, Agg, SPARK_BUCKETS, Summary, buckets, group_by};
 
-/// Rows of the clients table and markers on the activity chart.
-const MAX_CLIENTS: usize = 50;
+/// Rows of the tenants table and markers on the activity chart.
+const MAX_TENANTS: usize = 50;
 const MAX_MARKERS: usize = 100;
 const MAX_QUEUE: usize = 100;
 /// Conversations the Requests table's finished list carries, newest first.
@@ -33,7 +33,7 @@ const MAX_RECENT_ROWS: usize = 1500;
 
 /// The finished requests the Requests table shows, newest first: every row of
 /// the newest conversations (by latest activity) in the window. A conversation
-/// is one client + session tag; a request without a tag stands alone.
+/// is one tenant + session tag; a request without a tag stands alone.
 fn pick_recent(finished: &[stats::Finished]) -> Vec<&stats::Finished> {
     let conv = |i: usize| -> (&str, Option<&str>, usize) {
         let f = &finished[i];
@@ -85,39 +85,39 @@ fn lane_bucket_secs(window_secs: u64) -> u64 {
 pub struct OverviewQuery {
     /// `5m`, `15m`, `1h`, or any `Nm`/`Nh` up to 24 h (the retention window).
     window: Option<String>,
-    /// Legacy single-client filter (kept: `clients` supersedes it).
-    client: Option<String>,
-    /// Comma-separated client selection. A bare name matches every key of
-    /// that client; `name\tkeylabel` matches one key (label mode).
-    clients: Option<String>,
+    /// Legacy single-tenant filter (kept: `tenants` supersedes it).
+    tenant: Option<String>,
+    /// Comma-separated tenant selection. A bare name matches every key of
+    /// that tenant; `name\tkeylabel` matches one key (label mode).
+    tenants: Option<String>,
     /// Comma-separated backend labels.
     backends: Option<String>,
     /// Comma-separated model names.
     models: Option<String>,
-    /// `key` groups the client table and lane segments by client + key label.
+    /// `key` groups the tenant table and lane segments by tenant + key label.
     mode: Option<String>,
 }
 
 /// The Overview filter selection: `None` on every axis means "everything".
 #[derive(Default)]
 struct Scope {
-    clients: Option<HashSet<String>>,
+    tenants: Option<HashSet<String>>,
     backends: Option<HashSet<String>>,
     models: Option<HashSet<String>>,
 }
 
 impl Scope {
-    /// `entry` is a bare client name (matches any key) or `name\tkeylabel`.
-    fn client_ok(&self, client: &str, key: &str) -> bool {
-        self.clients.as_ref().is_none_or(|s| {
-            s.contains(client) || s.contains(&format!("{client}\t{key}"))
+    /// `entry` is a bare tenant name (matches any key) or `name\tkeylabel`.
+    fn tenant_ok(&self, tenant: &str, key: &str) -> bool {
+        self.tenants.as_ref().is_none_or(|s| {
+            s.contains(tenant) || s.contains(&format!("{tenant}\t{key}"))
         })
     }
-    /// Whether the client name (any key) is in scope — for per-user gauges
+    /// Whether the tenant name (any key) is in scope — for per-user gauges
     /// that cannot be split per key.
-    fn client_name_ok(&self, client: &str) -> bool {
-        self.clients.as_ref().is_none_or(|s| {
-            s.contains(client) || s.iter().any(|e| e.starts_with(&format!("{client}\t")))
+    fn tenant_name_ok(&self, tenant: &str) -> bool {
+        self.tenants.as_ref().is_none_or(|s| {
+            s.contains(tenant) || s.iter().any(|e| e.starts_with(&format!("{tenant}\t")))
         })
     }
     fn model_ok(&self, m: &str) -> bool {
@@ -146,7 +146,7 @@ pub struct OverviewView {
     lane_span_ms: u64,
     status: StatusView,
     backends: Vec<BackendStats>,
-    clients: Vec<TenantStats>,
+    tenants: Vec<TenantStats>,
     queue: Vec<Waiting>,
     /// One swimlane per backend with activity in the window.
     lanes: Vec<Lane>,
@@ -172,7 +172,7 @@ struct StatusView {
     /// Requests that completed in the window (the top bar's windowed `Done`).
     done: u64,
     /// Requests dropped in the window — same outcomes as the lifetime `Drop`
-    /// counter: timeout, blocked, client gone, backend error (not 429s).
+    /// counter: timeout, blocked, tenant gone, backend error (not 429s).
     dropped: u64,
     /// Conversations that compacted in the window. Counted per conversation, not
     /// per summarization request: pi (and OpenClaw) send a second one for a split
@@ -232,7 +232,7 @@ struct Waiting {
     key: String,
     model: String,
     waited_secs: f64,
-    /// 1-based position in the client's own queue.
+    /// 1-based position in the tenant's own queue.
     pos: usize,
     /// Backends that list the model and serve it under the model policy.
     backends: Vec<usize>,
@@ -263,13 +263,13 @@ struct Lane {
     /// Highest number waiting at the same instant (0 most of the time).
     peak_wait: u32,
     /// One bucket per [`lane_bucket_secs`] width, oldest first; each holds the
-    /// client segments to stack bottom-up as they were at the bucket's busiest
+    /// tenant segments to stack bottom-up as they were at the bucket's busiest
     /// instant (empty bucket = `[]`, so the axis stays full width).
     buckets: Vec<Vec<LaneSeg>>,
     markers: Vec<Marker>,
 }
 
-/// One client's contribution to one bucket; `running` stacks below `waiting`.
+/// One tenant's contribution to one bucket; `running` stacks below `waiting`.
 #[derive(Serialize, Debug, PartialEq)]
 struct LaneSeg {
     tenant: String,
@@ -346,13 +346,13 @@ struct Recent {
     flags: Vec<crate::audit::Flag>,
 }
 
-/// Items the scope selects on the client axis (per-request precision).
+/// Items the scope selects on the tenant axis (per-request precision).
 fn keep<T>(items: Vec<T>, scope: &Scope, ident: impl Fn(&T) -> (&str, &str)) -> Vec<T> {
     items
         .into_iter()
         .filter(|it| {
             let (c, k) = ident(it);
-            scope.client_ok(c, k)
+            scope.tenant_ok(c, k)
         })
         .collect()
 }
@@ -385,7 +385,7 @@ fn cache_pct(prompt_tokens: u64, prefill_tokens: Option<u64>) -> Option<u8> {
         .then(|| (100.0 * (1.0 - evaluated.min(prompt_tokens) as f64 / prompt_tokens as f64)).round() as u8)
 }
 
-/// One client occupying one backend between two moments.
+/// One tenant occupying one backend between two moments.
 #[derive(Clone, Debug)]
 struct Occ {
     tenant: String,
@@ -396,7 +396,7 @@ struct Occ {
 
 /// How many requests were active at one instant, per bucket: the busiest
 /// moment inside the bucket (peak concurrency always happens at an interval
-/// start or at the bucket's own start), counted per client as running and
+/// start or at the bucket's own start), counted per tenant as running and
 /// waiting. Bucket edges are multiples of `w_ms` since the epoch so they do
 /// not slide between polls. A bucket never shows more running than the
 /// backend ever held at one time — sequential requests do not stack.
@@ -440,8 +440,8 @@ fn stack_buckets(from_ms: u64, w_ms: u64, n: usize, occ: &[Occ]) -> (Vec<Vec<Lan
             }
             let bucket: Vec<LaneSeg> = per
                 .iter()
-                .map(|(client, (running, waiting))| LaneSeg {
-                    tenant: (*client).to_string(),
+                .map(|(tenant, (running, waiting))| LaneSeg {
+                    tenant: (*tenant).to_string(),
                     running: *running,
                     waiting: *waiting,
                 })
@@ -491,7 +491,7 @@ fn build_lane(
     })
 }
 
-/// One waiting request as the overview shows it: client, the model it asked for
+/// One waiting request as the overview shows it: tenant, the model it asked for
 /// and the one it will get, how long it has waited, its position and the queue
 /// length, its session, and its priority with the moment it was queued.
 type WaitingRow = (
@@ -513,16 +513,16 @@ pub async fn get_overview(
 ) -> Json<OverviewView> {
     let window = window_secs(q.window.as_deref(), state.stats.history_ms() / 1000);
     let key_mode = q.mode.as_deref() == Some("key");
-    let mut clients = csv(q.clients.as_deref());
-    if clients.is_none()
-        && let Some(c) = q.client.as_deref().filter(|c| !c.is_empty())
+    let mut tenants = csv(q.tenants.as_deref());
+    if tenants.is_none()
+        && let Some(c) = q.tenant.as_deref().filter(|c| !c.is_empty())
     {
-        clients = Some(HashSet::from([c.to_string()]));
+        tenants = Some(HashSet::from([c.to_string()]));
     }
-    let scope = Scope { clients, backends: csv(q.backends.as_deref()), models: csv(q.models.as_deref()) };
-    // Display identity: in key mode a client is shown as `client:keylabel`.
-    let disp = |client: &str, key: &str| -> String {
-        if key_mode && key != "none" { format!("{client}:{key}") } else { client.to_string() }
+    let scope = Scope { tenants, backends: csv(q.backends.as_deref()), models: csv(q.models.as_deref()) };
+    // Display identity: in key mode a tenant is shown as `tenant:keylabel`.
+    let disp = |tenant: &str, key: &str| -> String {
+        if key_mode && key != "none" { format!("{tenant}:{key}") } else { tenant.to_string() }
     };
     let now = stats::now_ms();
     let from = now.saturating_sub(window * 1000);
@@ -537,15 +537,15 @@ pub async fn get_overview(
         .finished_since(from)
         .into_iter()
         .filter(|f| {
-            scope.client_ok(&f.tenant, &f.key)
+            scope.tenant_ok(&f.tenant, &f.key)
                 && scope.model_ok(&f.model)
                 && f.backend.as_deref().is_none_or(|b| scope.backend_ok(b))
         })
         .collect::<Vec<_>>();
     let mut snap = snapshot::capture(&state, 0);
     // The per-user rows carry the live Queue/Running gauges, so they filter too
-    // (by client name — a user row cannot be split per key).
-    snap.users.retain(|u| scope.client_name_ok(&u.id));
+    // (by tenant name — a user row cannot be split per key).
+    snap.users.retain(|u| scope.tenant_name_ok(&u.id));
     let runs = keep(state.runs.list(), &scope, |r| (&r.tenant, r.key.as_str()))
         .into_iter()
         .filter(|r| scope.model_ok(&r.model) && scope.backend_ok(&r.backend))
@@ -557,11 +557,11 @@ pub async fn get_overview(
         .queues
         .lock_or_recover()
         .iter()
-        .filter(|(id, _)| scope.client_name_ok(id))
-        .flat_map(|(client, q)| {
+        .filter(|(id, _)| scope.tenant_name_ok(id))
+        .flat_map(|(tenant, q)| {
             q.iter().enumerate().map(move |(i, t)| {
                 (
-                    client.clone(),
+                    tenant.clone(),
                     t.requested_model.clone(),
                     t.key_label.clone(),
                     t.queued_at.elapsed().as_secs_f64(),
@@ -604,7 +604,7 @@ pub async fn get_overview(
                 rid,
             })
             .filter(|w| {
-                scope.client_ok(&w.tenant, &w.key)
+                scope.tenant_ok(&w.tenant, &w.key)
                     && scope.model_ok(&w.model)
                     // A waiting request belongs to a selected backend when any
                     // backend that could take it is selected.
@@ -649,9 +649,9 @@ pub async fn get_overview(
                 name: b.name.clone(),
                 online: b.is_online,
                 api_type: b.api_type.display(),
-                // Backend-wide when unfiltered; the client's own requests when
-                // a client filter is on (free slots stay the backend's).
-                running: if scope.clients.is_some() {
+                // Backend-wide when unfiltered; the tenant's own requests when
+                // a tenant filter is on (free slots stay the backend's).
+                running: if scope.tenants.is_some() {
                     runs.iter().filter(|r| r.backend == label).count()
                 } else {
                     b.active_requests
@@ -801,12 +801,12 @@ pub async fn get_overview(
         })
         .collect();
 
-    // --- clients: slot time of finished requests plus, for those still
+    // --- tenants: slot time of finished requests plus, for those still
     // running, the part of their run inside the window. In key mode the rows
-    // are per client + key pair (`client:keylabel`); the live per-user gauges
+    // are per tenant + key pair (`tenant:keylabel`); the live per-user gauges
     // (running/queued) cannot be split per key, so keyed rows carry finished
     // traffic and their own running seconds only.
-    let mut by_client: BTreeMap<String, Agg> = group_by(&finished, |f| Some(disp(&f.tenant, &f.key)));
+    let mut by_tenant: BTreeMap<String, Agg> = group_by(&finished, |f| Some(disp(&f.tenant, &f.key)));
     let mut running_secs: HashMap<String, f64> = HashMap::new();
     for r in &runs {
         let secs = r.started.elapsed().as_secs_f64().min(window as f64);
@@ -814,10 +814,10 @@ pub async fn get_overview(
     }
     if !key_mode {
         for u in snap.users.iter().filter(|u| u.outstanding() > 0) {
-            by_client.entry(u.id.clone()).or_default();
+            by_tenant.entry(u.id.clone()).or_default();
         }
     }
-    let mut clients: Vec<TenantStats> = by_client
+    let mut tenants: Vec<TenantStats> = by_tenant
         .into_iter()
         .map(|(id, agg)| {
             let mut stats = agg.summary();
@@ -834,11 +834,11 @@ pub async fn get_overview(
             }
         })
         .collect();
-    let total_busy: f64 = clients.iter().map(|c| c.stats.busy_secs).sum();
-    for c in &mut clients {
+    let total_busy: f64 = tenants.iter().map(|c| c.stats.busy_secs).sum();
+    for c in &mut tenants {
         c.share = if total_busy > 0.0 { c.stats.busy_secs / total_busy } else { 0.0 };
     }
-    clients.sort_by(|a, b| {
+    tenants.sort_by(|a, b| {
         b.stats
             .busy_secs
             .total_cmp(&a.stats.busy_secs)
@@ -846,7 +846,7 @@ pub async fn get_overview(
             .then(b.stats.requests.cmp(&a.stats.requests))
             .then(a.id.cmp(&b.id))
     });
-    clients.truncate(MAX_CLIENTS);
+    tenants.truncate(MAX_TENANTS);
 
     // --- totals
     let mut all = Agg::default();
@@ -877,7 +877,7 @@ pub async fn get_overview(
 
     let online: Vec<_> = backends.iter().filter(|b| b.online).collect();
     // Conversations running or waiting above `normal`, counted once each (by
-    // session tag, or by client when the request carries no session): the
+    // session tag, or by tenant when the request carries no session): the
     // status line's "N priority" counter. `low` is deliberately not counted —
     // scheduled work deferred to free capacity is the opposite of priority.
     let priority_sessions = {
@@ -887,7 +887,7 @@ pub async fn get_overview(
                 conv.insert(
                     r.session
                         .clone()
-                        .unwrap_or_else(|| format!("client:{}", r.tenant)),
+                        .unwrap_or_else(|| format!("tenant:{}", r.tenant)),
                 );
             }
         }
@@ -896,7 +896,7 @@ pub async fn get_overview(
                 conv.insert(
                     w.session
                         .clone()
-                        .unwrap_or_else(|| format!("client:{}", w.tenant)),
+                        .unwrap_or_else(|| format!("tenant:{}", w.tenant)),
                 );
             }
         }
@@ -927,7 +927,7 @@ pub async fn get_overview(
             pins: state.session_pins(),
         },
         backends,
-        clients,
+        tenants,
         queue,
         lanes,
         recent,
@@ -954,27 +954,27 @@ mod tests {
     #[test]
     fn scope_matches_names_and_key_pairs() {
         let scope = Scope {
-            clients: csv(Some("alice,bob\tgen")),
+            tenants: csv(Some("alice,bob\tgen")),
             backends: csv(Some("b1")),
             models: None,
         };
-        assert!(scope.client_ok("alice", "anykey")); // bare name: every key
-        assert!(scope.client_ok("bob", "gen"));
-        assert!(!scope.client_ok("bob", "dev"));
-        assert!(!scope.client_ok("carol", "gen"));
-        assert!(scope.client_name_ok("bob")); // user gauges see the name
+        assert!(scope.tenant_ok("alice", "anykey")); // bare name: every key
+        assert!(scope.tenant_ok("bob", "gen"));
+        assert!(!scope.tenant_ok("bob", "dev"));
+        assert!(!scope.tenant_ok("carol", "gen"));
+        assert!(scope.tenant_name_ok("bob")); // user gauges see the name
         assert!(scope.backend_ok("b1") && !scope.backend_ok("b2"));
         assert!(scope.model_ok("anything")); // unlisted axis = everything
         let all = Scope::default();
-        assert!(all.client_ok("whoever", "whatever") && all.backend_ok("x"));
+        assert!(all.tenant_ok("whoever", "whatever") && all.backend_ok("x"));
     }
 
-    fn occ(client: &str, from_ms: u64, to_ms: u64, waiting: bool) -> Occ {
-        Occ { tenant: client.into(), from_ms, to_ms, waiting }
+    fn occ(tenant: &str, from_ms: u64, to_ms: u64, waiting: bool) -> Occ {
+        Occ { tenant: tenant.into(), from_ms, to_ms, waiting }
     }
 
     #[test]
-    fn lane_buckets_stack_running_below_waiting_per_client() {
+    fn lane_buckets_stack_running_below_waiting_per_tenant() {
         // 1 s buckets.
         let occ = vec![
             occ("a", 0, 32_000, false),      // running all window
@@ -1061,14 +1061,14 @@ mod tests {
         assert_eq!(cache_pct(100, None), None);
     }
 
-    /// One backend, one finished request per client, all inside the window.
-    fn fin(at_ms: u64, client: &str, session: Option<&str>) -> crate::stats::Finished {
+    /// One backend, one finished request per tenant, all inside the window.
+    fn fin(at_ms: u64, tenant: &str, session: Option<&str>) -> crate::stats::Finished {
         crate::stats::Finished {
             session_key: None,
             kind: None,
             link: None,
             at_ms,
-            tenant: client.to_string(),
+            tenant: tenant.to_string(),
             key: "none".into(),
             model: "m".into(),
             backend: None,
@@ -1103,7 +1103,7 @@ mod tests {
         let got = pick_recent(&f);
         assert_eq!(got.len(), MAX_RECENT_CONVS);
         assert_eq!(got[0].at_ms, MAX_RECENT_CONVS as u64 + 9);
-        // Same tag under another client is another conversation.
+        // Same tag under another tenant is another conversation.
         let f = vec![fin(0, "a", Some("s")), fin(1, "b", Some("s"))];
         assert_eq!(pick_recent(&f).len(), 2);
     }
@@ -1119,7 +1119,7 @@ mod tests {
         assert!(got.iter().all(|x| x.session.as_deref() == Some("big")));
     }
 
-    fn state_with(clients: &[&str]) -> Arc<AppState> {
+    fn state_with(tenants: &[&str]) -> Arc<AppState> {
         let conf = std::env::temp_dir().join(format!("omq-overview-{}.yaml", std::process::id()));
         let url = "http://127.0.0.1:9";
         let state = Arc::new(AppState::new(
@@ -1135,13 +1135,13 @@ mod tests {
             512 * 1024 * 1024,
         ));
         let label = backend_label(url);
-        for client in clients {
+        for tenant in tenants {
             state.stats.record(crate::stats::Finished {
                 session_key: None,
                 kind: None,
                 link: None,
                 at_ms: stats::now_ms(),
-                tenant: (*client).to_string(),
+                tenant: (*tenant).to_string(),
                 key: "none".into(),
                 model: "m".into(),
                 backend: Some(label.clone()),
@@ -1163,36 +1163,36 @@ mod tests {
         state
     }
 
-    async fn overview(state: &Arc<AppState>, client: Option<&str>) -> OverviewView {
+    async fn overview(state: &Arc<AppState>, tenant: Option<&str>) -> OverviewView {
         get_overview(
             State(state.clone()),
-            Query(OverviewQuery { window: None, client: client.map(str::to_string), ..Default::default() }),
+            Query(OverviewQuery { window: None, tenant: tenant.map(str::to_string), ..Default::default() }),
         )
         .await
         .0
     }
 
     #[tokio::test]
-    async fn client_filter_narrows_every_source() {
+    async fn tenant_filter_narrows_every_source() {
         let state = state_with(&["alice", "bob", "alice"]);
 
         let all = overview(&state, None).await;
         assert_eq!(all.recent.len(), 3);
         assert_eq!(all.status.done, 3);
-        assert_eq!(all.clients.len(), 2);
+        assert_eq!(all.tenants.len(), 2);
 
         let alice = overview(&state, Some("alice")).await;
         assert!(alice.recent.iter().all(|r| r.tenant == "alice"));
         assert_eq!(alice.recent.len(), 2);
         assert_eq!(alice.status.done, 2);
-        assert_eq!(alice.clients.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["alice"]);
+        assert_eq!(alice.tenants.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["alice"]);
         // The swimlanes carry her occupancy only, not Bob's.
         assert!(alice.lanes.iter().flat_map(|l| l.buckets.iter().flatten()).all(|s| s.tenant == "alice"));
         assert!(alice.lanes.iter().all(|l| l.requests == 2));
 
-        // An unknown client is an empty Overview, never a full one.
+        // An unknown tenant is an empty Overview, never a full one.
         let nobody = overview(&state, Some("nobody")).await;
-        assert!(nobody.recent.is_empty() && nobody.clients.is_empty() && nobody.status.done == 0);
+        assert!(nobody.recent.is_empty() && nobody.tenants.is_empty() && nobody.status.done == 0);
         assert!(nobody.lanes.iter().all(|l| l.requests == 0));
     }
 }

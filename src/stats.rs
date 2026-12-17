@@ -184,13 +184,16 @@ impl JournalLine {
         let leak = |s: String| -> &'static str {
             if s.is_empty() { "" } else { Box::leak(s.into_boxed_str()) }
         };
+        // Journals written before the rename stored the outcome string
+        // `client_gone`; replay surfaces the current name.
+        let outcome = if self.outcome == "client_gone" { "tenant_gone".to_string() } else { self.outcome };
         Finished {
             at_ms: self.at_ms,
             tenant: self.tenant,
             key: self.key,
             model: self.model,
             backend: self.backend,
-            outcome: leak(self.outcome),
+            outcome: leak(outcome),
             session: self.session,
             session_label: self.session_label,
             priority: leak(self.priority),
@@ -970,6 +973,27 @@ mod tests {
         assert_eq!(all.iter().map(|f| f.at_ms).collect::<Vec<_>>(), vec![now - 2_000, now - 1_000]);
         assert_eq!((all[0].tenant.as_str(), all[0].outcome, all[0].timing.ttft), ("ada", "ok", Some(1.5)));
         assert_eq!((all[1].tenant.as_str(), all[1].outcome), ("dm", "backend_error"));
+    }
+
+    /// A journal written before the rename carries `client` for the account
+    /// field and the outcome string `client_gone`; replay loads the field
+    /// through the alias and normalizes the outcome to `tenant_gone`.
+    #[test]
+    fn journal_replay_normalizes_the_legacy_client_gone_outcome() {
+        let path = tmpj("legacy.jsonl");
+        let now = now_ms();
+        let mut rec =
+            serde_json::to_value(fin(now - 1_000, "old", "gpu1", "client_gone", Timing::default()).to_journal())
+                .unwrap();
+        let obj = rec.as_object_mut().unwrap();
+        let tenant = obj.remove("tenant").unwrap();
+        obj.insert("client".into(), tenant);
+        std::fs::write(&path, format!("{}\n", rec)).unwrap();
+        let s = Stats::default();
+        s.attach_journal(path).expect("attach");
+        let all = s.finished_since(0);
+        assert_eq!(all.len(), 1);
+        assert_eq!((all[0].tenant.as_str(), all[0].outcome), ("old", "tenant_gone"));
     }
 
     /// Rids restart at 1 every boot; the replayed records carry ids the kept

@@ -1,5 +1,5 @@
 //! Web UI at `/ui`: the dashboard — live queue, backend and request state, plus
-//! client and API-key management. Off unless a password is configured.
+//! tenant and API-key management. Off unless a password is configured.
 //!
 //! Browsers sign in on `/ui/login` and get a session cookie (see
 //! [`crate::session`]); scripts may instead send the same user and password
@@ -248,12 +248,12 @@ pub fn router_with_state(auth: Arc<AuthState>) -> Router<Arc<AppState>> {
         .route("/settings/backends", post(settings::add_backend).put(settings::update_backend))
         .route("/settings/backends/remove", post(settings::remove_backend))
         .route("/settings/backends/test", post(settings::test_backend))
-        .route("/clients", get(list_clients).post(create_tenant))
+        .route("/tenants", get(list_tenants).post(create_tenant))
         .route(
-            "/clients/{name}",
+            "/tenants/{name}",
             axum::routing::patch(update_tenant).delete(delete_tenant),
         )
-        .route("/clients/{name}/keys", post(add_key))
+        .route("/tenants/{name}/keys", post(add_key))
         .route("/models", get(get_models))
         .route("/models/mode", axum::routing::put(set_model_mode))
         .route("/models/rules", post(add_model_rule))
@@ -580,18 +580,18 @@ struct UserView {
     processing: usize,
     done: usize,
     dropped: usize,
-    /// The id is a registered client's name (only its keys can use it).
+    /// The id is a registered tenant's name (only its keys can use it).
     registered: bool,
     blocked: bool,
 }
 
 #[derive(Serialize)]
 struct BlockedView {
-    /// Blocked ids that are not registered clients.
+    /// Blocked ids that are not registered tenants.
     users: Vec<String>,
     ips: Vec<String>,
-    /// Disabled registered clients (blocking a client disables it).
-    clients: Vec<String>,
+    /// Disabled registered tenants (blocking a tenant disables it).
+    tenants: Vec<String>,
 }
 
 fn sorted(set: &HashSet<String>) -> Vec<String> {
@@ -732,7 +732,7 @@ async fn get_state(State(state): State<Arc<AppState>>) -> Json<StateView> {
                     .collect(),
             ),
             ips,
-            clients: sorted(&snap.disabled_tenants),
+            tenants: sorted(&snap.disabled_tenants),
         },
     })
 }
@@ -750,7 +750,7 @@ struct LogView {
     info: String,
     has_content: bool,
     /// True when the body text was left out on purpose (capture is off for this
-    /// client, key or backend) rather than because there was nothing to store.
+    /// tenant, key or backend) rather than because there was nothing to store.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     redacted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1097,7 +1097,7 @@ async fn get_log(State(state): State<Arc<AppState>>, Path(seq): Path<u64>) -> Ap
 #[derive(Deserialize)]
 struct ConvQuery {
     limit: Option<usize>,
-    /// Conversation key verbatim (`client#session`).
+    /// Conversation key verbatim (`tenant#session`).
     key: Option<String>,
     session: Option<String>,
     user: Option<String>,
@@ -1223,7 +1223,7 @@ async fn get_conv_content(
 
 #[derive(Deserialize)]
 struct ContentsQuery {
-    /// Conversation key verbatim (`client#session`).
+    /// Conversation key verbatim (`tenant#session`).
     key: String,
     /// Comma-separated request ids; absent or empty: every turn.
     rids: Option<String>,
@@ -1324,8 +1324,8 @@ async fn unblock(
     Json(body): Json<UnblockBody>,
 ) -> ApiResult<serde_json::Value> {
     match body.kind.as_str() {
-        // A client's block is its disabled flag; `unblock_user` lifts both.
-        "user" | "client" => state.unblock_user(&body.value),
+        // A tenant's block is its disabled flag; `unblock_user` lifts both.
+        "user" | "tenant" => state.unblock_user(&body.value),
         "ip" => {
             let ip = body
                 .value
@@ -1336,7 +1336,7 @@ async fn unblock(
         _ => {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
-                "kind must be 'user', 'client' or 'ip'",
+                "kind must be 'user', 'tenant' or 'ip'",
             ));
         }
     }
@@ -1381,14 +1381,14 @@ async fn reload_config(State(state): State<Arc<AppState>>) -> ApiResult<serde_js
         })
 }
 
-// ------------------------------------------------------- clients & keys
+// ------------------------------------------------------- tenants & keys
 
-async fn list_clients(State(state): State<Arc<AppState>>) -> Json<Vec<crate::tenants::TenantView>> {
+async fn list_tenants(State(state): State<Arc<AppState>>) -> Json<Vec<crate::tenants::TenantView>> {
     Json(state.tenants.lock_or_recover().list())
 }
 
 #[derive(Deserialize)]
-struct NewClient {
+struct NewTenant {
     name: String,
     #[serde(default)]
     note: String,
@@ -1396,14 +1396,14 @@ struct NewClient {
 
 async fn create_tenant(
     State(state): State<Arc<AppState>>,
-    Json(body): Json<NewClient>,
+    Json(body): Json<NewTenant>,
 ) -> ApiResult<serde_json::Value> {
     state
         .tenants
         .lock_or_recover()
         .create_tenant(&body.name, &body.note)?;
     state.tenant_registered(body.name.trim());
-    info!("web: client '{}' created", body.name.trim());
+    info!("web: tenant '{}' created", body.name.trim());
     ok()
 }
 
@@ -1425,12 +1425,12 @@ async fn update_tenant(
         .update_tenant(&name, patch)?;
     if let Some(new) = &renamed {
         state.rename_identity(&name, new);
-        info!("web: client '{}' renamed to '{}'", name, new);
+        info!("web: tenant '{}' renamed to '{}'", name, new);
     }
     match disabled {
-        Some(true) => warn!("web: client '{}' disabled", name),
-        Some(false) => info!("web: client '{}' enabled", name),
-        None => info!("web: client '{}' updated", name),
+        Some(true) => warn!("web: tenant '{}' disabled", name),
+        Some(false) => info!("web: tenant '{}' enabled", name),
+        None => info!("web: tenant '{}' updated", name),
     }
     ok()
 }
@@ -1440,7 +1440,7 @@ async fn delete_tenant(
     Path(name): Path<String>,
 ) -> ApiResult<serde_json::Value> {
     state.tenants.lock_or_recover().delete_tenant(&name)?;
-    warn!("web: client '{}' deleted", name);
+    warn!("web: tenant '{}' deleted", name);
     ok()
 }
 
@@ -1464,7 +1464,7 @@ async fn add_key(
         .lock_or_recover()
         .add_key(&name, body.key.as_deref(), &body.label, body.redact_log)?;
     // The key itself is never logged.
-    info!("web: key {} added to client '{}'", key.id, name);
+    info!("web: key {} added to tenant '{}'", key.id, name);
     Ok(Json(key))
 }
 
@@ -3153,7 +3153,7 @@ mod tests {
 
         let res = send(
             c.put(api("review-rules")).json(&json!({
-                "name": "Alice nightly", "client": "alice", "prompt_id": "default", "cooldown_mins": 5
+                "name": "Alice nightly", "tenant": "alice", "prompt_id": "default", "cooldown_mins": 5
             })),
         )
         .send()
@@ -3583,7 +3583,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutations_need_the_ui_header_and_manage_clients() {
+    async fn mutations_need_the_ui_header_and_manage_tenants() {
         let state = test_state();
         let base = serve(state.clone()).await;
         let c = http();
@@ -3598,38 +3598,38 @@ mod tests {
             req.send()
         };
 
-        let res = post("clients", json!({"name": "alice"}), false)
+        let res = post("tenants", json!({"name": "alice"}), false)
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         assert_eq!(state.tenants.lock_or_recover().len(), 0);
 
-        let res = post("clients", json!({"name": "alice", "note": "n"}), true)
+        let res = post("tenants", json!({"name": "alice", "note": "n"}), true)
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        let res = post("clients", json!({"name": "alice"}), true)
+        let res = post("tenants", json!({"name": "alice"}), true)
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::CONFLICT);
-        let res = post("clients", json!({"name": "bad name"}), true)
+        let res = post("tenants", json!({"name": "bad name"}), true)
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 
         let generated: serde_json::Value =
-            post("clients/alice/keys", json!({"label": "gen"}), true)
+            post("tenants/alice/keys", json!({"label": "gen"}), true)
                 .await
                 .unwrap()
                 .json()
                 .await
                 .unwrap();
         assert!(generated["key"].as_str().unwrap().starts_with("omq-"));
-        let res = post("clients/alice/keys", json!({"key": "my-own-key-1"}), true)
+        let res = post("tenants/alice/keys", json!({"key": "my-own-key-1"}), true)
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        let res = post("clients/nobody/keys", json!({}), true).await.unwrap();
+        let res = post("tenants/nobody/keys", json!({}), true).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
         // Rename the generated key's label through the PATCH route.
@@ -3670,7 +3670,7 @@ mod tests {
             .patch(format!("{base}/ui/api/keys/{kid}"))
             .basic_auth("admin", Some("pw"))
             .header("X-Llmherd-UI", "1")
-            .json(&json!({ "client": "bob" }))
+            .json(&json!({ "tenant": "bob" }))
             .send()
             .await
             .unwrap();
@@ -3694,9 +3694,9 @@ mod tests {
             "alice"
         );
 
-        // The capture switch is a client setting the UI can flip.
+        // The capture switch is a tenant setting the UI can flip.
         let res = c
-            .patch(format!("{base}/ui/api/clients/alice"))
+            .patch(format!("{base}/ui/api/tenants/alice"))
             .basic_auth("admin", Some("pw"))
             .header("X-Llmherd-UI", "1")
             .json(&json!({ "redact_log": true }))
@@ -3709,12 +3709,12 @@ mod tests {
             assert!(st.list().iter().any(|cl| cl.name == "alice" && cl.redact_log));
             assert!(
                 st.resolve("my-own-key-1").unwrap().redact_log,
-                "a client with capture off covers its keys"
+                "a tenant with capture off covers its keys"
             );
         }
         // And back off again.
         let res = c
-            .patch(format!("{base}/ui/api/clients/alice"))
+            .patch(format!("{base}/ui/api/tenants/alice"))
             .basic_auth("admin", Some("pw"))
             .header("X-Llmherd-UI", "1")
             .json(&json!({ "redact_log": false }))
@@ -3740,7 +3740,7 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let list: serde_json::Value = c
-            .get(format!("{base}/ui/api/clients"))
+            .get(format!("{base}/ui/api/tenants"))
             .basic_auth("admin", Some("pw"))
             .send()
             .await
@@ -3757,8 +3757,8 @@ mod tests {
         let res = post("users/alice/boost", json!({}), true).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
-        // Blocking a registered client disables it; it lists as a disabled
-        // client, not a blocked id.
+        // Blocking a registered tenant disables it; it lists as a disabled
+        // tenant, not a blocked id.
         let res = post("users/alice/block", json!({}), true).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let st: serde_json::Value = c
@@ -3770,11 +3770,11 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(st["blocked"]["clients"], json!(["alice"]));
+        assert_eq!(st["blocked"]["tenants"], json!(["alice"]));
         assert_eq!(st["blocked"]["users"], json!([]));
         let res = post(
             "blocked/unblock",
-            json!({"kind": "client", "value": "alice"}),
+            json!({"kind": "tenant", "value": "alice"}),
             true,
         )
         .await
@@ -3782,9 +3782,9 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert!(!state.tenants.lock_or_recover().is_disabled("alice"));
 
-        // Renaming a registered client still answers OK.
+        // Renaming a registered tenant still answers OK.
         let res = c
-            .patch(format!("{base}/ui/api/clients/alice"))
+            .patch(format!("{base}/ui/api/tenants/alice"))
             .basic_auth("admin", Some("pw"))
             .header("X-Llmherd-UI", "1")
             .json(&json!({"name": "alice2"}))
@@ -3793,10 +3793,10 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // Deleting a client returns its name to an ordinary id: it is no
-        // longer a registered client.
+        // Deleting a tenant returns its name to an ordinary id: it is no
+        // longer a registered tenant.
         let res = c
-            .delete(format!("{base}/ui/api/clients/alice2"))
+            .delete(format!("{base}/ui/api/tenants/alice2"))
             .basic_auth("admin", Some("pw"))
             .header("X-Llmherd-UI", "1")
             .send()

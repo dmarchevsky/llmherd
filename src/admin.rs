@@ -48,8 +48,8 @@ pub fn verify(hash: &str, password: &str) -> bool {
 ///    and password as Basic auth — when a UI password exists; the credential is
 ///    what counts, not where the dashboard is bound, so an operator who keeps
 ///    `web_ui.listen` on localhost can still administer over the network;
-/// 3. an enabled client key from `keys.toml`, but only when neither door above
-///    exists — a client key is what a *client* holds, and a box full of client
+/// 3. an enabled tenant key from `keys.toml`, but only when neither door above
+///    exists — a tenant key is what a *client* holds, and a box full of tenant
 ///    keys is not a box whose tenants may reconfigure it.
 pub struct AdminGate {
     api_key: Option<String>,
@@ -78,9 +78,9 @@ impl AdminGate {
             return format!("open to {}", doors.join(" or "));
         }
         if tenants > 0 {
-            return "open to any enabled client key from keys.toml — everyone who can send a chat can also reconfigure the proxy; a dashboard password is the credential meant for this".to_string();
+            return "open to any enabled tenant key from keys.toml — everyone who can send a chat can also reconfigure the proxy; a dashboard password is the credential meant for this".to_string();
         }
-        "CLOSED — answering 403 until a dashboard password exists (settings.web_ui.password or LLMHERD_UI_PASSWORD) or keys.toml has a client".to_string()
+        "CLOSED — answering 403 until a dashboard password exists (settings.web_ui.password or LLMHERD_UI_PASSWORD) or keys.toml has a tenant".to_string()
     }
 
     fn key_ok(&self, state: &crate::dispatcher::AppState, key: &str) -> bool {
@@ -91,7 +91,7 @@ impl AdminGate {
         {
             return true;
         }
-        // The client door only exists when nothing stronger does; asking the
+        // The tenant-key door only exists when nothing stronger does; asking the
         // store also records the key as seen, which is what the proxy's own
         // auth does with the same key on a proxied request.
         self.web.is_none()
@@ -117,7 +117,7 @@ impl AdminGate {
             return Some(if self.api_key.is_some() {
                 "proxy key"
             } else {
-                "client key"
+                "tenant key"
             });
         }
         if self
@@ -144,10 +144,10 @@ impl AdminGate {
         let hint = if !doors.is_empty() {
             format!("sign in with {}", doors.join(" or "))
         } else if !state.tenants.lock_or_recover().is_empty() {
-            "enable a client key in keys.toml, or set a dashboard password".to_string()
+            "enable a tenant key in keys.toml, or set a dashboard password".to_string()
         } else {
             "set a dashboard password (settings.web_ui.password or LLMHERD_UI_PASSWORD) \
-             or add an enabled client key to keys.toml"
+             or add an enabled tenant key to keys.toml"
                 .to_string()
         };
         (
@@ -188,7 +188,7 @@ mod tests {
     use crate::web::{self, WebAuth};
     use axum::http::{HeaderMap, HeaderValue};
 
-    fn state_with_clients(names: &[&str]) -> std::sync::Arc<AppState> {
+    fn state_with_tenants(names: &[&str]) -> std::sync::Arc<AppState> {
         let state = std::sync::Arc::new(AppState::new(
             vec![("http://a:1".to_string(), None)],
             5,
@@ -242,7 +242,7 @@ mod tests {
     /// its control plane to whoever reaches the port.
     #[tokio::test]
     async fn nothing_to_check_means_403_naming_what_to_configure() {
-        let state = state_with_clients(&[]);
+        let state = state_with_tenants(&[]);
         let gate = AdminGate::new(None, None);
         assert!(
             gate.door(&state, &headers(&[])).is_none(),
@@ -257,11 +257,11 @@ mod tests {
             "the hint says what to set: {text}"
         );
         assert!(gate.describe(0).starts_with("CLOSED"));
-        // A client key does not help either once it is the only door and there
+        // A tenant key does not help either once it is the only door and there
         // are no tenants: the answer explains how to make one.
-        let with_client = state_with_clients(&["alice"]);
+        let with_tenant = state_with_tenants(&["alice"]);
         assert!(
-            gate.door(&with_client, &headers(&[("authorization", "Bearer nope")]))
+            gate.door(&with_tenant, &headers(&[("authorization", "Bearer nope")]))
                 .is_none(),
             "a wrong key is not a door"
         );
@@ -269,7 +269,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_proxy_key_is_enough() {
-        let state = state_with_clients(&[]);
+        let state = state_with_tenants(&[]);
         let gate = AdminGate::new(Some("proxy-key".into()), None);
         let bearer = headers(&[("authorization", "Bearer proxy-key")]);
         assert_eq!(gate.door(&state, &bearer), Some("proxy key"));
@@ -281,10 +281,10 @@ mod tests {
     }
 
     /// The dashboard's own credential — cookie or the same username and password
-    /// as Basic auth, and not a client key.
+    /// as Basic auth, and not a tenant key.
     #[tokio::test]
     async fn the_dashboard_login_is_enough() {
-        let state = state_with_clients(&["alice"]);
+        let state = state_with_tenants(&["alice"]);
         let auth = web::auth_state(WebAuth::plain("admin", "a-long-enough-password"));
         let gate = AdminGate::new(None, Some(auth.clone()));
 
@@ -301,7 +301,7 @@ mod tests {
             Some("dashboard login"),
             "a signed-in browser is the operator"
         );
-        // The client key that drives the chat is not enough while a dashboard
+        // The tenant key that drives the chat is not enough while a dashboard
         // credential exists.
         let client = headers(&[("authorization", "Bearer alice-key-0001")]);
         assert_eq!(gate.door(&state, &client), None);
@@ -311,12 +311,12 @@ mod tests {
     /// only thing it can compare against is the key its tenants already hold.
     #[tokio::test]
     async fn a_tenant_key_drives_admin_only_when_nothing_better_exists() {
-        let state = state_with_clients(&["alice"]);
+        let state = state_with_tenants(&["alice"]);
         let gate = AdminGate::new(None, None);
         let bearer = headers(&[("authorization", "Bearer alice-key-0001")]);
-        assert_eq!(gate.door(&state, &bearer), Some("client key"));
+        assert_eq!(gate.door(&state, &bearer), Some("tenant key"));
         let api = headers(&[("x-api-key", "alice-key-0001")]);
-        assert_eq!(gate.door(&state, &api), Some("client key"));
+        assert_eq!(gate.door(&state, &api), Some("tenant key"));
         // The same key is refused as soon as the operator has a credential: a
         // client must not be able to reconfigure the box it chats to.
         let with_ui = AdminGate::new(
@@ -331,8 +331,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_disabled_client_key_is_not_a_door() {
-        let state = state_with_clients(&["bob"]);
+    async fn a_disabled_tenant_key_is_not_a_door() {
+        let state = state_with_tenants(&["bob"]);
         state
             .tenants
             .lock_or_recover()
