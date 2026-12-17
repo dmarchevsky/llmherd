@@ -37,9 +37,9 @@ settings:
   request_log_path: $SCRATCH/reqlog.jsonl
 YAML
 
-# One client with body-text capture switched off (section M).
-cat > "$SCRATCH/clients.yaml" <<'YAML'
-clients:
+# One tenant with body-text capture switched off (section M).
+cat > "$SCRATCH/tenants.yaml" <<'YAML'
+tenants:
   - name: redact-me
     redact_log: true
     keys:
@@ -53,7 +53,7 @@ sleep 2.5
 P=http://127.0.0.1:11999
 JH='Content-Type: application/json'
 # The admin API answers to a credential. This box has no proxy key and no
-# dashboard password, so the only door is the one client key in clients.yaml.
+# dashboard password, so the only door is the one tenant key in tenants.yaml.
 AH='Authorization: Bearer e2e-redact-key'
 calls() { python3 -c "
 import json,sys
@@ -73,7 +73,7 @@ check "A0: the answer says what to configure" "yes" \
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer not-a-key' $P/admin/models)
 check "A0: an unknown key is not a door" "403" "$CODE"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "$AH" $P/admin/models)
-check "A0: a client key reads the admin API" "200" "$CODE"
+check "A0: a tenant key reads the admin API" "200" "$CODE"
 
 echo "=== A: initial /admin/models ==="
 ADMIN=$(curl -s -H "$AH" $P/admin/models)
@@ -134,7 +134,7 @@ R=$(curl -s -w '\n%{http_code}' -H "$AH" -H "$JH" -X POST $P/admin/models/load -
 check "J: duplicate 409" "409" "$(echo "$R" | tail -1)"
 sleep 2.5  # let the 2s mock load finish
 
-echo "=== M: capture off keeps the entry, drops the text — by client key and by the X-Redact-Log header ==="
+echo "=== M: capture off keeps the entry, drops the text — by tenant key and by the X-Redact-Log header ==="
 curl -s -o /dev/null -X POST $P/api/chat -H "Authorization: Bearer e2e-redact-key" \
   -H "$JH" -d '{"model":"qwen2.5:7b","messages":[{"role":"user","content":"a secret prompt"}]}'
 # The header hides a single request's text with no key and no configuration:
