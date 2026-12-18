@@ -16,7 +16,7 @@
 //! * `admit` — low/background admission, KV margins, eviction, starvation
 //!   boost.
 //! * [`predict`] — tool-wait history, medians, Lindy growth.
-//! * `gate` — the prefill gate (one long prefill per engine at a time).
+//! * [`gate`] — the prefill gate (one long prefill per engine at a time).
 //! * `policy` — `PriorityPolicy` trait + default, five classes, lease-seconds
 //!   fairness.
 //! * [`telemetry`] — `/props`, `/slots`, `/cache` polling, measured rates.
@@ -31,6 +31,7 @@
 
 pub mod config;
 pub mod engine;
+pub mod gate;
 pub mod lease;
 pub mod predict;
 pub mod pass;

@@ -791,6 +791,9 @@ mod tests {
             warm: false,
             max_queue_s: None,
             reclaim: false,
+            uncached_tokens: 0,
+            bypass_prefill_gate: false,
+            boosted: false,
         }
     }
 
@@ -1272,7 +1275,7 @@ mod tests {
         engine.queue.push_back(s1);
         let mut sink = VecSink::default();
         let mut ledger = pass::FairnessLedger::new();
-        let out = pass::schedule(&mut engine, &mut ledger, &pass::AllowAll, at(t, 26), &mut sink);
+        let out = pass::schedule(&mut engine, &mut ledger, &mut pass::AllowAll, at(t, 26), &mut sink);
         assert_eq!(out.dispatched, vec![("s1".to_string(), 0)], "holder takes its own slot");
         assert_eq!(sink.dispatched, vec![("s1".to_string(), 0)]);
         assert_eq!(engine.queue.len(), 1, "the queued request stays waiting");
@@ -1290,7 +1293,7 @@ mod tests {
         engine.queue.push_back(s1);
         let mut sink = VecSink::default();
         let mut ledger = pass::FairnessLedger::new();
-        pass::schedule(&mut engine, &mut ledger, &DenyLowRunStart, at(t, 5), &mut sink);
+        pass::schedule(&mut engine, &mut ledger, &mut DenyLowRunStart, at(t, 5), &mut sink);
         assert!(sink.dispatched.is_empty());
         assert_eq!(sink.stalls, vec![("s1".to_string(), "load_high".to_string())]);
         assert_eq!(engine.slots[0].state, LeaseState::Parked, "park untouched");

@@ -40,6 +40,15 @@ pub struct QueuedRequest {
     /// Lender reclaim: ranks first within its class (spec "Borrowed leases
     /// return the slot", path 2).
     pub reclaim: bool,
+    /// Uncached prompt tokens `P` of this request — the prefill gate's size
+    /// input (`gate.rs`). 0 until the dispatcher measures it.
+    pub uncached_tokens: u64,
+    /// The decision's `bypass_prefill_gate` grant (design D12): skips ONLY
+    /// the gate's top-blocking rule; one-at-a-time still applies.
+    pub bypass_prefill_gate: bool,
+    /// The `low` starvation boost (slice 6): a boosted run is no longer
+    /// "unboosted" for the gate's low/background bound.
+    pub boosted: bool,
 }
 
 /// Every stall code of the spec's fixed check order. `engine_unavailable`,
@@ -128,12 +137,13 @@ pub enum Admit {
 }
 
 /// Verdict of the prefill-gate hook.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gate {
     /// The prefill may start.
     Pass,
-    /// The prefill waits, with this gate code.
-    Block(StallReason),
+    /// The prefill waits, with this gate code and its numbers (empty nums
+    /// fall back to the load signals).
+    Block(StallReason, Vec<(&'static str, String)>),
 }
 
 /// Hooks for stages that land in later slices. Every default allows, so the
@@ -162,7 +172,9 @@ pub trait PassHooks {
     }
 
     /// Prefill gate — `gate.rs`, slice 7: may this dispatch's prefill start?
-    fn prefill_gate(&self, _engine: &Engine, _req: &QueuedRequest, _class: Class) -> Gate {
+    /// `&mut self` so a [`crate::scheduler::gate::PrefillGate`] can carry its
+    /// busy/waiting state in the hooks object itself.
+    fn prefill_gate(&mut self, _engine: &Engine, _req: &QueuedRequest, _class: Class) -> Gate {
         Gate::Pass
     }
 }
@@ -348,7 +360,7 @@ pub fn default_stall(tokens: f64) -> f64 {
 pub fn schedule(
     engine: &mut Engine,
     ledger: &mut FairnessLedger,
-    hooks: &dyn PassHooks,
+    hooks: &mut dyn PassHooks,
     now: Instant,
     sink: &mut dyn PassSink,
 ) -> PassOutcome {
@@ -540,7 +552,7 @@ enum Grant {
 /// path and the queue path alike.
 fn grant(
     engine: &mut Engine,
-    hooks: &dyn PassHooks,
+    hooks: &mut dyn PassHooks,
     req: &mut QueuedRequest,
     slot: usize,
     now: Instant,
@@ -566,14 +578,13 @@ fn grant(
         );
         return Grant::Stalled;
     }
-    if let Gate::Block(code) = hooks.prefill_gate(engine, req, class) {
-        stall(
-            sink,
-            out,
-            &req.session,
-            code,
-            signal_nums(engine, &req.session),
-        );
+    if let Gate::Block(code, nums) = hooks.prefill_gate(engine, req, class) {
+        let nums = if nums.is_empty() {
+            signal_nums(engine, &req.session)
+        } else {
+            nums
+        };
+        stall(sink, out, &req.session, code, nums);
         return Grant::Stalled;
     }
     if engine.slots[slot].state == LeaseState::Held
@@ -618,6 +629,9 @@ pub fn displaced_request(engine: &Engine, session: &str, now: Instant) -> Queued
         warm: false,
         max_queue_s: None,
         reclaim: false,
+        uncached_tokens: 0,
+        bypass_prefill_gate: false,
+        boosted: false,
     }
 }
 
@@ -686,6 +700,9 @@ mod tests {
             warm: false,
             max_queue_s: None,
             reclaim: false,
+            uncached_tokens: 0,
+            bypass_prefill_gate: false,
+            boosted: false,
         }
     }
     fn run_start(mut r: QueuedRequest) -> QueuedRequest {
@@ -719,7 +736,12 @@ mod tests {
         }
     }
 
-    fn run(engine: &mut Engine, hooks: &dyn PassHooks, now: Instant, sink: &mut VecSink) -> PassOutcome {
+    fn run(
+        engine: &mut Engine,
+        hooks: &mut dyn PassHooks,
+        now: Instant,
+        sink: &mut VecSink,
+    ) -> PassOutcome {
         let mut ledger = FairnessLedger::new();
         schedule(engine, &mut ledger, hooks, now, sink)
     }
@@ -759,8 +781,8 @@ mod tests {
 
     struct GateBlock;
     impl PassHooks for GateBlock {
-        fn prefill_gate(&self, _e: &Engine, _r: &QueuedRequest, _c: Class) -> Gate {
-            Gate::Block(StallReason::PrefillGate)
+        fn prefill_gate(&mut self, _e: &Engine, _r: &QueuedRequest, _c: Class) -> Gate {
+            Gate::Block(StallReason::PrefillGate, Vec::new())
         }
     }
 
@@ -768,13 +790,13 @@ mod tests {
     fn event() {
         let t = t0();
         // Hook order: top handling before eviction marking.
-        let hooks = OrderHooks {
+        let mut hooks = OrderHooks {
             log: RefCell::new(Vec::new()),
         };
         let mut engine = eng(1);
         let mut sink = VecSink::default();
         let mut ledger = FairnessLedger::new();
-        schedule(&mut engine, &mut ledger, &hooks, t, &mut sink);
+        schedule(&mut engine, &mut ledger, &mut hooks, t, &mut sink);
         assert_eq!(*hooks.log.borrow(), vec!["top", "mark"]);
 
         // "Expiry without traffic": the pass at the timer wake parks the HELD
@@ -792,7 +814,7 @@ mod tests {
         );
         engine.queue.push_back(req("s2", at(t, 1)));
         let mut sink = VecSink::default();
-        let out = run(&mut engine, &AllowAll, at(t, 26), &mut sink);
+        let out = run(&mut engine, &mut AllowAll, at(t, 26), &mut sink);
         assert_eq!(out.dispatched, vec![("s2".to_string(), 1)]);
         assert_eq!(sink.dispatched, vec![("s2".to_string(), 1)]);
         assert!(out.stalls.is_empty());
@@ -804,7 +826,7 @@ mod tests {
         let mut engine = eng(0);
         engine.queue.push_back(req("q", t));
         let mut sink = VecSink::default();
-        let out = run(&mut engine, &AllowAll, t, &mut sink);
+        let out = run(&mut engine, &mut AllowAll, t, &mut sink);
         assert_eq!(stall_codes(&out), vec![("q", "engine_unavailable")]);
         assert_eq!(sink.stalls, vec![("q".to_string(), "engine_unavailable".to_string())]);
 
@@ -816,7 +838,7 @@ mod tests {
         r.max_queue_s = Some(Duration::from_secs(10));
         engine.queue.push_back(r);
         let mut sink = VecSink::default();
-        run(&mut engine, &AllowAll, t, &mut sink);
+        run(&mut engine, &mut AllowAll, t, &mut sink);
         assert_eq!(sink.giveups, vec![("q".to_string(), 429)]);
         assert_eq!(engine.queue.len(), 1, "stays queued until slice 8 answers it");
         assert_eq!(sink.stalls.len(), 1, "exactly one stall reason");
@@ -832,7 +854,7 @@ mod tests {
         engine.queue.push_back(run_start(req("a", t)));
         engine.queue.push_back(req("b", at(t, 1)));
         let mut sink = VecSink::default();
-        let out = run(&mut engine, &AllowAll, t, &mut sink);
+        let out = run(&mut engine, &mut AllowAll, t, &mut sink);
         assert_eq!(out.dispatched, vec![("b".to_string(), 1)], "mid-run takes the slot");
         assert_eq!(stall_codes(&out), vec![("a", "queued_behind")]);
 
@@ -849,7 +871,7 @@ mod tests {
         warm.warm = true;
         engine.queue.push_back(req("cold", t)); // cold, idle tenant, first in
         engine.queue.push_back(warm);
-        schedule(&mut engine, &mut ledger, &AllowAll, at(t, 5), &mut sink);
+        schedule(&mut engine, &mut ledger, &mut AllowAll, at(t, 5), &mut sink);
         assert_eq!(sink.dispatched, vec![("busy".to_string(), 1)], "warm beats fairness");
 
         // Within the same warmth the busier tenant waits; a heavier fairness
@@ -863,7 +885,7 @@ mod tests {
         engine.queue.push_back(req("x", t));
         engine.queue.push_back(req("y", at(t, 1)));
         let mut sink = VecSink::default();
-        schedule(&mut engine, &mut ledger, &AllowAll, at(t, 500), &mut sink);
+        schedule(&mut engine, &mut ledger, &mut AllowAll, at(t, 500), &mut sink);
         assert_eq!(sink.dispatched, vec![("y".to_string(), 1)], "lower weighted usage first");
 
         let mut engine = busy_one(eng(2), t);
@@ -882,7 +904,7 @@ mod tests {
         ledger.charge_busy(&[("z".to_string(), "slow".to_string())], at(t, 1000), 1800.0);
         ledger.set_weight("slow", 4.0);
         let mut sink = VecSink::default();
-        schedule(&mut engine, &mut ledger, &AllowAll, at(t, 1000), &mut sink);
+        schedule(&mut engine, &mut ledger, &mut AllowAll, at(t, 1000), &mut sink);
         assert_eq!(
             sink.dispatched,
             vec![("z".to_string(), 1)],
@@ -896,7 +918,7 @@ mod tests {
         engine.queue.push_back(req("lo", t));
         engine.queue.push_back(req("hi", at(t, 1)));
         let mut sink = VecSink::default();
-        run(&mut engine, &AllowAll, t, &mut sink);
+        run(&mut engine, &mut AllowAll, t, &mut sink);
         assert_eq!(sink.dispatched, vec![("hi".to_string(), 1)], "higher class first");
 
         let mut engine = busy_one(eng(2), t);
@@ -907,7 +929,7 @@ mod tests {
         lend.reclaim = true;
         engine.queue.push_back(lend);
         let mut sink = VecSink::default();
-        run(&mut engine, &AllowAll, t, &mut sink);
+        run(&mut engine, &mut AllowAll, t, &mut sink);
         assert_eq!(sink.dispatched, vec![("lender".to_string(), 1)], "reclaim leads its class");
 
         // Decay math: half-life decay halves the charge and the weight divides
@@ -934,7 +956,7 @@ mod tests {
         engine.queue.push_back(run_start(req("s1", t)));
         engine.queue.push_back(req("s2", at(t, 1)));
         let mut sink = VecSink::default();
-        let out = run(&mut engine, &DenyLowRunStart, t, &mut sink);
+        let out = run(&mut engine, &mut DenyLowRunStart, t, &mut sink);
         assert_eq!(out.dispatched, vec![("s2".to_string(), 1)], "mid-run of the class goes first");
         assert_eq!(stall_codes(&out), vec![("s1", "load_high")], "the run start faces admission");
         assert_eq!(engine.queue.len(), 1);
@@ -952,7 +974,7 @@ mod tests {
         add(&mut engine, "q", Class::Low);
         engine.queue.push_back(run_start(req("q", t)));
         let mut sink = VecSink::default();
-        let out = run(&mut engine, &ThrottleAll, t, &mut sink);
+        let out = run(&mut engine, &mut ThrottleAll, t, &mut sink);
         assert_eq!(stall_codes(&out), vec![("q", "top_throttle")]);
         assert_eq!(sink.stalls.len(), 1, "exactly one reason, the first failing check");
 
@@ -960,7 +982,7 @@ mod tests {
         let mut engine = eng(0);
         engine.queue.push_back(req("q", t));
         let mut sink = VecSink::default();
-        let out = run(&mut engine, &ThrottleAll, t, &mut sink);
+        let out = run(&mut engine, &mut ThrottleAll, t, &mut sink);
         assert_eq!(stall_codes(&out), vec![("q", "engine_unavailable")]);
 
         // "One reason with numbers": a denied run start carries the load
@@ -973,7 +995,7 @@ mod tests {
         q.fairness_group = "default".to_string();
         engine.queue.push_back(q);
         let mut sink = VecSink::default();
-        let out = run(&mut engine, &DenyLowRunStart, t, &mut sink);
+        let out = run(&mut engine, &mut DenyLowRunStart, t, &mut sink);
         assert_eq!(stall_codes(&out), vec![("q", "load_high")]);
         let labels: Vec<&str> = out.stalls[0].1.nums.iter().map(|(l, _)| *l).collect();
         assert!(labels.contains(&"B"), "load numbers travel with the reason: {labels:?}");
@@ -992,7 +1014,7 @@ mod tests {
         add(&mut engine, "n", Class::Normal);
         engine.queue.push_back(run_start(req("n", t)));
         let mut sink = VecSink::default();
-        let out = run(&mut engine, &DenyLowRunStart, t, &mut sink);
+        let out = run(&mut engine, &mut DenyLowRunStart, t, &mut sink);
         assert_eq!(out.dispatched, vec![("n".to_string(), 1)], "admission gates yielding classes only");
 
         // The prefill gate keeps its later codes: a blocked prefill waits
@@ -1003,7 +1025,7 @@ mod tests {
         add(&mut engine, "q", Class::Normal);
         engine.queue.push_back(req("q", t));
         let mut sink = VecSink::default();
-        let out = run(&mut engine, &GateBlock, t, &mut sink);
+        let out = run(&mut engine, &mut GateBlock, t, &mut sink);
         assert!(out.dispatched.is_empty(), "a gated prefill does not dispatch");
         assert_eq!(stall_codes(&out), vec![("q", "prefill_gate")]);
         assert_eq!(engine.slots[1].state, LeaseState::Free);
