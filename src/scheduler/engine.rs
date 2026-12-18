@@ -493,7 +493,9 @@ impl LoadSignals {
                 e.update(now, sample);
             }
         }
-        self.last = Some(now);
+        // Never walk the clock back: an out-of-order call must not rewind the
+        // averages' own notion of now.
+        self.last = Some(self.last.map_or(now, |l| l.max(now)));
     }
 }
 
