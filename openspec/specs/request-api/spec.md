@@ -2,7 +2,11 @@
 
 ## Purpose
 
-The client-visible API surface: every route llmherd answers on its single proxy port, how callers authenticate, which reads the proxy itself answers, and the admin model-control endpoints.
+The public API surface, plus the harness-facing contract for queueing: headers that bound a wait, per-harness hold profiles, and the answers the proxy gives when a wait must end.
+
+## Where it lives
+
+`src/dispatcher.rs` (`proxy_handler`, queue hold), `src/scheduler/harness.rs` (profiles, headers, keepalive, give-up answers), SSE plumbing in the streaming path.
 
 ## Requirements
 
@@ -92,3 +96,50 @@ The proxy SHALL accept Olla-style paths (`/olla/openai/v1/...`, `/olla/proxy/api
 
 - **WHEN** a client configured for Olla calls `/olla/openai/v1/chat/completions`
 - **THEN** the prefix is stripped and the OpenAI route is served normally
+
+### Requirement: Harness queue-control headers
+
+A request MAY send `X-Tool-Timeout: <seconds>` — the longest timeout the harness will apply to any tool call answering this request's response, valid range 1–86,400 s — and `X-Max-Queue-Seconds: <seconds>`, bounding the wait of a `low`/`background` run start only; the proxy SHALL ignore it for other classes. A missing, malformed or out-of-range `X-Tool-Timeout` falls back to `default_tool_timeout_s`; other junk is ignored as if absent.
+
+#### Scenario: Tool timeout bounds the wait
+
+- **WHEN** the request that produced a tool-call response sent `X-Tool-Timeout: 300`
+- **THEN** the HELD lease's hard deadline is the response time plus 300 s plus `network_grace_s`
+
+#### Scenario: Junk header falls back
+
+- **WHEN** a request sends `X-Max-Queue-Seconds: soon` or a corrupt or out-of-range `X-Tool-Timeout`
+- **THEN** the queue wait uses the default rules and the tool deadline uses `default_tool_timeout_s`
+
+#### Scenario: Normal class ignores the skip header
+
+- **WHEN** a `normal` request carries `X-Max-Queue-Seconds: 5`
+- **THEN** it is never skipped by that header and waits under the normal rules
+
+### Requirement: Queued-request hold follows harness profiles
+
+Each harness profile (matched by tenant label or `User-Agent`; built-in `pi`) defines `hold_mode`, `keepalive_s`, `max_hold_s`, `retries` and an optional `default_tool_timeout_s`. Under `early_headers` (streaming default) the proxy SHALL send `200` headers at once and an SSE comment every `keepalive_s` while the request waits; under `late_headers` it SHALL send nothing until dispatch.
+
+#### Scenario: Early-header hold give-up paths
+
+- **WHEN** an early-header hold must end without dispatch — its `X-Max-Queue-Seconds` expired, the engine was removed, or the proxy is shutting down
+- **THEN** the stream ends with an error event; `max_hold_s` does not apply to early-header holds
+
+#### Scenario: Streaming request waits quietly
+
+- **WHEN** a pi streaming request waits 3 minutes for a slot
+- **THEN** its stream began with 200 headers and carried SSE comments every 15 s, and it dispatched when its slot freed
+
+### Requirement: Queue give-up answers with Retry-After
+
+A `late_headers` wait over `max_hold_s`, or a `low`/`background` run start over its `X-Max-Queue-Seconds`, SHALL be answered `429` with `Retry-After` and the stall reason; boosted runs ignore the header. `Retry-After` is the estimated time to the next free slot, clamped 5–120 s. A retry from the same session (same session key, same run-start identity) within `Retry-After` plus `retry_place_grace_s` SHALL keep the queue place; later retries join at the tail.
+
+#### Scenario: Skipped run gets 429
+
+- **WHEN** a low run-start with `X-Max-Queue-Seconds: 60` is still queued after 60 s
+- **THEN** the proxy answers `429` with `Retry-After` and the stall reason so the harness can skip that run
+
+#### Scenario: Retry inside the window keeps its place
+
+- **WHEN** the same session re-sends the skipped request after 20 s with `Retry-After: 30`
+- **THEN** it resumes at its old queue position; a retry after `Retry-After` + 30 s joins at the tail

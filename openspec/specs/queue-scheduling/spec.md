@@ -2,11 +2,11 @@
 
 ## Purpose
 
-Who runs next: caller identity and per-tenant queues, fair-share dispatch, priority levels, memory and concurrency bounds, cache-aware ordering, and recognition of context-compaction calls.
+Who runs next: caller identity and per-client queues, fair-share dispatch, priority levels, memory and concurrency bounds, cache-aware ordering, and recognition of context-compaction calls. Lease-mode engines get their order from `slot-leases`; the mechanisms here keep fair-mode backends exactly as before, scoped explicitly.
 
 ## Where it lives
 
-`src/dispatcher.rs` (priority ladder, `resolve_priority`, fair-share dispatch loop), `src/web.rs` (operator pin endpoint), `src/web/overview.rs` (status counters), `src/web/` front-end.
+`src/dispatcher.rs` (priority ladder, `resolve_priority`, fair-share dispatch loop), `src/scheduler/policy.rs` (pluggable priority policy), `src/web.rs` (operator pin endpoint), `src/web/overview.rs` (status counters), `src/web/` front-end.
 
 ## Requirements
 
@@ -30,12 +30,12 @@ Request bodies SHALL be capped per request by `settings.max_body_bytes` (default
 
 ### Requirement: Session priority levels
 
-`X-Session-Priority: high` SHALL move a conversation first inside its own tenant's queue only; `top` SHALL be considered first on the whole board and may take one extra dispatch on a warm-but-full backend; `low` SHALL queue last inside its own tenant and defer between tenants. Priority claims SHALL count only for authenticated requests, SHALL be clamped by `settings.tenant_priority`, and an operator pin SHALL beat the tenant's claim in both directions.
+`X-Session-Priority` SHALL accept `low`, `normal`, `high`, `top` and `background`. On fair-mode backends behavior is unchanged: `high` first inside its own client, `top` first on the whole board, `low` last and deferred; `background` behaves as `low` and sits below it. Claims SHALL count only for authenticated requests, SHALL be clamped by `settings.client_priority`, and an operator priority pin SHALL beat the claim both ways. On lease-mode backends the level drives `slot-leases` ordering.
 
 #### Scenario: high stays inside its own queue
 
 - **WHEN** a session claims `high`
-- **THEN** it jumps its own tenant's queue but no other tenant moves
+- **THEN** it jumps its own client's queue but no other client moves
 
 #### Scenario: Keyless claim ignored
 
@@ -44,8 +44,23 @@ Request bodies SHALL be capped per request by `settings.max_body_bytes` (default
 
 #### Scenario: low lines up behind normal inside its client
 
-- **WHEN** one tenant queues a `low` task ahead of a normal task
+- **WHEN** one client queues a `low` task ahead of a normal task
 - **THEN** the normal task dispatches first
+
+#### Scenario: background is accepted
+
+- **WHEN** a request sends `X-Session-Priority: background`
+- **THEN** it is scheduled as the lowest class, not treated as low or rejected
+
+#### Scenario: background defers to low on fair mode
+
+- **WHEN** one client queues a `background` task ahead of a `low` task on a fair-mode backend
+- **THEN** the `low` task dispatches first
+
+#### Scenario: Existing levels map unchanged
+
+- **WHEN** a client sends `low`, `normal`, `high` or `top`, or an operator priority pin holds one of the four existing values
+- **THEN** it maps to the class of the same name (policy level 100/200/300/400) with unchanged claim and pin rules; `background` is new and follows `low`'s claim rule (never clamped down, claims count only for authenticated requests)
 
 ### Requirement: Fail-fast for unsatisfiable requests
 
@@ -58,7 +73,7 @@ If no online backend can ever serve a queued request (wrong API family everywher
 
 ### Requirement: Per-backend and per-model concurrency caps
 
-In-flight requests per backend SHALL be bounded by `settings.max_concurrent_per_backend` (default 1) and, per model, by `models[].max_concurrent_requests`; the per-model budget SHALL be keyed on the model's base name so publisher- or quant-suffixed spellings draw on the same budget.
+On fair-mode backends, in-flight requests per backend SHALL be bounded by `settings.max_concurrent_per_backend` (default 1) and, per model, by `models[].max_concurrent_requests`; the per-model budget SHALL be keyed on the model's base name so publisher- or quant-suffixed spellings draw on the same budget. On lease-mode backends the engine's slot count alone bounds concurrency — one turn per slot, held through tool waits; per-model caps do not apply, model entries still route.
 
 #### Scenario: Spelling cannot double the budget
 
@@ -67,7 +82,7 @@ In-flight requests per backend SHALL be bounded by `settings.max_concurrent_per_
 
 ### Requirement: Cache-aware hold-back
 
-On backends that report KV-cache telemetry, a conversation whose last prefill hit below 50% and whose estimated next-turn increment does not fit the free KV SHALL queue behind the conversations that backend served most recently; a held request SHALL yield at most 16 times. Anything unmeasured (no telemetry, new conversation) SHALL fall back to the plain fair order, leaving an uninstrumented fleet scheduled exactly as before.
+On fair-mode backends that report KV-cache telemetry, a conversation whose last prefill hit below 50% and whose estimated next-turn increment does not fit the free KV SHALL queue behind the conversations that backend served most recently; a held request SHALL yield at most 16 times. Anything unmeasured SHALL fall back to the plain fair order, leaving an uninstrumented fleet scheduled as before. Lease-mode backends use `slot-leases` instead.
 
 #### Scenario: Cold conversation gives way
 
@@ -76,9 +91,7 @@ On backends that report KV-cache telemetry, a conversation whose last prefill hi
 
 ### Requirement: Warm-session reservation
 
-A session that just finished a turn SHALL keep queue priority for its own follow-up over an adaptive window (1.5x the session's worst recent pause, clamped 2–30 s), for at most 64 reserved dispatches in a row, so an agent can run a whole cycle on one warm cache without starving anyone forever.
-
-When the finished turn's prompt was at least 8k tokens, the response did not end with a plain `stop` (a `tool_calls` finish, or an unknown one, means a follow-up is coming) and the session is not `low`, the proxy SHALL also keep that backend slot free for the session's follow-up for 1.5x the p80 of the session's last 20 pauses, clamped 1–10 s (5 s unmeasured). While held, the slot counts as taken for every other session; the hold ends the moment the follow-up dispatches or the window runs out.
+On fair-mode backends, a session that just finished a turn SHALL keep queue priority for its follow-up over an adaptive window (1.5x its worst recent pause, clamped 2–30 s), for at most 64 reserved dispatches in a row. When the finished prompt was at least 8k tokens, the finish reason was not a plain `stop`, and the session is not `low`, the proxy SHALL also keep the slot free for 1.5x the p80 of the session's last 20 pauses, clamped 1–10 s, until the follow-up dispatches or the window runs out.
 
 #### Scenario: Agent keeps its backend
 
@@ -95,9 +108,14 @@ When the finished turn's prompt was at least 8k tokens, the response did not end
 - **WHEN** the follow-up comes later than the hold window (a build, a test run, a human)
 - **THEN** the slot went to the queue when the hold expired, and the follow-up keeps only its queue priority
 
+#### Scenario: Lease mode replaces the reservation
+
+- **WHEN** a backend runs lease mode
+- **THEN** the HELD/PARKED slot lease replaces these queue reservations
+
 ### Requirement: Large first prompts give way to warm turns
 
-A request of at least 32k estimated prompt tokens (body bytes / 4) from a conversation with no cache record SHALL be ordered after cache-hot turns — between tenants and inside one tenant's queue — for at most 16 dispatches, the same yield budget as the cold hold-back. A `top` request never waits.
+On fair-mode backends, a request of at least 32k estimated prompt tokens (body bytes / 4) from a conversation with no cache record SHALL be ordered after cache-hot turns — between clients and inside one client's queue — for at most 16 dispatches, the same yield budget as the cold hold-back. A `top` request never waits. On lease-mode backends the prefill gate plays this role.
 
 #### Scenario: New session does not evict the working set
 
@@ -176,3 +194,41 @@ Each caller SHALL be identified by tenant API key, else `X-User-ID`, else the so
 
 - **WHEN** requests arrive with no key and no `X-User-ID` and `ip_identity` is on
 - **THEN** each source address gets its own queue keyed `ip-<address>`
+
+### Requirement: Pluggable priority policy
+
+One policy function SHALL decide each run's priority at run start and store the decision on the run until run end. A decision carries `level` (higher wins), `capabilities`, `yields`, `steal_k`, `fairness_group` and `fairness_weight`. The scheduler SHALL compare only decision fields, never classes directly, and a session may disturb another only at a strictly higher level with the matching capability.
+
+#### Scenario: Policy decides at run start
+
+- **WHEN** a session's priority pin changes mid-run
+- **THEN** the running run keeps the decision stored at its start until run end
+
+#### Scenario: Default level table
+
+- **WHEN** the default policy decides a class
+- **THEN** levels are `top` 400, `high` 300, `normal` 200, `low` 100 (boosted `low` 200), `background` 0, spaced 100 apart so tenant adjustments fit between classes
+
+#### Scenario: Tenant tier inserts between classes
+
+- **WHEN** a policy adds 250 to a VIP tenant's normal runs
+- **THEN** those runs outrank a regular `top` (400) in queue order and protection, yet gain no capability they were not granted
+
+#### Scenario: Default capability grants
+
+- **WHEN** the default policy decides a class
+- **THEN** `top` gets `preempt`, `throttle_at_turn`, `steal_held`, `reserve_idle`, `bypass_prefill_gate`; `high` and `normal` get `steal_held` and `reserve_idle`; `low` gets `steal_held` alone (background and same-class by the steal test); `background` gets none — `preempt` takes any lower lease at a turn boundary, `throttle_at_turn` pauses lower levels while its turn decodes, `steal_held` may take HELD leases under the steal test, `reserve_idle` keeps a parked lease during its grace, `bypass_prefill_gate` skips only the top-blocking gate rule
+
+#### Scenario: bypass_prefill_gate scope
+
+- **WHEN** a `top` request's large prefill arrives while another prefill runs on the engine
+- **THEN** the gate's top-blocking rule does not hold it, but the one-prefill-at-a-time rule still queues it (proposed reading, pending operator confirmation)
+
+### Requirement: Fairness among lease-mode tenants
+
+In lease-mode engines, requests of equal cost SHALL be ranked by a decayed sum of lease-seconds per (tenant, fairness group) divided by `fairness_weight`: ACTIVE and HELD time both count, with half-life `fair_half_life_s` (1800 s), kept per engine pool, new tenants starting at zero; a boosted run charges the group of its unboosted decision. Fairness SHALL only order queued requests — it never triggers a preemption, a steal or an eviction.
+
+#### Scenario: Held time spends the tenant's share
+
+- **WHEN** a tenant holds three slots through long tool waits
+- **THEN** its queued requests rank behind a tenant with less recent lease-time in the same class
