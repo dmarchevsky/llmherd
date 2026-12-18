@@ -116,10 +116,11 @@ impl PassHooks for ProdHooks<'_> {
             if sess.is_empty() {
                 continue;
             }
-            if let Some(sl) = engine.slots.get(i) {
-                if sl.state == LeaseState::Parked && sl.session.as_deref() == Some(sess.as_str()) {
-                    self.waste.note_cause(&sess, Cause::Preempt, now);
-                }
+            let parked_by_top = engine.slots.get(i).is_some_and(|sl| {
+                sl.state == LeaseState::Parked && sl.session.as_deref() == Some(sess.as_str())
+            });
+            if parked_by_top {
+                self.waste.note_cause(&sess, Cause::Preempt, now);
             }
         }
     }
