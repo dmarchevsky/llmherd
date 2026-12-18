@@ -7,7 +7,7 @@
 //! One `std::sync::Mutex` per engine (the codebase's lock style), and the
 //! scheduling pass runs to completion inside it. Fair-mode backends never
 //! appear here: [`SchedulerRegistry::kind_of`] answers `Fair` for them and
-//! their dispatch stays byte-identical.
+//! their dispatch keeps the old scheduling exactly.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -446,7 +446,7 @@ pub struct SchedulerRegistry {
     engines: Mutex<HashMap<String, Arc<EngineRuntime>>>,
     settings: Mutex<SchedulerSettings>,
     /// Off until the config carries scheduler settings; with it off every
-    /// backend resolves `Fair` and dispatch is byte-identical to before the
+    /// backend resolves `Fair` and dispatch schedules exactly as before the
     /// scheduler existed.
     enabled: AtomicBool,
 }

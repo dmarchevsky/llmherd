@@ -26,8 +26,8 @@
 //! * `harness` — harness profiles in action: headers, queue hold, keepalive.
 //!
 //! `src/dispatcher.rs` routes a request here when its chosen backend resolves
-//! to [`config::SchedulerKind::Lease`]; the fair path there stays
-//! byte-identical — a `fair` backend's scheduling is exactly the old behavior.
+//! to [`config::SchedulerKind::Lease`]; the fair path there is untouched — a
+//! `fair` backend's scheduling is exactly the old behavior.
 
 pub mod admit;
 pub mod config;
