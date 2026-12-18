@@ -220,6 +220,24 @@ struct BackendStats {
     /// Percent of the KV cache free, when the server reports it — the free
     /// segments of the capacity row scale by it (uniform split otherwise).
     kv_free_pct: Option<u8>,
+    /// Scheduler serving this backend: `fair` (today's path) or `lease`.
+    scheduler: &'static str,
+    /// Lease board (lease mode only): one chip per slot — its state, holder
+    /// label, predicted return or remaining park grace in seconds. The
+    /// rendering lands with the UI slice; the payload is additive.
+    slots: Vec<serde_json::Value>,
+    /// Stall badges of waiting lease requests: session, code and numbers.
+    stalls: Vec<serde_json::Value>,
+    /// Scheduler evictions spent from the anti-thrash budget in the last
+    /// 10 minutes.
+    evictions_10m: usize,
+    /// Warm overview fields (lease mode): the entry-limit suggestion and the
+    /// warm accuracy — fed from the warm-guess scoring once scored.
+    warm: serde_json::Value,
+    /// Waste fields (lease mode): the windowed shares (`waste_1m`, `waste_15m`,
+    /// `waste_60m`), `waste_of_busy`, the warm accuracy and the KV headroom —
+    /// null for fair backends (waste is not collected there).
+    waste: serde_json::Value,
     loading: Option<LoadingView>,
     #[serde(flatten)]
     stats: Summary,
@@ -686,6 +704,8 @@ pub async fn get_overview(
             .iter()
             .map(|v| Some(v.iter().sum::<u64>() as f64 / bucket_secs))
             .collect();
+            let (sched_mode, sched_slots, sched_stalls, sched_evictions, sched_warm) =
+                scheduler_payload(&state, b);
             BackendStats {
                 idx,
                 name: b.name.clone(),
@@ -701,6 +721,12 @@ pub async fn get_overview(
                 max: state.backend_capacity(b).0,
                 free: state.free_slots(b, loading_at(idx).is_some()),
                 kv_free_pct: b.kv_free_pct,
+                scheduler: sched_mode,
+                slots: sched_slots,
+                stalls: sched_stalls,
+                evictions_10m: sched_evictions,
+                warm: sched_warm,
+                waste: state.scheduler.waste_summary(&b.url),
                 loading: loading_at(idx),
                 stats: by_backend.get(&label).cloned().unwrap_or_default().summary(),
                 spark,
@@ -976,6 +1002,108 @@ pub async fn get_overview(
         lanes,
         recent,
     })
+}
+
+/// The scheduler view of one backend for the overview payload (task: status
+/// hooks the UI slice renders): the resolved mode, the lease board's slot
+/// chips (state, holder, predicted return or remaining park grace), the stall
+/// badges of waiting lease requests and the eviction counter. Fair backends —
+/// and every backend while the scheduler registry is off — carry no lease
+/// state: `fair` and empty vectors.
+fn scheduler_payload(
+    state: &AppState,
+    b: &crate::dispatcher::BackendStatus,
+) -> (
+    &'static str,
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+    usize,
+    serde_json::Value,
+) {
+    use crate::scheduler::config::SchedulerKind;
+    use crate::scheduler::engine::LeaseState;
+    let kind = state.scheduler.kind_of(b.scheduler_mode, b.detected_slots);
+    let mode = match kind {
+        SchedulerKind::Lease => "lease",
+        SchedulerKind::Fair => "fair",
+    };
+    if kind != SchedulerKind::Lease {
+        return (mode, Vec::new(), Vec::new(), 0, serde_json::Value::Null);
+    }
+    let now = std::time::Instant::now();
+    let secs_left = |t: Option<std::time::Instant>| {
+        t.map(|t| {
+            t.checked_duration_since(now)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0)
+        })
+    };
+    let slots = state
+        .scheduler
+        .get(&b.url)
+        .map(|rt| {
+            let st = rt.state.lock_or_recover();
+            st.engine
+                .slots
+                .iter()
+                .map(|s| {
+                    let state_name = match s.state {
+                        LeaseState::Free => "FREE",
+                        LeaseState::Active => "ACTIVE",
+                        LeaseState::Held => "HELD",
+                        LeaseState::Parked => "PARKED",
+                    };
+                    serde_json::json!({
+                        "slot": s.index,
+                        "state": state_name,
+                        "holder": s.session,
+                        "resident": s.resident,
+                        "ctx_tokens": s.ctx_tokens,
+                        "return_in_s": secs_left(s.expected_return),
+                        "deadline_in_s": secs_left(s.hard_deadline),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let stalls = state
+        .scheduler
+        .stalls(&b.url)
+        .into_iter()
+        .map(|(session, code, nums)| {
+            // A previously evicted session carries its marker (task 11.1): the
+            // seconds since the eviction, so the row can say "evicted 18m ago".
+            let evicted_s = state
+                .scheduler
+                .get(&b.url)
+                .and_then(|rt| {
+                    rt.state
+                        .lock_or_recover()
+                        .engine
+                        .sessions
+                        .get(&session)
+                        .and_then(|s| s.evicted_at)
+                        .map(|t| {
+                            now.checked_duration_since(t)
+                                .map(|d| d.as_secs_f64())
+                                .unwrap_or(0.0)
+                        })
+                });
+            serde_json::json!({
+                "session": session,
+                "code": code,
+                "evicted_s": evicted_s,
+                "nums": nums.into_iter().map(|(l, v)| [l.to_string(), v]).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    (
+        mode,
+        slots,
+        stalls,
+        state.scheduler.evictions_in_window(&b.url),
+        state.scheduler.warm_summary(&b.url),
+    )
 }
 
 #[cfg(test)]

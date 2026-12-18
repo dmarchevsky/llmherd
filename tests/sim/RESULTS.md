@@ -136,3 +136,47 @@ python3 slot_hold_sim.py <llmherd-activity.jsonl> 2026-12-10T07:10:00-08:00 \
     2026-12-10T07:50:00-08:00 --kv 600000 800000 [--policies ABCDE] \
     [--max-holds N] [--starve S]
 ```
+
+## Lease scheduler — mock Halogen replays (`mock_halogen.py`, 2026-12-18)
+
+Two replays drive the **lease scheduler** end to end against a mock engine that
+answers `/props`, `/slots`, `/cache` and `/metrics` with scripted turn timings
+(`mock_halogen.py`). The mock answers in sim time: a turn sleeps
+`prefill_tok / MOCK_PREFILL_TPS` and then decodes, so an hour of saturated
+traffic runs in about a minute. Every turn is logged with its slot and its
+prefill window, which is what the assertions read.
+
+```
+python3 tests/sim/mock_halogen.py            # just the engine, on MOCK_PORT
+python3 tests/sim/scheduler_load_hour.py     # saturated hour on a 4-slot engine
+python3 tests/sim/lease_mode_pin.py          # pins, full-engine queue, tool waits
+```
+
+Both sims boot their own proxy on a scratch config that points only at mocks
+(`mktemp` dirs, killed on exit); neither reads the repo's `config/appconf.yaml`.
+Each prints a `PASS`/`FAIL` table and exits non-zero on any failed check.
+
+`scheduler_load_hour.py` mixes one `top` agent, two `high`, four `normal` (one
+of them the long-tool-wait tenant), a `background` indexer of cold prefills and
+one `low` session that is starved and then boosted. It asserts the eviction
+budget, KV eviction pressure, prefill serialization, HELD leases across tool
+waits, stall reasons, waste bounds and that every lease comes back.
+
+`lease_mode_pin.py` covers the engine pin (a leased session stays on its engine
+while a second engine idles), the full-engine queue showing stall codes, offline
+migration to the other engine, two tool waits on a 2-slot engine, the steal test
+firing only past `min_steal_s`, and the `429 + Retry-After + X-Queue-Stall`
+answer past `max_queue_s`.
+
+**Current status: both replays run and pass.** The wedge the saturated hour
+reproduced is answered: a run start can no longer leave one session holding
+two leases, a lease granted to a dead turn (upstream failure, client gone
+before the head) is freed on the spot, and a silent `ACTIVE` lease parks
+after `stale_run_timeout_s` — a stale `top` lease cannot throttle the engine
+forever. A lease the engine timer's pass decided on now reaches its waiting
+request, so tool-wait steals, the `429 + Retry-After + X-Queue-Stall`
+give-up, and the engine pin all behave end to end. The hour's timings were
+re-tuned for scale (a turn decodes about a second, park graces at zero, the
+health round at 1 s, and the mock accepts its connection backlog): the
+displacement budget, HELD-across-wait and busy-engine checks read the same
+promises, just on a timeline a poller can sample.

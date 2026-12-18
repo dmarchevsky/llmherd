@@ -2,7 +2,11 @@
 
 ## Purpose
 
-The configuration surface: the `appconf.yaml` shape and its precedence rules, backend entry forms and their auth token, what a `models:` entry does, model aliases, and validation at parse time.
+`appconf.yaml` structure, backend entries and settings — extended with the scheduler mode per backend, the scheduler's tunable parameters, and harness profiles.
+
+## Where it lives
+
+`src/config.rs` (schema, defaults, validation), `src/settings.rs` (editable settings), `src/control.rs` (slot probe feeding mode resolution).
 
 ## Requirements
 
@@ -64,3 +68,40 @@ Invalid setting values SHALL be rejected at parse time rather than misbehaving a
 
 - **WHEN** the config sets `keep_alive` below `-1`
 - **THEN** parsing fails with an error before the proxy starts
+
+### Requirement: Per-backend scheduler mode
+
+Each backend entry MAY set `scheduler: auto | lease | fair` (default `auto`). `auto` SHALL resolve to `lease` when the backend's slot probe reports slots (llama.cpp `/props total_slots` or halogen `/health slots`) and to `fair` otherwise; `lease` and `fair` force the mode regardless of probes. A `fair` backend's scheduling SHALL be exactly today's behavior.
+
+#### Scenario: Halogen engine schedules by lease without config
+
+- **WHEN** a backend answers `/props` with `total_slots: 4` and sets no `scheduler`
+- **THEN** it runs the lease scheduler with 4 slots
+
+#### Scenario: Ollama backend stays fair
+
+- **WHEN** a plain Ollama backend reports no slots and sets no `scheduler`
+- **THEN** its requests queue under the existing fair-share rules unchanged
+
+### Requirement: Scheduler settings with documented defaults
+
+The scheduler's tunable parameters SHALL live in settings with the defaults recorded in the plan's settings table (steal factors and floor, per-class park graces, top handling, prefill gate, EWMA and τ ranges, KV margins, fairness, prediction, waste windows, keepalive). Invalid values SHALL fail config parsing.
+
+#### Scenario: Park grace tuned per class
+
+- **WHEN** appconf sets `park_grace_s: {normal: 90}`
+- **THEN** normal parked leases are protected 90 s and other classes keep defaults
+
+#### Scenario: Defaults follow the table
+
+- **WHEN** appconf sets no scheduler settings
+- **THEN** every parameter uses the default recorded in the plan's settings table (e.g. `k_same` 5, `top_park_s` 900 s, `low_boost_after_s` 4 h)
+
+### Requirement: Harness profiles
+
+Settings SHALL define harness profiles with `hold_mode`, `keepalive_s`, `max_hold_s`, `retries` and an optional `default_tool_timeout_s` override, matched to requests by tenant label or `User-Agent`, with a built-in `pi` profile as the fallback (streaming `early_headers`, others `late_headers`, 15 s keepalive, 270 s max hold, 3 agent-level retries with backoff from 2 s, provider-level retries off). Without a profile override, `default_tool_timeout_s` is the global setting.
+
+#### Scenario: Custom harness profile bounds the hold
+
+- **WHEN** a profile with `max_hold_s: 60` matches a client's User-Agent
+- **THEN** that client's non-streaming requests are answered `429` before 60 s of queueing

@@ -46,6 +46,32 @@ Entries before the rename keep the names that were current at the time.
   so devices enrol their own labelled keys. An owned key is never
   reinterpreted; a disabled client is never enrolled. On, a client name is
   the only secret; keep it off where names are public.
+- **Slot-lease scheduling for engines that report slots** (`scheduler: auto | lease | fair`
+  per backend, default `auto`: lease as soon as `/props` or `/health` reports slots,
+  fair otherwise — plain Ollama keeps today's behaviour with zero config). A conversation
+  holds one engine slot as a lease across its tool calls instead of releasing it every
+  turn: `ACTIVE` while generating, `HELD` during a predicted tool wait (per-(session, tool)
+  medians, `X-Tool-Timeout`, Lindy growth on long waits), `PARKED` through a short grace
+  so the next request re-leases without queueing. Nothing is interrupted mid-generation:
+  evictions, steals and `top` preemptions apply at turn boundaries, and a steal must beat
+  `k × T_stall` of the holder's predicted return. A fixed check order gives every waiting
+  request exactly one stall reason ("Normal work running — busy 4 of 4"), shown as a badge
+  in Activity and in `X-Queue-Stall`; queued `low` and `background` runs pass admission
+  (KV headroom margins, a load rule, a cold-prefill cap) and are treated one level up
+  after `boost_after_s` starved. `top` takes slots immediately and never queues. One big
+  cold prefill runs per engine at a time, in rank order. A leased session is hard-pinned
+  to its engine and migrates only when that engine goes offline. Queued requests answer
+  per the harness profile — SSE keepalives while held, or `429 Retry-After` with the stall
+  reason; a retry inside the grace keeps its queue place.
+- **Waste becomes a measured number.** The engine card shows re-prefill waste in
+  1/15/60-minute windows (what the engine had to re-read after a context was dropped),
+  separated from reservation cost (a parked slot that went unused), with KV headroom,
+  warm-accuracy and a suggested `HALOGEN_CACHE_ENTRIES` when the entry limit is the
+  binding constraint. Prometheus gains the waste windows and companions, queue p50/p95,
+  evictions and steal seconds, and slot utilisation by lease state. The dashboard draws
+  the lease board (slot chips with state, predicted return, remaining grace), the stall
+  badges with their numbers, and `background` joins the priority glyph, click-cycle and
+  counters with its own recessive mark.
 
 ### Changed
 

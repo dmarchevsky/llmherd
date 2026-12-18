@@ -2,7 +2,11 @@
 
 ## Purpose
 
-The Prometheus surface: how it is exposed and guarded, how labels are bounded, where token and timing numbers come from, and what the proxy publishes about scheduling and cache waste.
+What the proxy exports for Prometheus — extended with the lease scheduler's own observability.
+
+## Where it lives
+
+`src/metrics.rs`, fed from `src/scheduler/`.
 
 ## Requirements
 
@@ -74,3 +78,12 @@ The proxy SHALL accumulate each served generation's input, output and cache-serv
 
 - **WHEN** a request is refused before dispatch, fails before any backend response, or its response carries no token counts
 - **THEN** the ledger gains no tokens for it
+
+### Requirement: Lease scheduler metrics are exported
+
+Per engine and priority class the proxy SHALL export: waste for the configured windows and `waste_of_busy`, waste split by cause and `throttle_cost`, warm-estimate accuracy, queue wait p50 and p95, evictions with their stall seconds, steals with the rate of lenders returning before `expected_return_at` (prediction-miss rate), top decode tok/s, and slot utilisation split by ACTIVE, HELD, PARKED and FREE.
+
+#### Scenario: Waste visible in Prometheus
+
+- **WHEN** the operator scrapes /metrics after a lease-mode engine ran for an hour
+- **THEN** waste windows, per-state slot utilisation and eviction counters are present with engine and class labels

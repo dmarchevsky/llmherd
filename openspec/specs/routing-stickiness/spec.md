@@ -2,7 +2,11 @@
 
 ## Purpose
 
-Where a request goes: model- and cache-aware backend eligibility and selection, session affinity, session tags and labels, decision-model isolation, and backend health probing.
+Which engine serves a conversation: model-aware eligibility, load-aware selection, sticky session keys and TTLs — and, on lease-mode engines, a hard engine pin with offline failover.
+
+## Where it lives
+
+`src/dispatcher.rs` (affinity map, `pick_sticky_backend`, `record_affinity`, session keys), engine pins in `src/scheduler/`.
 
 ## Requirements
 
@@ -45,7 +49,7 @@ With `settings.sticky_routing` (`off` | `header` | `prompt` (default) | `identit
 
 ### Requirement: Sticky is a preference, never a pin
 
-If the remembered backend is offline, no longer serves the model, or runs more than `settings.sticky_lag` more requests than the emptiest eligible backend, the request SHALL go through normal load-balancing and the conversation SHALL follow. Remembered conversations SHALL expire after `settings.sticky_ttl` idle seconds, be capped at `settings.sticky_max_entries`, and be forgotten when the backend list changes.
+Under fair mode, if the remembered backend is offline, no longer serves the model, or runs more than `settings.sticky_lag` more requests than the emptiest eligible backend, the request SHALL go through normal load-balancing and the conversation SHALL follow. Remembered conversations SHALL expire after `settings.sticky_ttl`, be capped by `settings.sticky_max_entries`, and be forgotten when the backend list changes. Lease-mode engines pin instead (see the engine pin requirement here).
 
 #### Scenario: Busy sticky backend loses the conversation
 
@@ -78,3 +82,27 @@ The proxy SHALL probe all backends concurrently every 10 seconds, each probe bou
 
 - **WHEN** one backend is unresponsive while others answer
 - **THEN** the others' probes complete on their own timeouts and their state stays current
+
+### Requirement: Lease-mode sessions pin to their engine
+
+On lease-mode backends affinity SHALL become a hard engine pin: while a session holds a lease or warm residency on an engine, its turns SHALL go to that engine even when another eligible engine idles. When the pinned engine goes offline (health probe failing), the engine pin SHALL be released and the session's next turn SHALL route by normal eligibility, pay one cold prefill, and pin to its new engine. When the old engine returns, sessions SHALL not move back.
+
+#### Scenario: Pin ignores an emptier engine
+
+- **WHEN** a leased session's engine is fully busy and a second eligible engine idles
+- **THEN** the session's next turn still queues behind its own engine's work
+
+#### Scenario: Offline engine releases the engine pin
+
+- **WHEN** the pinned engine stops answering its health probe and the session sends its next turn
+- **THEN** the turn routes by normal eligibility to another engine, runs cold, and the session pins there
+
+#### Scenario: No alternative engine
+
+- **WHEN** the pinned engine goes offline and no other online engine serves the model
+- **THEN** the request fails by the existing fail-fast rules (503 after `stuck_timeout`) rather than queueing on the dead engine
+
+#### Scenario: Engine return causes no move
+
+- **WHEN** the old engine answers health probes again
+- **THEN** sessions that migrated stay on their new engine until normal warm-residency expiry

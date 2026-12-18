@@ -1255,8 +1255,8 @@ async fn get_conv_contents(
 // ------------------------------------------------------- users & blocking
 
 /// Operator pin of a session's priority, by the six-hex tag the UI shows:
-/// `{"level": "low" | "normal" | "high" | "top"}`. A pin outranks whatever the
-/// client claims, including pinning a session down at `normal`. See
+/// `{"level": "low" | "normal" | "high" | "top" | "background"}`. A pin outranks
+/// whatever the client claims, including pinning a session down at `normal`. See
 /// [`AppState::pin_session`].
 async fn session_priority(
     State(state): State<Arc<AppState>>,
@@ -1270,7 +1270,7 @@ async fn session_priority(
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::BAD_REQUEST,
-                "level must be low, normal, high or top",
+                "level must be low, normal, high, top or background",
             )
         })?;
     // A pin is keyed by the tag, so it can always be set: the conversation may
@@ -4149,6 +4149,7 @@ mod tests {
             token: None,
             kind: None,
             redact_log: false,
+            scheduler: None,
         }];
         let base = serve(state.clone()).await;
         let c = http();

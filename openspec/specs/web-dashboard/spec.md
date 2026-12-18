@@ -2,16 +2,11 @@
 
 ## Purpose
 
-The operator's dashboard at `/ui`: how it is gated, what it edits live (settings, backends, model policy), what the Usage page totals, how the Overview shows a conversation, and how the Logs window and Activity history behave across restarts.
+Operator views over live work — extended so lease-mode decisions are readable: why each request waits, which slot holds what, and what the scheduler lost.
 
 ## Where it lives
 
-`src/web.rs` serves the page and its JSON under `/ui` and `/ui/api/*`, with
-the Primer stylesheet and app bundle beside it; `src/web/overview.rs` builds
-the Overview payload and `src/web/` holds the single-page app (`index.html`,
-`app.js`, `app.css`, `demo.js` for `?demo`). Model policy rides the Backends
-page: switches in each backend's model list, a Model policy dialog for mode
-and glob rules.
+`src/web/overview.rs` and `src/web.rs` payloads, `src/web/app.js` / `app.css` front-end.
 
 ## Requirements
 
@@ -597,3 +592,35 @@ scope, as the Logs page does, and clicking it opens the Filters dialog.
 
 - **WHEN** no filter departs from the defaults
 - **THEN** every review is listed and no chip shows, as today
+
+### Requirement: Queued requests show stall reasons
+
+Every waiting request in Activity (List and Details) SHALL show its stall-reason label (e.g. "Engine busy", "Slot held for a tool call") as a badge, its tooltip SHALL carry the numbers behind it (busy slots, averages, token counts, seconds), and a request evicted earlier SHALL be marked as such. Labels follow the spec table; tooltips show the request's own values.
+
+#### Scenario: Tooltip explains the wait
+
+- **WHEN** the operator hovers a waiting request badged "Engine busy"
+- **THEN** the tooltip lists busy slots now, the recent average, the class average and the limit
+
+#### Scenario: Every code has its label and tooltip
+
+- **WHEN** the proxy declines dispatch for any of the stall codes
+- **THEN** the badge shows that code's label from the spec table ("Waiting in line", "All slots busy", "Slot kept for a follow-up", "Paused for top priority", "Not enough cache room", "Prefill too long for now", …) and the tooltip its numbers
+
+### Requirement: Engine card shows the lease board and waste
+
+A lease-mode backend's card SHALL show one chip per slot with its lease state (ACTIVE / HELD with predicted return / PARKED with remaining grace / FREE) and session tag, the engine's waste for the 1 min, 15 min and 1 h windows, KV headroom from the cache model, and — when the prompt-cache entry limit is the binding warm limit — a line saying so with the suggested `HALOGEN_CACHE_ENTRIES`.
+
+#### Scenario: Slot states at a glance
+
+- **WHEN** an engine has one generating turn, one tool wait and two parked leases inside grace
+- **THEN** the card shows one ACTIVE, one HELD with the predicted return, and two PARKED chips with remaining grace
+
+### Requirement: background joins the priority mark and cycle
+
+The priority mark SHALL have a distinct shape and hue for `background` (recessive, below `low`), the click control SHALL cycle normal → high → top → low → background → normal, and the Overview status counter SHALL count background like low.
+
+#### Scenario: Cycling reaches background
+
+- **WHEN** the operator clicks a session's priority icon while it shows low
+- **THEN** it becomes background and the tooltip names the class

@@ -753,6 +753,10 @@ pub struct BackendStatus {
     pub declared_models: Vec<String>,
     /// Parallel request slots the server reports (see `BackendProbe::slots`).
     pub detected_slots: Option<u32>,
+    /// Which scheduler this backend's appconf entry asks for
+    /// (`backends[].scheduler`); `None` is `auto`: lease once the slot probe
+    /// reports slots, fair otherwise (see `resolve_scheduler`).
+    pub scheduler_mode: Option<crate::config::SchedulerMode>,
     /// Percent of the KV cache free (0–100), when the server reports it (see
     /// `BackendProbe::kv_free_pct`). Sizes the free capacity on the Overview.
     pub kv_free_pct: Option<u8>,
@@ -794,6 +798,7 @@ impl BackendStatus {
             forced_api: ApiSet::EMPTY,
             declared_models,
             detected_slots: None,
+            scheduler_mode: None,
             kv_free_pct: None,
             name: None,
             disabled: false,
@@ -944,6 +949,10 @@ pub struct AppState {
     /// Conversation reviews: their queue, prompt library and worker switches
     /// (see [`crate::review`]).
     pub review: crate::review::Review,
+    /// The lease scheduler registry (see [`crate::scheduler::registry`]):
+    /// one runtime per lease-mode engine, keyed by url. Off until the config
+    /// carries scheduler settings; the fair path ignores it entirely.
+    pub scheduler: Arc<crate::scheduler::registry::SchedulerRegistry>,
 }
 
 /// One line of the Logs panel: a request entering ("IN") or leaving
@@ -1063,6 +1072,9 @@ impl SessionKey {
 /// Ordering follows declaration order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
+    /// The batch class: below `low`, and otherwise deferred like it. Claims
+    /// follow `low`'s rule (deference, never clamped down).
+    Background,
     Low,
     #[default]
     Normal,
@@ -1078,6 +1090,7 @@ impl Priority {
             Some(s) if s == "top" => Priority::Top,
             Some(s) if s == "high" => Priority::High,
             Some(s) if s == "low" => Priority::Low,
+            Some(s) if s == "background" => Priority::Background,
             _ => Priority::Normal,
         }
     }
@@ -1085,6 +1098,7 @@ impl Priority {
     /// Name as it travels in the API and the UI payload.
     pub fn as_str(&self) -> &'static str {
         match self {
+            Priority::Background => "background",
             Priority::Low => "low",
             Priority::Normal => "normal",
             Priority::High => "high",
@@ -1094,6 +1108,7 @@ impl Priority {
 
     pub fn from_name(v: &str) -> Option<Self> {
         match v.trim().to_ascii_lowercase().as_str() {
+            "background" => Some(Priority::Background),
             "low" => Some(Priority::Low),
             "normal" => Some(Priority::Normal),
             "high" => Some(Priority::High),
@@ -1172,6 +1187,12 @@ pub fn sanitize_identity(raw: &str) -> String {
 pub struct Affinity {
     pub backend_url: String,
     last_use: std::time::Instant,
+    /// Hard engine pin (design D6): the session leases (or warm-resides) on
+    /// a lease-mode engine, so its turns come back to this engine even when
+    /// another one idles — `sticky_lag` never moves it. The health round
+    /// drops the pin when the engine falls offline, and the session then
+    /// routes normally, pays one cold prefill and pins to its new engine.
+    hard: bool,
 }
 
 /// An operator's priority pin on one conversation, with when it was set (idle
@@ -1487,7 +1508,7 @@ fn hold_worthwhile(
     prompt_tokens: u64,
     finish: Option<crate::metrics::Finish>,
 ) -> bool {
-    priority != Priority::Low
+    priority > Priority::Low
         && prompt_tokens >= SLOT_HOLD_MIN_PROMPT_TOKENS
         && finish != Some(crate::metrics::Finish::Stop)
 }
@@ -1987,6 +2008,11 @@ fn pick_sticky_backend(
         .load(std::sync::atomic::Ordering::Relaxed);
     let now = std::time::Instant::now();
     let mut table = state.affinity.lock_or_recover();
+    // A lease-mode engine pin is hard: while the remembered backend is
+    // eligible (online and serving the model — offline pins were released
+    // with the health round anyway) the conversation stays there even
+    // over the lag bar; the turn queues behind its own engine's work.
+    let hard = table.get(key).is_some_and(|a| a.hard);
     let idx = table.get(key).and_then(|a| {
         // Fresh = remembered no longer ago than the TTL.
         if now.saturating_duration_since(a.last_use) > ttl {
@@ -1997,7 +2023,7 @@ fn pick_sticky_backend(
             .copied()
             .find(|&i| backends[i].url == a.backend_url)
     })?;
-    if !top && backends[idx].active_requests > min_conns + lag as usize {
+    if !top && !hard && backends[idx].active_requests > min_conns + lag as usize {
         state
             .metrics
             .inc(&crate::metrics::AFFINITY_DECISIONS, &["moved"], 1.0);
@@ -2015,6 +2041,9 @@ fn record_affinity(state: &AppState, key: &SessionKey, backend_url: &str) {
     let mut table = state.affinity.lock_or_recover();
     match table.get_mut(key) {
         Some(a) => {
+            // A move to another backend drops a hard pin that was never
+            // released with the engine (e.g. the engine left lease mode).
+            a.hard = a.hard && a.backend_url == backend_url;
             a.backend_url = backend_url.to_string();
             a.last_use = std::time::Instant::now();
         }
@@ -2024,10 +2053,47 @@ fn record_affinity(state: &AppState, key: &SessionKey, backend_url: &str) {
                 Affinity {
                     backend_url: backend_url.to_string(),
                     last_use: std::time::Instant::now(),
+                    hard: false,
                 },
             );
         }
     }
+}
+
+/// Hard-pin a session to its lease-mode engine (design D6): called when the
+/// lease scheduler granted this session a slot, so its next turns keep the
+/// warm KV there instead of drifting to an emptier engine.
+fn pin_engine(state: &AppState, key: &SessionKey, backend_url: &str) {
+    let mut table = state.affinity.lock_or_recover();
+    match table.get_mut(key) {
+        Some(a) => {
+            a.backend_url = backend_url.to_string();
+            a.last_use = std::time::Instant::now();
+            a.hard = true;
+        }
+        None => {
+            table.insert(
+                key.clone(),
+                Affinity {
+                    backend_url: backend_url.to_string(),
+                    last_use: std::time::Instant::now(),
+                    hard: true,
+                },
+            );
+        }
+    }
+}
+
+/// Drop the engine pins of backends that are offline (called from the health
+/// round): the pinned sessions' next turns route by normal eligibility,
+/// pay one cold prefill, and pin to whichever engine serves them. When the
+/// old engine returns they stay put — spec "Engine return causes no move".
+fn release_offline_engine_pins(state: &AppState, offline: &[String]) {
+    if offline.is_empty() {
+        return;
+    }
+    let mut table = state.affinity.lock_or_recover();
+    table.retain(|_, a| !(a.hard && offline.iter().any(|u| u == &a.backend_url)));
 }
 
 /// Drop conversations idle for longer than `sticky_ttl`, then the idlest past
@@ -2120,7 +2186,7 @@ pub fn resolve_priority(
     );
     // Neither ordinary traffic nor a request to be *last* needs the cap: the
     // cap exists to stop a tenant jumping the order, and `low` never jumps.
-    if claimed == Priority::Normal || claimed == Priority::Low {
+    if claimed <= Priority::Low {
         return claimed;
     }
     match crate::config::TenantPriority::from_u8(
@@ -2150,7 +2216,7 @@ fn next_pos(q: &VecDeque<Task>) -> Option<usize> {
 /// belongs to a session never ages: the session gate (see [`LowSession`])
 /// decides when it runs, and aging would let a parked session walk around it.
 fn effective_priority(t: &Task, now: std::time::Instant) -> Priority {
-    if t.priority == Priority::Low
+    if t.priority <= Priority::Low
         && t.session_key.is_none()
         && now.duration_since(t.queued_at) >= LOW_AGING
     {
@@ -2387,7 +2453,7 @@ fn front_is_low(
     queues: &HashMap<String, VecDeque<Task>>,
     now: std::time::Instant,
 ) -> bool {
-    next_task(queues.get(user)).is_some_and(|t| effective_priority(t, now) == Priority::Low)
+    next_task(queues.get(user)).is_some_and(|t| effective_priority(t, now) <= Priority::Low)
 }
 
 /// Split the not-yet-placed tenants of the fair rotation into the fair tier and
@@ -2564,6 +2630,7 @@ impl AppState {
             config: Mutex::new(crate::settings::Layers::default()),
             audit: crate::audit::Audit::new(),
             review: crate::review::Review::new(),
+            scheduler: Arc::new(crate::scheduler::registry::SchedulerRegistry::new()),
             queued_bytes: std::sync::atomic::AtomicU64::new(0),
             tenants: Mutex::new(crate::tenants::TenantStore::in_memory()),
             model_policy: Mutex::new(crate::model_policy::ModelPolicyStore::in_memory()),
@@ -3594,6 +3661,311 @@ type Selection = (
     bool,
 );
 
+/// Resolve each online backend's scheduler mode from the fresh slot probe
+/// and spawn the per-engine scheduler loops for engines that just entered
+/// lease mode (design D2/D3). Called from the health loop after every round.
+pub async fn scheduler_sync_round(state: &Arc<AppState>) {
+    type Row = (String, Option<crate::config::SchedulerMode>, Option<u32>, Option<String>);
+    let snapshot: Vec<Row> = {
+        let bs = state.backends.lock_or_recover();
+        bs.iter()
+            .filter(|b| b.is_online && !b.disabled)
+            .map(|b| (b.url.clone(), b.scheduler_mode, b.detected_slots, b.token.clone()))
+            .collect()
+    };
+    // Engine-pin failover (D6): backends this round found offline lose their
+    // hard pins, so those sessions route by normal eligibility from now on.
+    let offline: Vec<String> = {
+        let bs = state.backends.lock_or_recover();
+        bs.iter()
+            .filter(|b| !b.is_online || b.disabled)
+            .map(|b| b.url.clone())
+            .collect()
+    };
+    release_offline_engine_pins(state, &offline);
+    for (url, mode, slots, token) in snapshot {
+        state.scheduler.sync_backend(&url, mode, slots);
+        if state.scheduler.claim_timer(&url) {
+            let st = state.clone();
+            tokio::spawn(async move { run_engine_scheduler(st, url, token).await });
+        }
+    }
+}
+
+/// One lease-mode engine's loop: poll telemetry at its cadence, run a pass,
+/// and park until the nearest lease/grace expiry or the next proxy event
+/// (`kicked`). Retires when the engine leaves lease mode or disappears.
+async fn run_engine_scheduler(state: Arc<AppState>, url: String, token: Option<String>) {
+    let client = state.client.clone();
+    // The loop retires when the engine leaves lease mode (runtime gone).
+    while let Some(rt) = state.scheduler.get(&url) {
+        rt.poll_telemetry(&client, token.as_deref()).await;
+        rt.run_pass(std::time::Instant::now());
+        // The pass can lease a queued request (a steal it decides becomes
+        // visible only in the state). Wake every queue hold parked on
+        // `kicked` so it re-asks its grant and learns about it — the hold
+        // would otherwise sleep until its own deadline with the lease held.
+        rt.kicked.notify_waiters();
+        let wake = rt.wake_after();
+        tokio::select! {
+            _ = rt.kicked.notified() => {}
+            _ = tokio::time::sleep(wake) => {}
+        }
+    }
+}
+
+/// Whether the request body asks for a streaming answer (`"stream":true`).
+/// A bounded byte scan: the field can sit anywhere in a big JSON body, and
+/// parsing the whole body here is not worth it on the hot path.
+fn body_streams(body: &[u8]) -> bool {
+    let pat = br#""stream""#;
+    let mut at = 0;
+    while let Some(i) = find_bytes(&body[at..], pat) {
+        let rest = &body[at + i + pat.len()..];
+        let rest = rest.iter().position(|&c| c != b' ').map(|j| &rest[j..]).unwrap_or(rest);
+        if rest.starts_with(b":true") || rest.starts_with(b": true") {
+            return true;
+        }
+        at += i + pat.len();
+    }
+    false
+}
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    (0..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
+}
+
+/// Whether the request's last message answers a tool call (a tool result).
+/// The cross-check for [`is_run_start_with_body`]: the tail of the body
+/// carries the last message's role; a bounded scan, never a full parse.
+fn last_message_is_tool_result(body: &[u8]) -> bool {
+    let tail = &body[body.len().saturating_sub(4096)..];
+    let t = String::from_utf8_lossy(tail);
+    ["tool", "toolResult", "tool_result"]
+        .iter()
+        .any(|r| t.contains(&format!(r#""role":"{r}""#)) || t.contains(&format!(r#""role": "{r}""#)))
+}
+
+/// The tool names a response's tool_calls carry, read from the tail bytes the
+/// pump already keeps (SSE `data:` lines or a whole JSON body). Best effort:
+/// an empty vector records the wait under the unnamed tool.
+fn response_tool_names(tail: &[u8]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in String::from_utf8_lossy(tail).lines() {
+        let json = line.trim().strip_prefix("data:").unwrap_or("").trim();
+        if json.is_empty() || json == "[DONE]" {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+            continue;
+        };
+        let Some(choices) = v.get("choices").and_then(|c| c.as_array()) else {
+            continue;
+        };
+        for c in choices {
+            for holder in ["delta", "message"] {
+                if let Some(calls) = c
+                    .get(holder)
+                    .and_then(|m| m.get("tool_calls"))
+                    .and_then(|t| t.as_array())
+                {
+                    for call in calls {
+                        if let Some(n) = call
+                            .get("function")
+                            .and_then(|f| f.get("name"))
+                            .and_then(|n| n.as_str())
+                            && !n.is_empty()
+                            && !names.iter().any(|e| e == n)
+                        {
+                            names.push(n.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+/// What the lease-mode queue hold decided for one request.
+enum LeaseHold {
+    /// The scheduler leased the slot: dispatch upstream. `early` = the
+    /// response head (200 + SSE) already went out with keepalives, so the
+    /// answer streams into the same response.
+    Granted { early: bool },
+    /// The wait ended and the client was answered (429, or the SSE error
+    /// event ending an early-headers hold). Nothing goes upstream.
+    Answered,
+    /// The client disconnected while queued (the registry was told).
+    Gone,
+}
+
+/// The lease-mode queue hold (task 2.5, spec `request-api`): keep asking the
+/// registry for a grant while the harness profile's hold says wait — early
+/// headers send `200` + a `: ka` comment every `keepalive_s`, late headers
+/// stay silent until `max_hold_s` turns into a `429`. Give-ups (an expired
+/// `X-Max-Queue-Seconds` the registry reports, the late hold ending, the
+/// engine leaving lease mode) answer through [`crate::scheduler::harness`]
+/// and mark the queue place for a retry inside `Retry-After` + grace.
+async fn lease_queue_hold(
+    state: &Arc<AppState>,
+    rt: &Arc<crate::scheduler::registry::EngineRuntime>,
+    url: &str,
+    task: &Task,
+    session: &str,
+    run_id: &str,
+    run_start: bool,
+) -> LeaseHold {
+    use crate::scheduler::harness::{
+        self, Hold, HoldStep, KEEPALIVE_FRAME,
+    };
+    use axum::http::header::CONTENT_TYPE;
+
+    let settings = state.scheduler.settings();
+    let profile = crate::scheduler::config::resolve_profile(
+        &settings.harness_profiles,
+        task.session_label.as_deref(),
+        task.headers
+            .get("user-agent")
+            .and_then(|v| v.to_str().ok()),
+    );
+    let hdr = |n: &str| task.headers.get(n).and_then(|v| v.to_str().ok());
+    let class = crate::scheduler::engine::Class::parse(Some(task.priority.as_str()));
+    let max_queue_s = harness::max_queue_bound(
+        harness::parse_max_queue_seconds(hdr("x-max-queue-seconds")),
+        class,
+        run_start,
+        false,
+    );
+    let uncached = if run_start { (task.body.len() / 4) as u64 } else { 0 };
+    let no_kv_guard = hdr("x-no-kv-guard").is_some();
+    let fairness_group = hdr("x-fairness-group").unwrap_or("");
+    let mut hold = Hold::new(&profile, body_streams(&task.body));
+    let started = std::time::Instant::now();
+    let mut early = false;
+    loop {
+        if task.responder.is_closed() {
+            state.scheduler.note_disconnect(url, session);
+            return LeaseHold::Gone;
+        }
+        let grant = state.scheduler.grant(url, &crate::scheduler::registry::GrantReq {
+            session,
+            class,
+            run_start,
+            warm: state.scheduler.is_warm(url, session),
+            uncached_tokens: uncached,
+            max_queue_s,
+            run_id,
+            fairness_group,
+            no_kv_guard,
+        });
+        // Give-up inputs: the registry says the request is past its own
+        // `X-Max-Queue-Seconds` (unboosted), or the engine left lease mode.
+        let given_up = grant.is_none()
+            || state.scheduler.give_up_ready(url, session);
+        let step = hold.advance(started.elapsed(), grant == Some(true), given_up);
+        match step {
+            HoldStep::Dispatch => return LeaseHold::Granted { early },
+            HoldStep::SendHeaders => {
+                let mut hm = HeaderMap::new();
+                hm.insert(CONTENT_TYPE, axum::http::HeaderValue::from_static("text/event-stream"));
+                hm.insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-cache"),
+                );
+                if task
+                    .responder
+                    .send(ResponsePart::Status(StatusCode::OK, hm))
+                    .await
+                    .is_err()
+                {
+                    state.scheduler.note_disconnect(url, session);
+                    return LeaseHold::Gone;
+                }
+                early = true;
+            }
+            HoldStep::Keepalive => {
+                if task
+                    .responder
+                    .send(ResponsePart::Chunk(Bytes::from_static(KEEPALIVE_FRAME)))
+                    .await
+                    .is_err()
+                {
+                    state.scheduler.note_disconnect(url, session);
+                    return LeaseHold::Gone;
+                }
+            }
+            HoldStep::Wait => {}
+            HoldStep::Answer429 | HoldStep::ErrorEvent => {
+                let stall = state
+                    .scheduler
+                    .stalls(url)
+                    .into_iter()
+                    .find(|(s, _, _)| s == session)
+                    .map(|(_, code, _)| code)
+                    .unwrap_or_else(|| {
+                        if grant.is_none() {
+                            "engine_unavailable".to_string()
+                        } else {
+                            "max_queue".to_string()
+                        }
+                    });
+                let retry = harness::retry_after_s(rt.wake_after().as_secs_f64());
+                if step == HoldStep::Answer429 {
+                    let (status, headers, body) = harness::answer_429(retry, &stall);
+                    let mut hm = HeaderMap::new();
+                    for (k, v) in headers {
+                        if let (Ok(kk), Ok(vv)) = (
+                            axum::http::HeaderName::from_bytes(k.as_bytes()),
+                            axum::http::HeaderValue::from_str(&v),
+                        ) {
+                            hm.insert(kk, vv);
+                        }
+                    }
+                    hm.insert(
+                        axum::http::header::CONTENT_TYPE,
+                        axum::http::HeaderValue::from_static("application/json"),
+                    );
+                    let _ = task
+                        .responder
+                        .send(ResponsePart::Status(
+                            StatusCode::from_u16(status).unwrap_or(StatusCode::TOO_MANY_REQUESTS),
+                            hm,
+                        ))
+                        .await;
+                    let _ = task
+                        .responder
+                        .send(ResponsePart::Chunk(Bytes::from(body.to_string())))
+                        .await;
+                } else {
+                    let _ = task
+                        .responder
+                        .send(ResponsePart::Chunk(Bytes::from(harness::error_event(
+                            &stall, retry,
+                        ))))
+                        .await;
+                }
+                state
+                    .scheduler
+                    .note_skip(url, session, run_id, std::time::Duration::from_secs(retry), &stall);
+                return LeaseHold::Answered;
+            }
+        }
+        // Sleep to the hold's next internal deadline (keepalive tick or the
+        // late-hold deadline), waking early on any scheduler event.
+        match hold.next_timer(started.elapsed()) {
+            Some(t) => tokio::select! {
+                _ = rt.kicked.notified() => {}
+                _ = tokio::time::sleep(t) => {}
+            },
+            None => rt.kicked.notified().await,
+        }
+    }
+}
+
 pub async fn run_worker(state: Arc<AppState>) {
     let client = state.client.clone();
     let mut current_idx = 0;
@@ -3615,7 +3987,17 @@ pub async fn run_worker(state: Arc<AppState>) {
                 crate::control::PROBE_TIMEOUT,
             )
             .await;
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            // Lease scheduler: the fresh slot probe resolves each backend's
+            // mode, and engines that just entered lease mode get their loop.
+            scheduler_sync_round(&health_state).await;
+            let round = std::time::Duration::from_secs(
+                health_state
+                    .scheduler
+                    .settings()
+                    .health_round_s
+                    .max(1),
+            );
+            tokio::time::sleep(round).await;
         }
     });
 
@@ -4257,7 +4639,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                         // admitted session runs on its backend only; a new one
                         // only where the backend is quiet; an evicted one not
                         // at all until its cooldown has passed.
-                        let low_session = (task_prio == Priority::Low && !metadata)
+                        let low_session = (task_prio <= Priority::Low && !metadata)
                             .then_some(pending_session_key.as_ref())
                             .flatten();
                         let mut low_admits = false;
@@ -4655,6 +5037,52 @@ pub async fn run_worker(state: Arc<AppState>) {
                     // requests as throughput.
                     let mut delivered = false;
 
+                    // Lease mode (task 2.5): when the selected backend runs on
+                    // the scheduler, this request waits for its slot there —
+                    // harness hold, keepalives, give-up answers and lease
+                    // events all drive the registry seam. A fair-mode backend
+                    // has no runtime here and the block below never runs.
+                    let lease_rt = state_clone.scheduler.get(&backend_url);
+                    let mut lease_early = false;
+                    let mut lease_answered = false;
+                    let mut lease_session: Option<String> = None;
+                    if let Some(rt) = &lease_rt {
+                        let sess = session_tag
+                            .clone()
+                            .unwrap_or_else(|| format!("anon-{rid}"));
+                        let prev = state_clone.scheduler.prev_state(&backend_url, &sess);
+                        let run_start = crate::scheduler::engine::is_run_start_with_body(
+                            prev,
+                            last_message_is_tool_result(&task.body),
+                        );
+                        let run_id = if run_start {
+                            use std::hash::{Hash, Hasher};
+                            let mut h = std::collections::hash_map::DefaultHasher::new();
+                            task.body.hash(&mut h);
+                            format!("{:016x}", h.finish())
+                        } else {
+                            String::new()
+                        };
+                        match lease_queue_hold(&state_clone, rt, &backend_url, &task, &sess, &run_id, run_start)
+                            .await
+                        {
+                            LeaseHold::Granted { early } => {
+                                lease_early = early;
+                                // Design D6: the session now leases a slot
+                                // here — pin its turns to this engine while
+                                // the engine is online (sticky lag no longer
+                                // moves it).
+                                if let Some(key) = task.session_key.as_ref() {
+                                    pin_engine(&state_clone, key, &backend_url);
+                                }
+                            }
+                            LeaseHold::Answered => lease_answered = true,
+                            LeaseHold::Gone => lease_answered = true,
+                        }
+                        // The lease session id the pump reports events for.
+                        lease_session = Some(sess);
+                    }
+
                     let is_blocked = {
                         let user_ips = state_clone.user_ips.lock_or_recover();
                         let blocked_ips = state_clone.blocked_ips.lock_or_recover();
@@ -4671,6 +5099,19 @@ pub async fn run_worker(state: Arc<AppState>) {
                         *dropped.entry(user_id.clone()).or_insert(0) += 1;
                         log_out("dropped (blocked)".into(), Some(backend_url.clone()), None);
                         outcome("blocked", Default::default(), false);
+                        if let Some(sess) = lease_session.as_deref() {
+                            state_clone.scheduler.note_disconnect(&backend_url, sess);
+                        }
+                    } else if lease_answered {
+                        // The lease hold already answered the client (a queue
+                        // give-up) or the client was gone; nothing goes
+                        // upstream, and the round is closed with this label.
+                        outcome("queue_give_up", Default::default(), false);
+                        log_out(
+                            "queue hold ended (answered)".into(),
+                            Some(backend_url.clone()),
+                            None,
+                        );
                     } else {
                         {
                             let mut processing = state_clone.processing_counts.lock_or_recover();
@@ -4743,6 +5184,11 @@ pub async fn run_worker(state: Arc<AppState>) {
                         match res_fut.await {
                             Ok(response) => {
                                 let status = response.status();
+                                // The upstream answered: this turn produced.
+                                // The stale-run safety net stands down.
+                                if let Some(sess) = lease_session.as_deref() {
+                                    state_clone.scheduler.note_run_live(&backend_url, sess);
+                                }
                                 let mut headers = response.headers().clone();
                                 headers.remove(axum::http::header::TRANSFER_ENCODING);
                                 headers.remove(axum::http::header::CONTENT_LENGTH);
@@ -4751,12 +5197,13 @@ pub async fn run_worker(state: Arc<AppState>) {
                                     .and_then(|v| v.to_str().ok())
                                     .map(str::to_string);
 
-                                if task
-                                    .responder
-                                    .send(ResponsePart::Status(status, headers))
-                                    .await
-                                    .is_ok()
-                                {
+                                let head_ok = lease_early
+                                    || task
+                                        .responder
+                                        .send(ResponsePart::Status(status, headers))
+                                        .await
+                                        .is_ok();
+                                if head_ok {
                                     let mut stream = response.bytes_stream();
                                     let mut client_disconnected = false;
                                     // Keep a short prefix of the first body chunk so we can
@@ -4806,6 +5253,14 @@ pub async fn run_worker(state: Arc<AppState>) {
                                                         (now - started).as_secs_f64(),
                                                     );
                                                     run.update(|r| r.first_token = Some(now));
+                                                    // The prefill is over:
+                                                    // free the gate's holder
+                                                    // (lease mode only).
+                                                    if let Some(sess) = lease_session.as_deref() {
+                                                        state_clone.scheduler.note_prefill_done(
+                                                            &backend_url, sess,
+                                                        );
+                                                    }
                                                 }
                                                 if est > 0 {
                                                     live_tokens += est;
@@ -4928,7 +5383,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                                         && !client_disconnected
                                         && let Some(key) = task.session_key.as_ref()
                                     {
-                                        if task.priority == Priority::Low {
+                                        if task.priority <= Priority::Low {
                                             // A low session gets no reservation
                                             // and no hold: its slot is free the
                                             // moment the answer ends. It only
@@ -5016,6 +5471,55 @@ pub async fn run_worker(state: Arc<AppState>) {
                                     }
                                     let prompt_tokens = timing.prompt_tokens;
                                     let completion_tokens = timing.completion_tokens;
+                                    // Lease events at the turn boundary
+                                    // (task 2.5): the first token already
+                                    // freed the prefill gate; now the lease
+                                    // learns how the turn ended.
+                                    if let Some(sess) = lease_session.as_deref() {
+                                        if status.is_success() && !client_disconnected {
+                                            // Waste accounting feed (task 9.1):
+                                            // the engine's own usage — cached
+                                            // hit `prompt − prompt_eval` where
+                                            // reported — plus prefill seconds
+                                            // and this turn's decode rate.
+                                            let cached = usage
+                                                .and_then(|u| u.prompt_eval.map(|pe| u.prompt.saturating_sub(pe)));
+                                            let dec = usage.and_then(|u| {
+                                                u.gen_secs.filter(|g| *g > 0.0).map(|g| u.completion as f64 / g)
+                                            });
+                                            state_clone.scheduler.note_completion(
+                                                &backend_url,
+                                                sess,
+                                                usage.map_or(0, |u| u.prompt),
+                                                cached,
+                                                usage.and_then(|u| u.prompt_secs),
+                                                dec,
+                                            );
+                                        }
+                                        if client_disconnected {
+                                            state_clone.scheduler.note_disconnect(&backend_url, sess);
+                                        } else {
+                                            let had_tools = crate::metrics::parse_finish(&tail)
+                                                == Some(crate::metrics::Finish::ToolCalls);
+                                            let ctx = usage
+                                                .map(|u| u.prompt + u.completion)
+                                                .unwrap_or(est_prompt_tokens);
+                                            let hdr = task
+                                                .headers
+                                                .get("x-tool-timeout")
+                                                .and_then(|v| v.to_str().ok());
+                                            let names = if had_tools {
+                                                response_tool_names(&tail)
+                                            } else {
+                                                Vec::new()
+                                            };
+                                            let refs: Vec<&str> =
+                                                names.iter().map(String::as_str).collect();
+                                            state_clone.scheduler.note_turn_end_pred(
+                                                &backend_url, sess, had_tools, ctx, hdr, &refs,
+                                            );
+                                        }
+                                    }
                                     let turn_end_ms = crate::convlog::now_unix_millis();
                                     outcome(
                                         if client_disconnected { "tenant_gone" } else { "ok" },
@@ -5096,6 +5600,13 @@ pub async fn run_worker(state: Arc<AppState>) {
                                         );
                                     }
                                 } else {
+                                    // The client vanished before the response
+                                    // head: the turn it waited for will never
+                                    // reach it — free the lease (resident KV
+                                    // kept) instead of holding the slot.
+                                    if let Some(sess) = lease_session.as_deref() {
+                                        state_clone.scheduler.note_disconnect(&backend_url, sess);
+                                    }
                                     outcome("tenant_gone", Default::default(), false);
                                 }
                                 // Mark-only, and after the fact on purpose: the
@@ -5138,6 +5649,13 @@ pub async fn run_worker(state: Arc<AppState>) {
                             }
                             Err(e) => {
                                 let err_msg = Arc::new(format!("upstream error: {}", e));
+                                // The upstream call failed before or at stream
+                                // start: nothing was produced. This is the
+                                // disconnect path — free the lease (resident
+                                // KV kept), never hold a dead stream's slot.
+                                if let Some(sess) = lease_session.as_deref() {
+                                    state_clone.scheduler.note_disconnect(&backend_url, sess);
+                                }
                                 state_clone.convlog.note(crate::convlog::Note::Resp(Box::new(
                                     crate::convlog::Resp {
                                         key: conv_key.clone(),
@@ -5964,6 +6482,7 @@ mod tests {
             forced_api: BackendApiType::EMPTY,
             declared_models: Vec::new(),
             detected_slots: None,
+            scheduler_mode: None,
             kv_free_pct: None,
             name: None,
             disabled: false,
@@ -8502,6 +9021,7 @@ mod tests {
             Affinity {
                 backend_url: url.to_string(),
                 last_use: now,
+            hard: false,
             },
         )]);
         let empty_aff: HashMap<SessionKey, Affinity> = HashMap::new();
@@ -8940,6 +9460,10 @@ mod tests {
             (TenantPriority::Off, "low", Priority::Low),
             (TenantPriority::Intra, "low", Priority::Low),
             (TenantPriority::Global, "low", Priority::Low),
+            // `background` follows `low`'s claim rule: never clamped down.
+            (TenantPriority::Off, "background", Priority::Background),
+            (TenantPriority::Intra, "background", Priority::Background),
+            (TenantPriority::Global, "background", Priority::Background),
             // Anything unrecognised is ordinary traffic, as is no header at all.
             (TenantPriority::Global, "please", Priority::Normal),
             (TenantPriority::Global, "", Priority::Normal),
@@ -8960,6 +9484,104 @@ mod tests {
                 "unauthenticated {claimed:?}"
             );
         }
+    }
+
+    #[test]
+    fn background_is_accepted_as_the_lowest_class() {
+        let state = new_test_state(vec!["http://127.0.0.1:11434".into()]);
+        // "background is accepted": the header maps to its own class on every
+        // cap mode (deference is never clamped), and keyless traffic still
+        // gets no say.
+        for mode in [TenantPriority::Off, TenantPriority::Intra, TenantPriority::Global] {
+            state
+                .tenant_priority
+                .store(mode as u8, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(
+                resolve_priority(&state, &prio_headers("background"), true, None),
+                Priority::Background,
+                "mode {mode:?} accepts the claim"
+            );
+        }
+        assert_eq!(
+            resolve_priority(&state, &prio_headers("background"), false, None),
+            Priority::Normal,
+            "unauthenticated background"
+        );
+        assert_eq!(Priority::from_name("background"), Some(Priority::Background));
+        assert_eq!(Priority::Background.as_str(), "background");
+        // "background defers to low on fair mode": behind low in the order.
+        assert!(Priority::Background < Priority::Low);
+        let mut q: VecDeque<Task> = VecDeque::new();
+        q.push_back(task_with(Priority::Background));
+        q.push_back(task_with(Priority::Low));
+        assert_eq!(
+            next_task(Some(&q)).unwrap().priority,
+            Priority::Low,
+            "the low task dispatches first"
+        );
+        // The scheduler reads it as the class-0 class.
+        assert_eq!(
+            crate::scheduler::engine::Class::parse(Some("background")),
+            crate::scheduler::engine::Class::Background
+        );
+        assert_eq!(crate::scheduler::engine::Class::Background.level(), 0);
+    }
+
+    #[test]
+    fn lease_scheduler_metrics_are_exported() {
+        // Task 9.4: after a lease-mode engine ran, a scrape carries waste
+        // windows, companions and slot utilisation with engine and class
+        // labels; a fair backend exports nothing (not collected).
+        use crate::scheduler::registry::GrantReq;
+        let state = new_test_state(vec!["http://sched-e:8080".into()]);
+        state.scheduler.set_enabled(true);
+        assert_eq!(
+            state.scheduler.sync_backend(
+                "http://sched-e:8080",
+                Some(crate::config::SchedulerMode::Lease),
+                Some(2),
+            ),
+            crate::scheduler::config::SchedulerKind::Lease
+        );
+        let g = GrantReq {
+            session: "s1",
+            class: crate::scheduler::engine::Class::Normal,
+            run_start: true,
+            warm: true,
+            uncached_tokens: 0,
+            max_queue_s: None,
+            run_id: "",
+            fairness_group: "",
+            no_kv_guard: false,
+        };
+        assert_eq!(state.scheduler.grant("http://sched-e:8080", &g), Some(true));
+        // Two measured turns: the second re-reads half of the seen prefix.
+        state.scheduler.note_completion("http://sched-e:8080", "s1", 60_000, Some(60_000), Some(10.0), None);
+        state.scheduler.note_completion("http://sched-e:8080", "s1", 60_000, Some(30_000), Some(40.0), None);
+        let text = crate::metrics::render(&state);
+        for want in [
+            "llmherd_waste_tokens{engine=\"sched-e:8080\",class=\"normal\",kind=\"reprefill\",window=\"15m\"} 30000",
+            "llmherd_waste_seconds{engine=\"sched-e:8080\",class=\"normal\",kind=\"reprefill\",window=\"15m\"}",
+            "llmherd_waste_share{engine=\"sched-e:8080\",class=\"normal\",window=\"1m\"}",
+            "llmherd_waste_of_busy{engine=\"sched-e:8080\",class=\"normal\",window=\"1m\"}",
+            "llmherd_waste_cause_seconds_total{engine=\"sched-e:8080\",cause=\"lru\"}",
+            "llmherd_throttle_cost_seconds_total{engine=\"sched-e:8080\"}",
+            "llmherd_reservation_cost_seconds{engine=\"sched-e:8080\",window=\"60m\"}",
+            "llmherd_scheduler_steals_total{engine=\"sched-e:8080\"}",
+            "llmherd_scheduler_prediction_miss_ratio{engine=\"sched-e:8080\"}",
+            "llmherd_scheduler_evictions_total{engine=\"sched-e:8080\",cause=\"evict\"}",
+            "llmherd_scheduler_stalled_seconds_total{engine=\"sched-e:8080\"}",
+            "llmherd_scheduler_slot_utilisation{engine=\"sched-e:8080\",state=\"active\",window=\"60m\"}",
+        ] {
+            assert!(text.contains(want), "missing in /metrics:\n{want}");
+        }
+        // The warm guess from the grant got scored by the measured hits.
+        assert!(text.contains("llmherd_scheduler_warm_accuracy{engine=\"sched-e:8080\"} 1"), "{text}");
+        // A fair backend has no rows at all.
+        let fair = new_test_state(vec!["http://fair-e".into()]);
+        fair.scheduler.set_enabled(true);
+        let text = crate::metrics::render(&fair);
+        assert!(!text.contains("llmherd_waste_share"), "fair exports no waste");
     }
 
     #[test]
@@ -9143,6 +9765,7 @@ mod tests {
             Affinity {
                 backend_url: "http://127.0.0.1:11434".into(),
                 last_use: std::time::Instant::now(),
+            hard: false,
             },
         );
         let mut backends = state.backends.lock_or_recover().clone();
@@ -9433,6 +10056,7 @@ mod tests {
                     backend_url: "http://127.0.0.1:11434".into(),
                     last_use: std::time::Instant::now()
                         - std::time::Duration::from_secs(1900),
+                hard: false,
                 },
             );
             // Points at a backend the proxy no longer has.
@@ -9441,6 +10065,7 @@ mod tests {
                 Affinity {
                     backend_url: "http://127.0.0.1:9".into(),
                     last_use: std::time::Instant::now(),
+                hard: false,
                 },
             );
             for id in ["fresh-b", "fresh-a"] {
@@ -9449,6 +10074,7 @@ mod tests {
                     Affinity {
                         backend_url: "http://127.0.0.1:11434".into(),
                         last_use: std::time::Instant::now(),
+                    hard: false,
                     },
                 );
             }
@@ -9482,6 +10108,7 @@ mod tests {
             Affinity {
                 backend_url: home.0.clone(),
                 last_use: std::time::Instant::now(),
+            hard: false,
             },
         );
 
@@ -9505,6 +10132,61 @@ mod tests {
     /// conversation, and the mapping follows the move so the turn after it does
     /// not move twice. Busy backends are stated as counters here, which is what
     /// the picker reads; the end-to-end test above covers the live path.
+    /// A hard engine pin (lease mode, design D6) is no preference: the
+    /// conversation keeps coming back to its engine however idle the other
+    /// one is — its turn queues behind its own engine's work. When the
+    /// health round sees the engine offline the pin is released, the session
+    /// routes normally, and the returned engine causes no move back.
+    #[test]
+    fn a_pinned_session_ignores_an_empty_engine_and_dies_when_offline() {
+        let state = new_test_state(vec![
+            "http://127.0.0.1:11434".into(),
+            "http://127.0.0.1:11435".into(),
+        ]);
+        state
+            .sticky_ttl
+            .store(1800, std::sync::atomic::Ordering::Relaxed);
+        state
+            .sticky_lag
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        let k = key("thread", "m");
+        pin_engine(&state, &k, "http://127.0.0.1:11434");
+        let backends: Vec<BackendStatus> = state.backends.lock_or_recover().clone();
+        let eligible: Vec<usize> = vec![0, 1];
+        let mut busy = backends.clone();
+        busy[0].active_requests = 5;
+        // Pinned: the lag bar is skipped, the turn queues behind its own
+        // engine even with the other one idle.
+        assert_eq!(
+            pick_sticky_backend(&state, &k, &eligible, &busy, 0, false),
+            Some(0),
+            "a hard pin ignores the emptier engine"
+        );
+        // An ordinary (fair-mode) sticky preference loses the conversation
+        // at the same load — the preference rules are untouched.
+        state
+            .affinity
+            .lock_or_recover()
+            .get_mut(&k)
+            .unwrap()
+            .hard = false;
+        assert_eq!(pick_sticky_backend(&state, &k, &eligible, &busy, 0, false), None);
+        // Offline releases the pin entirely: normal eligibility routes the
+        // next turn, and the pin never re-arms for the old engine.
+        pin_engine(&state, &k, "http://127.0.0.1:11434");
+        release_offline_engine_pins(&state, &["http://127.0.0.1:11434".to_string()]);
+        assert_eq!(pick_sticky_backend(&state, &k, &eligible, &busy, 0, false), None);
+        // An unrelated pin stays: only the offline engine's pins die.
+        let k2 = key("other", "m");
+        pin_engine(&state, &k2, "http://127.0.0.1:11435");
+        release_offline_engine_pins(&state, &["http://127.0.0.1:11434".to_string()]);
+        assert!(state
+            .affinity
+            .lock_or_recover()
+            .get(&k2)
+            .is_some_and(|a| a.hard));
+    }
+
     #[test]
     fn a_busy_sticky_backend_loses_the_conversation() {
         let state = new_test_state(vec![
@@ -9520,6 +10202,7 @@ mod tests {
             Affinity {
                 backend_url: "http://127.0.0.1:11434".into(),
                 last_use: std::time::Instant::now(),
+            hard: false,
             },
         );
         let backends: Vec<BackendStatus> = state.backends.lock_or_recover().clone();

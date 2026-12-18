@@ -15,7 +15,7 @@
 
   const backends = [
     {
-      url: 'http://192.168.6.11:8731', online: true, api_type: 'OpenAI', active: 1, max: 1, processed: 1873,
+      url: 'http://192.168.6.11:8731', online: true, api_type: 'OpenAI', active: 1, max: 4, processed: 1873,
       current_model: 'Qwen3.8-Flash-Next', models_available: ['Qwen3.8-Flash-Next'], models_loaded: [],
       loaded_known: false, loaded_ctx: {}, can_control: false, active_op: null, results: [],
     },
@@ -423,6 +423,25 @@
   // sample looks the same on every poll and the chart scrolls steadily.
   const noise = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
   // `backends`: indexes of the backends that can serve the model.
+  // Lease-mode evidence for the screenshots (see the scheduler): halogen runs
+  // on leases — four slots with a live board, stalls on the waiting rows,
+  // waste windows and a warm model with a binding entry limit. The others stay
+  // fair, so the payload-absent path is visible on the same screen.
+  const LEASE_SLOTS = [
+    { slot: 0, state: 'ACTIVE', holder: 'a3f19c', resident: 'a3f19c', ctx_tokens: 61204, return_in_s: null, deadline_in_s: null },
+    { slot: 1, state: 'HELD', holder: '7d22c4', resident: '7d22c4', ctx_tokens: 40310, return_in_s: 40, deadline_in_s: 252 },
+    { slot: 2, state: 'PARKED', holder: '5590a3', resident: '5590a3', ctx_tokens: 11800, return_in_s: 32, deadline_in_s: null },
+    { slot: 3, state: 'FREE', holder: null, resident: '44ad02', ctx_tokens: null, return_in_s: null, deadline_in_s: null },
+  ];
+  // One stall per waiting session on that engine: code plus its pass numbers.
+  // `evicted_s` marks a session whose KV was evicted earlier.
+  const LEASE_STALLS = [
+    { session: 'c0ffee', code: 'load_high', nums: [['busy now', '4 of 4'], ['recent avg', '3.6'], ['10-min avg', '3.1'], ['limit', '2']] },
+    { session: '9e1b32', code: 'higher_active', nums: [['normal-or-high running', '2']] },
+    { session: '44ad02', code: 'slot_held_for_return', nums: [['tool', 'exec'], ['back in', '~40 s'], ['re-read', '61,204 tok']], evicted_s: 18 * 60 },
+    { session: 'b5c6d7', code: 'slot_parked', nums: [['grace left', '32 s']] },
+    { session: 'd7e8f9', code: 'queued_behind', nums: [['ahead', '3']] },
+  ];
   const demoQueue = [
     { tenant: 'codex-laptop', model: 'Qwen3.8-Flash-Next', since: now - 38_000, pos: 1, backends: [0], est: 18_000, session: 'a3f19c', label: 'refactor-auth', prio: 'top' },
     { tenant: 'codex-laptop', model: 'Qwen3.8-Flash-Next', since: now - 21_000, pos: 2, backends: [0], est: 9_500, session: 'a3f19c', label: 'refactor-auth', prio: 'top' },
@@ -431,6 +450,11 @@
     { tenant: 'grafana-alerts', model: 'Gemma-4-E4B', since: now - 2_000, pos: 1, backends: [2], est: 800 },
     { tenant: 'n8n-agents', model: 'BGE-M3', since: now - 17_000, pos: 1, backends: [3], est: 5_000, session: 'b7c2d9', label: 'nightly-eval' },
     { tenant: 'n8n-agents', model: 'BGE-M3', since: now - 50_000, pos: 2, backends: [3], est: 3_000, session: 'c9d4a1', label: 'sync-index', prio: 'low' },
+    { tenant: 'n8n-agents', model: 'Qwen3.8-Flash-Next', since: now - 14 * min - 2000, pos: 4, backends: [0], est: 51_000, session: 'c0ffee', label: 'nightly-index', prio: 'low' },
+    { tenant: 'n8n-agents', model: 'Qwen3.8-Flash-Next', since: now - 3 * min, pos: 5, backends: [0], est: 12_000, session: '9e1b32', label: 'embed-scan', prio: 'background' },
+    { tenant: 'openwebui', model: 'Qwen3.8-Flash-Next', since: now - 6 * min - 12_000, pos: 2, backends: [0], est: 61_000, session: '44ad02', label: 'qa-bot', prio: 'normal' },
+    { tenant: 'dm-desktop', model: 'Qwen3.8-Flash-Next', since: now - 40_000, pos: 1, backends: [0], est: 7_000, session: 'b5c6d7', label: 'notes-triage', prio: 'normal' },
+    { tenant: 'grafana-alerts', model: 'Qwen3.8-Flash-Next', since: now - 11_000, pos: 1, backends: [0], est: 4_000, session: 'd7e8f9', label: 'uptime-check', prio: 'normal' },
     { tenant: 'anonymous', model: 'unknown', since: now - 6_000, pos: 1, backends: [], est: 1_200 },
   ];
   // Per backend over 15 minutes: requests, errors, first token p50/p95, gen tok/s, prefill tok/s.
@@ -463,7 +487,7 @@
     const loadingOf = b => b.active_op && { backend: hostOf(b.url), verb: b.active_op.verb, model: b.active_op.model };
     // Free KV share per backend (see the capacity panel): one llama.cpp box
     // with --metrics; the rest report nothing.
-    const KV = { '192.168.255.224:8000': 42 };
+    const KV = { '192.168.255.224:8000': 42, '192.168.6.11:8731': 38 };
     // Demo waste story: one clean backend, one eviction-prone, one blind
     // (no prefill telemetry -> `—`, not 0).
     const BE_WASTE = { 0: [2, 220], 1: [19, 6840], 2: [8, 1300] };
@@ -484,6 +508,13 @@
         prefill_tps, prompt_tokens: 0, completion_tokens: 0, busy_secs: 0,
         waste_pct: BE_WASTE[b.idx]?.[0] ?? null,
         waste_secs: BE_WASTE[b.idx] ? BE_WASTE[b.idx][1] * scale : 0,
+        // Lease-mode view (mirrors the overview payload's scheduler fields);
+        // fair backends carry none of these — the UI must render their absence.
+        ...(b.idx === 0 ? {
+          scheduler: 'lease', slots: LEASE_SLOTS, stalls: LEASE_STALLS, evictions_10m: 1,
+          waste: { waste_1m: 0.04, waste_15m: 0.07, waste_60m: 0.06, waste_of_busy: 0.09, warm_accuracy: 0.86, kv_free_pct: 38 },
+          warm: { entry_limit_suggestion: 32, warm_accuracy: 0.86 },
+        } : { scheduler: 'fair', slots: [], stalls: [], evictions_10m: 0, waste: null, warm: null }),
         spark: b.online ? Array.from({ length: 30 }, (_, i) => (gen_p50 || 0) * (0.6 + 0.6 * noise(i + label.length)) * b.max) : Array(30).fill(0),
       };
     });
@@ -1278,7 +1309,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
       // including a pin of `normal`, which is a pin like any other.
       if (method === 'POST' && seg[0] === 'sessions' && seg[2] === 'priority') {
         const lvl = body.level;
-        if (!['low', 'normal', 'high', 'top'].includes(lvl)) err('level must be low, normal, high or top');
+        if (!['low', 'normal', 'high', 'top', 'background'].includes(lvl)) err('level must be low, normal, high, top or background');
         const tag = (seg[1] || '').toLowerCase();
         if (!/^[0-9a-f]{6}$/.test(tag)) err('session tag must be six hex digits');
         demoPins.set(tag, lvl);

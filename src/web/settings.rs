@@ -481,6 +481,7 @@ pub async fn add_backend(
         token: clean(input.token),
         kind: clean(input.kind),
         redact_log: input.redact_log,
+        scheduler: None,
     });
     cfg.backends = list;
     commit(&state, cfg)?;

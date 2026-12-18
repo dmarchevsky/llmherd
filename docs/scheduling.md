@@ -4,6 +4,92 @@
 
 How llmherd decides which request runs next, and where.
 
+## Scheduler modes
+
+Each backend runs one of two schedulers. The backend field `scheduler: auto | lease | fair`
+chooses; the default is `auto`. `auto` picks **lease** mode as soon as the engine reports its
+slot count (`/props total_slots`, else `/health slots` — llama.cpp and halogen do), and
+**fair** mode otherwise. A mixed fleet therefore changes nothing for plain Ollama until an
+engine says it has slots. Every parameter lives under `settings.scheduler` in
+`appconf.yaml`; see [configuration.md](configuration.md#scheduler-settings).
+
+| mode | for | in one line |
+|---|---|---|
+| **lease** | engines that expose KV slots | a conversation holds its engine slot as a *lease* across tool calls, and the queue schedules around the leases |
+| **fair** | everything else | today's per-request fair-share round-robin — unchanged |
+
+Everything below under "Fair-mode scheduling" is the fair scheduler; the lease model follows
+first, because it changes what the rest of the page means for a lease engine.
+
+## Slot-lease scheduling (lease mode)
+
+**The lease.** On a slot engine, one conversation occupies one slot. The proxy gives that
+occupancy a *lease* with a lifecycle instead of holding it blindly:
+
+| state | meaning | bound |
+|---|---|---|
+| `ACTIVE` | a turn is generating | stale-run net parks it if it never produces (`stale_run_timeout_s`) |
+| `HELD` | the turn ended with a tool call; the slot waits for the follow-up | expected return from prediction + hard deadline from the tool timeout (`X-Tool-Timeout`, else the harness profile's `default_tool_timeout_s`) |
+| `PARKED` | the run ended; the slot stays reserved for a short grace (`park_grace_s`, per class) | a later request from the session re-leases it without queueing |
+
+Nothing is ever interrupted mid-generation. Evictions, steals and preemptions are marked and
+applied at the next turn boundary. A tool timeout is what makes a dead harness never pin a
+slot forever: the hard deadline always exists.
+
+**Priority classes** (`X-Session-Priority`, five, not four): `top`, `high`, `normal`, `low`,
+`background`. `top` gets slots immediately — parking or preempting at a boundary if needed —
+and never queues or stalls; `high` keeps its place through a big prefill and bypasses
+admission; `background` fills only free capacity and never evicts or steals. Each running
+request keeps the *decision* it started with: re-pinning mid-run takes effect next run.
+
+**Admission** gates only low/background *run starts*: KV headroom margins, a load rule on
+the time-averaged busy count, and a cap on cold prefills that are too long to start now.
+Starved too long (`boost_after_s`), a low run is treated one level up until it starts;
+`background` is never boosted. The fixed check order gives every waiting request exactly one
+**stall reason**, shown as a badge with numbers in Activity ("Normal work running — busy 4
+of 4"), and in `X-Queue-Stall` when the harness answers `429`.
+
+**The prefill gate** lets one big cold prefill per engine at a time, in queue rank order;
+small prefills (`prefill_small_tokens`) skip it; a `top` turn blocks lower prefills, and
+during a qualifying `top` tool wait a lower prefill may start only if it clearly fits before
+the top returns. Requests gated this way keep their found slot assignment.
+
+**Prediction** is what makes holding a slot cheap: the proxy learns each (session, tool) wait
+median, falls back to a global per-tool median, respects `X-Tool-Timeout` bounds, and lets a
+long-running tool's estimate grow with the elapsed wait (Lindy). Steal decisions compare the
+stealer's re-prefill stall against the holder's expected return.
+
+**Fairness** charges lease-seconds (ACTIVE + HELD) per tenant per engine pool with a
+half-life decay (`fair_half_life_s`), so holding slots all day costs a tenant's share of the
+board, not just dispatches. It orders the queue only — it never preempts, steals or evicts.
+
+**Waste** is finally a measured number: tokens re-prefilled because a context was dropped
+(1/15/60-minute windows on the engine card and in Prometheus), separated from *reservation
+cost* (time a parked slot waited unused). The engine card shows the lease board, the waste
+windows, KV headroom and a suggested `HALOGEN_CACHE_ENTRIES` when the entry limit, not the
+pool, is the binding constraint.
+
+**Engine pins.** A session with a lease is *pinned* to that engine — its turns go there even
+when it is full (that is the point: the cache lives there). If the engine goes offline, the
+pin releases and the session runs normally elsewhere, one cold prefill. A returning engine
+causes no move-back.
+
+**Harness answers.** While queued, the proxy either holds the connection with SSE keepalives
+(`early_headers`, the built-in `pi` profile) or stays silent and answers `429` with
+`Retry-After` at `max_hold_s`. A client retry inside the retry window keeps its queue
+place. `X-Max-Queue-Seconds` bounds a wait for low/background run starts.
+
+**Glossary.** *lease* — one conversation's claim on one slot; *run* — one agent task from
+first prompt to final answer, turns between tool calls included; *run start* — a request
+that begins a run (a new session, or a prompt after the run ended), the only event admission
+judges; *warm* — its context is still in the engine's KV cache; *stall reason* — the one
+machine-readable answer for why a request waits; *T_stall* — seconds a re-prefill would cost
+(`tokens ÷ prefill rate`); *T_rem* — predicted seconds until a held slot returns.
+Full contracts: `openspec/specs/slot-leases`, `queue-scheduling`, `engine-telemetry`,
+`waste-metrics`.
+
+## Fair-mode scheduling
+
 ## At a glance
 
 - **Multi-Backend Load Balancing**: Distribute requests across multiple Ollama or LM Studio instances using a **Least Connections + Round Robin** strategy. Automatically detects backend API type (Ollama `/api/*` vs OpenAI `/v1/*`) and routes each request only to a compatible backend — even when a specific model is requested, so an Ollama-family call never reaches an LM Studio server that merely lists the same model.
@@ -19,6 +105,8 @@ How llmherd decides which request runs next, and where.
 - **Cache-Aware Hold-Back**: On a backend that reports KV-cache telemetry (llama.cpp/halogen with `--metrics`), a conversation whose last turn mostly *missed* that cache — and whose estimated next-turn prefill does not fit the free KV — lines up behind the conversations served most recently instead of forcing a context switch and a full re-prefill every round. A session that just finished a turn also keeps queue priority for its follow-up for ~5 s (adaptive: 1.5x the session's own worst recent pause, 2–30 s), so an agent runs its whole cycle on its backend undisturbed; at most 64 reserved wins in a row, and any held request yields at most 16 times, so neither mechanism can starve anyone. Plain Ollama (no telemetry) keeps the plain fair order.
 
 ## Sticky Routing (Session Affinity)
+
+*Fair mode.* Lease-mode sessions are hard-pinned to their engine instead (above).
 
 Without it, every request independently picks the least-loaded eligible backend, so the
 second turn of a conversation often lands somewhere that has no KV cache for its prompt

@@ -455,10 +455,85 @@ pub fn backend_label(url: &str) -> String {
         .to_string()
 }
 
+/// Help text for the lease-scheduler export families (the `waste-metrics`
+/// delta, spec `metrics`): fixed set, fixed label sets — the engine, class,
+/// window, kind, cause and state values all come from config-sized enums, so
+/// cardinality is capped by construction.
+fn sched_help(family: &str) -> &'static str {
+    match family {
+        "llmherd_waste_tokens" => {
+            "Waste tokens per window: kind=reprefill is the seen-prefix re-read; kind=reservation is reserved slot-seconds nobody used."
+        }
+        "llmherd_waste_seconds" => {
+            "Waste seconds per window: kind=reprefill (engine seconds re-prefilling) and kind=reservation (unused reservations at 1/S)."
+        }
+        "llmherd_waste_share" => {
+            "Waste share per window: (re-prefill seconds + unused reservation seconds) / window, capped at 1."
+        }
+        "llmherd_waste_of_busy" => {
+            "The waste numerator over the seconds with at least one request in flight, per window."
+        }
+        "llmherd_waste_cause_seconds_total" => {
+            "Re-prefill waste seconds by cause: steal, preempt, evict (low/background) or lru (engine pressure, no scheduler action). Last 60 minutes."
+        }
+        "llmherd_throttle_cost_seconds_total" => {
+            "Slot-seconds left idle by top's turn-boundary throttling — policy, not waste. Last 60 minutes."
+        }
+        "llmherd_reservation_cost_seconds" => {
+            "Reserved seconds the holder DID use (separate from waste), over the longest window."
+        }
+        "llmherd_scheduler_steals_total" => "Leases stolen on this engine (scheduler action).",
+        "llmherd_scheduler_prediction_miss_ratio" => {
+            "Share of steals whose lender returned before its predicted return (tool-wait prediction misses)."
+        }
+        "llmherd_scheduler_evictions_total" => "Scheduler displacements by cause: steal, evict, preempt.",
+        "llmherd_scheduler_stalled_seconds_total" => {
+            "Cumulative seconds lease-mode requests waited in the scheduler queue."
+        }
+        "llmherd_scheduler_warm_accuracy" => {
+            "Warm-estimate guess accuracy (scored warm guesses that came true / all scored)."
+        }
+        "llmherd_scheduler_top_toks_per_second" => "Top-class decode tokens/s (recent EWMA).",
+        "llmherd_scheduler_slot_utilisation" => {
+            "Slot-seconds by state (active, held, parked, free) over the window, divided by slots."
+        }
+        "llmherd_scheduler_queue_wait_seconds" => {
+            "Scheduler queue wait p50/p95 per engine and class, seconds."
+        }
+        _ => "Lease scheduler export.",
+    }
+}
+
+/// The lease-scheduler export rows grouped by family: label name/value pairs
+/// and the value.
+type SchedRows = Vec<(Vec<(&'static str, String)>, f64)>;
+
+/// The lease scheduler's gauges for one scrape: one row per exported metric
+/// of every lease-mode engine, labelled `engine=host:port`. Fair backends
+/// carry no runtime and export nothing — fair-mode waste is not collected.
+fn render_scheduler(state: &Arc<AppState>, out: &mut String) {
+    let mut families: BTreeMap<&'static str, SchedRows> = BTreeMap::new();
+    for url in state.scheduler.urls() {
+        let label = backend_label(&url);
+        for m in state.scheduler.waste_rows(&url) {
+            let mut labels = vec![("engine", label.clone())];
+            labels.extend(m.labels.iter().map(|(k, v)| (*k, v.clone())));
+            families.entry(m.family).or_default().push((labels, m.value));
+        }
+    }
+    for (family, rows) in families {
+        header(out, family, sched_help(family), "gauge");
+        for (labels, v) in rows {
+            sample(out, family, &[], &[], &labels, v);
+        }
+    }
+}
+
 /// The whole `/metrics` body.
 pub fn render(state: &Arc<AppState>) -> String {
     let mut out = String::with_capacity(16 * 1024);
     state.metrics.render_recorded(&mut out);
+    render_scheduler(state, &mut out);
 
     let snap = crate::snapshot::capture(state, 0);
     let policy = state.model_policy();
