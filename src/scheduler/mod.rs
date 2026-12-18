@@ -21,7 +21,7 @@
 //!   fairness.
 //! * [`telemetry`] — `/props`, `/slots`, `/cache` polling, measured rates.
 //! * [`warm`] — warm estimate, self-calibration, fallback mode.
-//! * `waste` — re-prefill and reservation waste accounting.
+//! * [`waste`] — re-prefill and reservation waste accounting.
 //! * `harness` — harness profiles in action: headers, queue hold, keepalive.
 //! * `exporter` — Prometheus exports.
 //!
@@ -42,3 +42,4 @@ pub mod pass;
 pub mod telemetry;
 pub mod top;
 pub mod warm;
+pub mod waste;
