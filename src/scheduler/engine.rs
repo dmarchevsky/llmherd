@@ -162,6 +162,11 @@ pub struct Slot {
     /// Reserved for a waiting `top` request (`top.rs`): lower-class finding
     /// skips the slot while the mark stands; `top` work still finds it.
     pub top_reserved: bool,
+    /// Whether this turn has produced upstream bytes (response head or first
+    /// token). Stale-run expiry (`lease::expire_stale_runs`) only ever parks
+    /// an `ACTIVE` lease that never produced anything — a live stream is
+    /// never touched.
+    pub produced: bool,
 }
 
 impl Slot {
@@ -182,6 +187,7 @@ impl Slot {
             preempt_marked: false,
             reclaim_marked: false,
             top_reserved: false,
+            produced: false,
         }
     }
 

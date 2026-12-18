@@ -385,8 +385,12 @@ pub fn schedule(
     charge_lease_seconds(engine, ledger, now);
     // 1. Load signals forward.
     engine.note_lease_change(now);
-    // 2. Time-based transitions: HELD past deadline → PARKED.
+    // 2. Time-based transitions: HELD past deadline → PARKED, and the
+    //    orphan-lease safety net: an ACTIVE lease that produced nothing for
+    //    `stale_run_timeout_s` parks too (a dead top stream must not
+    //    throttle the engine forever).
     lease::expire_leases(engine, now);
+    lease::expire_stale_runs(engine, now);
     // 3. Top handling (`top.rs`): take slots for `top`, or hold the engine.
     hooks.top_handling(engine, now);
     // 4. Mark evictions for contending requests (admit.rs, slice 6).
@@ -618,13 +622,15 @@ enum Grant {
     Stalled,
 }
 
-/// Queue starvation boost (`admit.rs`, slice 6): a `low`/`background` run
-/// start waiting longer than `boost_after_s` for a slot is treated one level
-/// higher — it sets [`QueuedRequest::boosted`], which admission reads (class
-/// +1 for the decision only) and the prefill gate reads (no longer
-/// "unboosted"). The session's class, label and steal mask do not change.
+/// Queue starvation boost (`admit.rs`, slice 6): a `low` run start waiting
+/// longer than `boost_after_s` for a slot is treated one level higher — it
+/// sets [`QueuedRequest::boosted`], which admission reads (class +1 for the
+/// decision only) and the prefill gate reads (no longer "unboosted"). The
+/// session's class, label and steal mask do not change. `background` is never
+/// boosted (spec "Low boost when starved") — it keeps its `X-Max-Queue-Seconds`
+/// give-up instead of waiting forever.
 pub fn apply_starvation_boost(engine: &Engine, req: &mut QueuedRequest, class: Class, now: Instant) {
-    if req.boosted || !req.run_start || !class.is_yielding() {
+    if req.boosted || !req.run_start || class != Class::Low {
         return;
     }
     if now.saturating_duration_since(req.arrived_at) >= Duration::from_secs(engine.settings.boost_after_s) {
@@ -933,6 +939,30 @@ mod tests {
         assert_eq!(sink.giveups, vec![("q".to_string(), 429)]);
         assert_eq!(engine.queue.len(), 1, "stays queued until slice 8 answers it");
         assert_eq!(sink.stalls.len(), 1, "exactly one stall reason");
+
+        // Orphan-lease safety net: a granted ACTIVE lease that never
+        // produced output and sits past `stale_run_timeout_s` parks in the
+        // pass — a `top` one throttling the engine forever is exactly this
+        // shape. A lease inside the window, or one that produced (a live
+        // stream), is never touched.
+        let bound = Duration::from_secs(eng(0).settings.stale_run_timeout_s);
+        let mut engine = eng(1);
+        add(&mut engine, "orphan", Class::Top);
+        lease::dispatch_turn(&mut engine, 0, "orphan", t);
+        let mut sink = VecSink::default();
+        run(&mut engine, &mut AllowAll, t + bound - Duration::from_secs(1), &mut sink);
+        assert_eq!(engine.slots[0].state, LeaseState::Active, "inside the window");
+        let mut sink = VecSink::default();
+        run(&mut engine, &mut AllowAll, t + bound, &mut sink);
+        assert_eq!(engine.slots[0].state, LeaseState::Parked, "silent past the bound");
+        assert_eq!(engine.slots[0].resident.as_deref(), Some("orphan"));
+        let mut engine = eng(1);
+        add(&mut engine, "live", Class::Normal);
+        lease::dispatch_turn(&mut engine, 0, "live", t);
+        lease::note_produced(&mut engine, "live");
+        let mut sink = VecSink::default();
+        run(&mut engine, &mut AllowAll, t + bound + Duration::from_secs(60), &mut sink);
+        assert_eq!(engine.slots[0].state, LeaseState::Active, "a producing stream is healthy");
     }
 
     #[test]

@@ -1191,6 +1191,41 @@ mod tests {
     }
 
     #[test]
+    fn background_never_boosted() {
+        let t = t0();
+        // "`background` is never boosted": a background run start starved
+        // past `boost_after_s` still honours its `X-Max-Queue-Seconds` — it
+        // gives up with a 429 instead of riding a boost forever.
+        let mut e = eng(1);
+        busy(&mut e, 1, Class::Normal, t);
+        add(&mut e, "bg", Class::Background);
+        let mut q = qreq("bg", t);
+        q.max_queue_s = Some(Duration::from_secs(100));
+        e.queue.push_back(q);
+        #[derive(Default)]
+        struct Sink {
+            giveups: Vec<(String, u16)>,
+        }
+        impl PassSink for Sink {
+            fn dispatch(&mut self, _s: &str, _slot: usize) {}
+            fn stall(&mut self, _s: &str, _st: Stall) {}
+            fn give_up(&mut self, session: &str, status: u16, _n: Vec<(&'static str, String)>) {
+                self.giveups.push((session.to_string(), status));
+            }
+        }
+        // Past both the 100 s bound and the 120 s boost threshold: the
+        // boost never fires for background, so the give-up answer does.
+        let mut sink = Sink::default();
+        let mut ledger = FairnessLedger::new();
+        schedule(&mut e, &mut ledger, &mut AllowAll, at(t, 130), &mut sink);
+        assert_eq!(sink.giveups, vec![("bg".to_string(), 429)]);
+        assert!(
+            e.queue.front().is_none_or(|q| !q.boosted),
+            "background carries no boost"
+        );
+    }
+
+    #[test]
     fn admission_bypass() {
         let t = t0();
         // A stored decision with bypass_admission skips rules 1–2 like the

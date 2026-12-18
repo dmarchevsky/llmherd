@@ -39,7 +39,20 @@ fn class_of(engine: &Engine, session: &str) -> Class {
 /// `FREE`, from the holder's own `PARKED` lease (parked-holder rule) and from
 /// the holder's `HELD` lease (tool-wait return). Sets the slot's resident KV
 /// owner to the new holder — a previous resident's warmth dies here.
+///
+/// At most one lease per session: any other slot this session still holds
+/// (e.g. an orphaned `ACTIVE` lease whose stream died without a disconnect
+/// notice) is released first, so one run can never hold two slots.
 pub fn dispatch_turn(engine: &mut Engine, slot: usize, session: &str, now: Instant) {
+    let orphans: Vec<usize> = engine
+        .slots
+        .iter()
+        .filter(|s| s.index != slot && s.session.as_deref() == Some(session))
+        .map(|s| s.index)
+        .collect();
+    for idx in orphans {
+        release_slot(engine, idx, now);
+    }
     let ctx = engine
         .sessions
         .get(session)
@@ -60,6 +73,7 @@ pub fn dispatch_turn(engine: &mut Engine, slot: usize, session: &str, now: Insta
         s.preempt_marked = false;
         s.reclaim_marked = false;
         s.top_reserved = false;
+        s.produced = false;
     }
     if let Some(sess) = engine.sessions.get_mut(session) {
         sess.state = crate::scheduler::engine::SessionState::Active;
@@ -139,6 +153,42 @@ pub fn expire_leases(engine: &mut Engine, now: Instant) -> Vec<usize> {
         park(engine, *idx, now);
     }
     expired
+}
+
+/// Mark the slot's `ACTIVE` turn as having produced upstream bytes (response
+/// head or first token): the stale-run safety net never touches it again.
+pub fn note_produced(engine: &mut Engine, session: &str) {
+    if let Some(s) = engine
+        .slots
+        .iter_mut()
+        .find(|s| s.state == LeaseState::Active && s.session.as_deref() == Some(session))
+    {
+        s.produced = true;
+    }
+}
+
+/// Safety net for orphaned `ACTIVE` leases: a granted turn that produced
+/// nothing (no response head, no first token) for `stale_run_timeout_s` is a
+/// stream whose client or upstream died without the disconnect path firing —
+/// a `top` one would throttle the engine forever. Park it (resident KV kept).
+/// A turn that produced output, or one still inside the window, is untouched:
+/// while ACTIVE leases are healthy this never fires.
+pub fn expire_stale_runs(engine: &mut Engine, now: Instant) -> Vec<usize> {
+    let bound = engine.settings.stale_run_timeout_s;
+    let stale: Vec<usize> = engine
+        .slots
+        .iter()
+        .filter(|s| s.state == LeaseState::Active && !s.produced)
+        .filter(|s| {
+            s.state_since
+                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(bound))
+        })
+        .map(|s| s.index)
+        .collect();
+    for idx in stale.iter() {
+        park(engine, *idx, now);
+    }
+    stale
 }
 
 /// Release a slot to `FREE`. The holder's KV stays resident (`resident`) until
@@ -898,6 +948,50 @@ mod tests {
         add(&mut engine, "s2", Class::Normal, 100);
         dispatch_turn(&mut engine, 0, "s2", t);
         assert_eq!(engine.slots[0].resident.as_deref(), Some("s2"));
+    }
+
+    #[test]
+    fn single_lease_and_stale_run() {
+        let t = t0();
+        // At most one lease per session: granting a session a second slot
+        // releases its own first one (the orphan-lease case: a stream died
+        // without a disconnect, and a run start must not hold two slots).
+        let mut engine = eng(2);
+        add(&mut engine, "s1", Class::Normal, 900);
+        dispatch_turn(&mut engine, 0, "s1", t);
+        dispatch_turn(&mut engine, 1, "s1", at(t, 5));
+        assert_eq!(engine.slots[0].state, LeaseState::Free, "own orphan lease released");
+        assert_eq!(engine.slots[0].resident.as_deref(), Some("s1"), "warmth kept");
+        assert_eq!(engine.slots[1].state, LeaseState::Active);
+        assert_eq!(engine.b(), 1, "one busy slot, not two");
+        // Same from a HELD lease: the run start re-leases one slot only.
+        let mut engine = eng(2);
+        add(&mut engine, "s1", Class::Normal, 900);
+        dispatch_turn(&mut engine, 0, "s1", t);
+        hold_for_tools(&mut engine, 0, t, 300.0, 5.0);
+        dispatch_turn(&mut engine, 1, "s1", at(t, 1));
+        assert_eq!(engine.slots[0].state, LeaseState::Free);
+        assert_eq!(engine.slots[1].state, LeaseState::Active);
+
+        // The stale-run safety net: an ACTIVE lease that never produced
+        // output and sits past `stale_run_timeout_s` parks; a fresh one or
+        // one that produced (a live stream) never does.
+        let mut engine = eng(3);
+        let bound = engine.settings.stale_run_timeout_s;
+        add(&mut engine, "orphan", Class::Top, 900);
+        add(&mut engine, "live", Class::Normal, 900);
+        add(&mut engine, "fresh", Class::Normal, 900);
+        dispatch_turn(&mut engine, 0, "orphan", t);
+        dispatch_turn(&mut engine, 1, "live", t);
+        note_produced(&mut engine, "live");
+        dispatch_turn(&mut engine, 2, "fresh", at(t, bound - 1));
+        assert!(expire_stale_runs(&mut engine, at(t, bound - 1)).is_empty());
+        let stale = expire_stale_runs(&mut engine, at(t, bound));
+        assert_eq!(stale, vec![0], "only the silent orphan parks");
+        assert_eq!(engine.slots[0].state, LeaseState::Parked);
+        assert_eq!(engine.slots[0].resident.as_deref(), Some("orphan"));
+        assert_eq!(engine.slots[1].state, LeaseState::Active, "a produced stream is never touched");
+        assert_eq!(engine.slots[2].state, LeaseState::Active, "inside the window: untouched");
     }
 
     #[test]
