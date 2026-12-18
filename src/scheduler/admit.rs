@@ -445,9 +445,11 @@ fn holder_class(engine: &Engine, slot: &crate::scheduler::engine::Slot) -> Optio
         .map(|s| s.class)
 }
 
-/// Evict exactly `need` victims from `allowed`, lowest class then oldest
-/// state first. When fewer are evictable than needed, nothing is evicted —
-/// the contenders wait. `budget` caps how many this pass may spend.
+/// Evict exactly `need` victims from `allowed`, in the spec's victim order:
+/// lowest class first, within a class preferring one in a tool wait, then the
+/// smallest context, then the latest run start. When fewer are evictable than
+/// needed, nothing is evicted — the contenders wait. `budget` caps how many
+/// this pass may spend.
 fn select_and_evict(
     engine: &mut Engine,
     now: Instant,
@@ -461,7 +463,8 @@ fn select_and_evict(
     // A background victim exists only while the engine carries no other
     // traffic at all.
     let nonbg_present = has_nonbg_lease(engine);
-    let mut victims: Vec<(usize, Class, Instant)> = Vec::new();
+    // (slot, class, in tool wait, ctx tokens, last run start, state age)
+    let mut victims: Vec<(usize, Class, bool, u64, Instant, Instant)> = Vec::new();
     for sl in engine.slots.iter() {
         if sl.state == LeaseState::Free {
             continue;
@@ -484,13 +487,37 @@ fn select_and_evict(
                 continue;
             }
         }
-        victims.push((sl.index, class, sl.state_since.unwrap_or(now)));
+        let state_since = sl.state_since.unwrap_or(now);
+        let run_start = sl
+            .session
+            .as_ref()
+            .and_then(|id| engine.sessions.get(id))
+            .and_then(|s| s.run.as_ref())
+            .map(|r| r.started)
+            .unwrap_or(state_since);
+        victims.push((
+            sl.index,
+            class,
+            sl.state == LeaseState::Held,
+            sl.ctx_tokens,
+            run_start,
+            state_since,
+        ));
     }
     if victims.len() < need {
         return; // fewer evictable than needed: evict none, they wait
     }
-    victims.sort_by(|a, b| a.1.level().cmp(&b.1.level()).then(a.2.cmp(&b.2)));
-    for &(slot, _class, _) in victims.iter().take(need) {
+    // Spec "Victim order": lowest class; within a class prefer a tool wait,
+    // then the smallest context, then the latest run start.
+    victims.sort_by(|a, b| {
+        a.1.level()
+            .cmp(&b.1.level())
+            .then(b.2.cmp(&a.2))
+            .then(a.3.cmp(&b.3))
+            .then(b.4.cmp(&a.4))
+            .then(b.5.cmp(&a.5))
+    });
+    for &(slot, _class, _, _, _, _) in victims.iter().take(need) {
         if *budget == 0 {
             break;
         }
@@ -550,7 +577,7 @@ mod tests {
     use crate::scheduler::gate::PrefillGate;
     use crate::scheduler::policy::PriorityPolicy;
     use crate::scheduler::pass::{
-        default_stall, schedule, FairnessLedger, Gate, PassSink, Stall,
+        default_stall, schedule, AllowAll, FairnessLedger, Gate, PassSink, Stall,
     };
     use std::time::Duration;
 
@@ -1047,6 +1074,120 @@ mod tests {
         assert!(out.stalls.is_empty(), "the boosted run starts");
         assert_eq!(sink.dispatched, vec!["lo".to_string()]);
         assert_eq!(engine.sessions["lo"].class, Class::Low, "label unchanged");
+    }
+
+    #[test]
+    fn evict_victim_order() {
+        let t = t0();
+        // Spec "Victim order": lowest class first; within a class prefer the
+        // one in a tool wait, then the smallest context, then the latest run
+        // start. A single normal contender needs one victim per pass.
+        //
+        // Tool wait beats a smaller ACTIVE context.
+        let mut e = eng(2);
+        busy(&mut e, 1, Class::Low, t);
+        e.slots[0].ctx_tokens = 10;
+        add(&mut e, "held", Class::Low);
+        lease::dispatch_turn(&mut e, 1, "held", t);
+        lease::hold_for_tools(&mut e, 1, t, 300.0, 600.0);
+        e.slots[1].ctx_tokens = 900;
+        contender(&mut e, "n1", Class::Normal, t);
+        mark_evictions(&mut e, t);
+        assert_eq!(marked(&e), vec![1], "tool wait goes first even at 900 ctx");
+
+        // Two tool waits: the smaller context loses.
+        let mut e = eng(2);
+        for (i, id) in [(0, "big"), (1, "small")].iter() {
+            add(&mut e, id, Class::Low);
+            lease::dispatch_turn(&mut e, *i, id, t);
+            lease::hold_for_tools(&mut e, *i, t, 300.0, 600.0);
+        }
+        e.slots[0].ctx_tokens = 900;
+        e.slots[1].ctx_tokens = 100;
+        contender(&mut e, "n1", Class::Normal, t);
+        mark_evictions(&mut e, t);
+        assert_eq!(marked(&e), vec![1], "smallest context goes first");
+
+        // Equal state and ctx: the latest run start goes first.
+        let mut e = eng(2);
+        for (i, id) in [(0, "older"), (1, "newer")].iter() {
+            add(&mut e, id, Class::Low);
+            lease::dispatch_turn(&mut e, *i, id, t);
+        }
+        e.slots[0].state_since = Some(t);
+        e.slots[1].state_since = Some(at(t, 60));
+        contender(&mut e, "n1", Class::Normal, t);
+        mark_evictions(&mut e, t);
+        assert_eq!(marked(&e), vec![1], "latest run start goes first");
+    }
+
+    #[test]
+    fn evict_max_queue() {
+        let t = t0();
+        // "X-Max-Queue-Seconds 429 + skip": a low run start past its bound
+        // gets the give-up answer; a boosted one ignores the header (spec
+        // "Low boost when starved").
+        let mk = |arrived_offset: u64| {
+            let mut e = eng(1);
+            busy(&mut e, 1, Class::Normal, t);
+            add(&mut e, "lo", Class::Low);
+            let mut q = qreq("lo", at(t, arrived_offset));
+            q.max_queue_s = Some(Duration::from_secs(100));
+            e.queue.push_back(q);
+            e
+        };
+        #[derive(Default)]
+        struct Sink {
+            giveups: Vec<(String, u16)>,
+        }
+        impl PassSink for Sink {
+            fn dispatch(&mut self, _s: &str, _slot: usize) {}
+            fn stall(&mut self, _s: &str, _st: Stall) {}
+            fn give_up(&mut self, session: &str, status: u16, _n: Vec<(&'static str, String)>) {
+                self.giveups.push((session.to_string(), status));
+            }
+        }
+        // Not boosted: the pass at +110 has the 100 s max_queue_s elapsed
+        // but the 120 s boost has not fired.
+        let mut e = mk(0);
+        let mut sink = Sink::default();
+        let mut ledger = FairnessLedger::new();
+        schedule(&mut e, &mut ledger, &mut AllowAll, at(t, 110), &mut sink);
+        assert_eq!(
+            sink.giveups,
+            vec![("lo".to_string(), 429)],
+            "past max_queue_s the run is answered 429"
+        );
+        let mut e = mk(0);
+        let mut sink = Sink::default();
+        let mut ledger = FairnessLedger::new();
+        schedule(&mut e, &mut ledger, &mut AllowAll, at(t, 130), &mut sink);
+        assert!(sink.giveups.is_empty(), "a boosted run ignores X-Max-Queue-Seconds");
+        assert!(
+            e.queue.front().is_some_and(|q| q.boosted),
+            "the starved run start carries the boost"
+        );
+
+        // Boosted (pass at +130: past both the 100 s bound and the 120 s
+        // boost): the header is ignored while boosted.
+        // "Boosted run ranks as normal": a starved low run start outranks a
+        // normal run start that arrived later.
+        let mut e = eng(2);
+        busy(&mut e, 1, Class::Normal, t);
+        add(&mut e, "lo", Class::Low);
+        add(&mut e, "nn", Class::Normal);
+        let lo = qreq("lo", t);
+        let nn = qreq("nn", at(t, 5));
+        e.queue.push_back(nn);
+        e.queue.push_back(lo);
+        let mut sink = Sink::default();
+        let mut ledger = FairnessLedger::new();
+        let out = schedule(&mut e, &mut ledger, &mut AllowAll, at(t, 125), &mut sink);
+        assert_eq!(
+            out.dispatched.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
+            vec!["lo"],
+            "the boosted low run start ranks as normal and leads arrival"
+        );
     }
 
     #[test]

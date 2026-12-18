@@ -325,6 +325,10 @@ pub fn rank_key(
         .get(&req.session)
         .map(|s| s.class)
         .unwrap_or(Class::Normal);
+    // A starved `low` boosted at run start ranks one class higher (the level
+    // table's "boosted low 200"); the ledger still charges the unboosted
+    // group (spec "Fairness among lease-mode tenants").
+    let class = crate::scheduler::admit::boosted_class(class, req.boosted);
     let half = engine.settings.fair_half_life_s as f64;
     let usage = (ledger.share(&req.tenant, &req.fairness_group, now, half) * 1_000_000.0)
         .clamp(0.0, u64::MAX as f64) as u64;
@@ -434,7 +438,17 @@ pub fn schedule(
     //    take a slot the pricier one may not.
     let mut keyed: Vec<(u8, bool, bool, bool, u64, Instant, QueuedRequest)> = rest
         .drain(..)
-        .map(|req| {
+        .map(|mut req| {
+            // The starvation boost is decided before ranking: a starved run
+            // start ranks as its boosted class (spec "Low boost when starved").
+            let class = engine
+                .sessions
+                .get(&req.session)
+                .map(|s| s.class)
+                .unwrap_or(Class::Normal);
+            if req.run_start && class.is_yielding() {
+                apply_starvation_boost(engine, &mut req, class, now);
+            }
             let (a, b, c, d, e, f) = rank_key(ledger, engine, &req, now);
             (a, b, c, d, e, f, req)
         })
@@ -524,9 +538,11 @@ pub fn schedule(
     engine.queue.extend(victims);
     // 7. Give-up answers (harness.rs, slice 8 for the queue hold): 429 +
     //    Retry-After and give-up error events. A `top` run answers 429 when its
-    //    own run-duration bound elapsed (`top::run_bound_expired`).
+    //    own run-duration bound elapsed (`top::run_bound_expired`). A boosted
+    //    run IGNORES `X-Max-Queue-Seconds` (spec "Low boost when starved").
     for req in engine.queue.iter() {
         if let Some(bound) = req.max_queue_s
+            .filter(|_| !req.boosted)
             && now.saturating_duration_since(req.arrived_at) >= bound
         {
             sink.give_up(
