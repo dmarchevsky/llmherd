@@ -15,7 +15,7 @@
 //! * `top` — top slot taking, turn-boundary throttling, park reservation.
 //! * `admit` — low/background admission, KV margins, eviction, starvation
 //!   boost.
-//! * `predict` — tool-wait history, medians, Lindy growth.
+//! * [`predict`] — tool-wait history, medians, Lindy growth.
 //! * `gate` — the prefill gate (one long prefill per engine at a time).
 //! * `policy` — `PriorityPolicy` trait + default, five classes, lease-seconds
 //!   fairness.
@@ -32,6 +32,7 @@
 pub mod config;
 pub mod engine;
 pub mod lease;
+pub mod predict;
 pub mod pass;
 pub mod telemetry;
 pub mod warm;
