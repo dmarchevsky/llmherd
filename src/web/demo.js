@@ -766,7 +766,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
       attention: true, attention_note: 'the agent ran the failing suite twice, then changed the test to match the bug' },
     { id: '19a4d-1', conv_key: 'codex-laptop#a3f19c', user: 'codex-laptop', label: 'dispatcher refactor', rid_from: 900, rid_to: 905, turns: 4,
       prompt_id: null, prompt_name: 'Tool use audit (edited)', prompt_text: 'Judge only the bash calls.', custom: true, model: 'Qwen3.8-27B', status: 'running',
-      backend: 'gpu-box.lan:11434', created_ms: now - 400_000, started_ms: now - 95_000, input_chars: 48_210, truncated: false, attempts: 1 },
+      backend: '192.168.6.11:8731', created_ms: now - 400_000, started_ms: now - 95_000, input_chars: 48_210, truncated: false, attempts: 1 },
     { id: '19a4e-2', conv_key: 'n8n-agents#b7c2d9', user: 'n8n-agents', label: null, rid_from: 930, rid_to: 931, turns: 2,
       prompt_id: 'default', prompt_name: 'Default review', prompt_text: REVIEW_PROMPT, custom: false, model: 'Qwen3.8-27B', status: 'queued',
       wait_reason: 'waiting for 2:13 more of quiet', created_ms: now - 120_000, attempts: 0 },
