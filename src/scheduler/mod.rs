@@ -34,6 +34,7 @@ pub mod config;
 pub mod engine;
 pub mod gate;
 pub mod harness;
+pub mod registry;
 pub mod lease;
 pub mod policy;
 pub mod predict;

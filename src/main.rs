@@ -363,6 +363,10 @@ async fn main() {
     }
     // `kind:` per backend, in list order (pinned before the first probe).
     let backend_kinds: Vec<Option<String>> = backend_list.iter().map(|b| b.kind.clone()).collect();
+    let sched_modes: Vec<(String, config::SchedulerMode)> = backend_list
+        .iter()
+        .filter_map(|b| b.scheduler.map(|m| (settings::normalize_url(&b.url), m)))
+        .collect();
     let backends: Vec<(String, Option<String>)> = backend_list
         .iter()
         .map(|b| (settings::normalize_url(&b.url), b.token.clone()))
@@ -435,6 +439,23 @@ async fn main() {
         log_content_limit,
         max_queued_bytes,
     ));
+
+    // The lease scheduler: on when the config carries scheduler settings;
+    // each backend's `scheduler:` pin rides on its BackendStatus, and the
+    // health round resolves the rest (auto = lease once slots show up).
+    {
+        let mut bs = state.backends.lock_or_recover();
+        for (url, mode) in &sched_modes {
+            if let Some(b) = bs.iter_mut().find(|b| b.url == *url) {
+                b.scheduler_mode = Some(*mode);
+            }
+        }
+    }
+    if let Some(sched) = file_cfg.settings.scheduler.clone() {
+        state.scheduler.set_settings(sched);
+        state.scheduler.set_enabled(true);
+        info!("Lease scheduler enabled (scheduler settings present)");
+    }
 
     for note in &legacy_notes {
         info!("{note}");

@@ -1849,6 +1849,7 @@ mod tests {
             forced_api: BackendApiType::EMPTY,
             declared_models: Vec::new(),
             detected_slots: None,
+            scheduler_mode: None,
             kv_free_pct: None,
             name: None,
             disabled: false,

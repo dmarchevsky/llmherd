@@ -753,6 +753,10 @@ pub struct BackendStatus {
     pub declared_models: Vec<String>,
     /// Parallel request slots the server reports (see `BackendProbe::slots`).
     pub detected_slots: Option<u32>,
+    /// Which scheduler this backend's appconf entry asks for
+    /// (`backends[].scheduler`); `None` is `auto`: lease once the slot probe
+    /// reports slots, fair otherwise (see `resolve_scheduler`).
+    pub scheduler_mode: Option<crate::config::SchedulerMode>,
     /// Percent of the KV cache free (0–100), when the server reports it (see
     /// `BackendProbe::kv_free_pct`). Sizes the free capacity on the Overview.
     pub kv_free_pct: Option<u8>,
@@ -794,6 +798,7 @@ impl BackendStatus {
             forced_api: ApiSet::EMPTY,
             declared_models,
             detected_slots: None,
+            scheduler_mode: None,
             kv_free_pct: None,
             name: None,
             disabled: false,
@@ -944,6 +949,10 @@ pub struct AppState {
     /// Conversation reviews: their queue, prompt library and worker switches
     /// (see [`crate::review`]).
     pub review: crate::review::Review,
+    /// The lease scheduler registry (see [`crate::scheduler::registry`]):
+    /// one runtime per lease-mode engine, keyed by url. Off until the config
+    /// carries scheduler settings; the fair path ignores it entirely.
+    pub scheduler: Arc<crate::scheduler::registry::SchedulerRegistry>,
 }
 
 /// One line of the Logs panel: a request entering ("IN") or leaving
@@ -2570,6 +2579,7 @@ impl AppState {
             config: Mutex::new(crate::settings::Layers::default()),
             audit: crate::audit::Audit::new(),
             review: crate::review::Review::new(),
+            scheduler: Arc::new(crate::scheduler::registry::SchedulerRegistry::new()),
             queued_bytes: std::sync::atomic::AtomicU64::new(0),
             tenants: Mutex::new(crate::tenants::TenantStore::in_memory()),
             model_policy: Mutex::new(crate::model_policy::ModelPolicyStore::in_memory()),
@@ -3600,6 +3610,44 @@ type Selection = (
     bool,
 );
 
+/// Resolve each online backend's scheduler mode from the fresh slot probe
+/// and spawn the per-engine scheduler loops for engines that just entered
+/// lease mode (design D2/D3). Called from the health loop after every round.
+pub async fn scheduler_sync_round(state: &Arc<AppState>) {
+    type Row = (String, Option<crate::config::SchedulerMode>, Option<u32>, Option<String>);
+    let snapshot: Vec<Row> = {
+        let bs = state.backends.lock_or_recover();
+        bs.iter()
+            .filter(|b| b.is_online && !b.disabled)
+            .map(|b| (b.url.clone(), b.scheduler_mode, b.detected_slots, b.token.clone()))
+            .collect()
+    };
+    for (url, mode, slots, token) in snapshot {
+        state.scheduler.sync_backend(&url, mode, slots);
+        if state.scheduler.claim_timer(&url) {
+            let st = state.clone();
+            tokio::spawn(async move { run_engine_scheduler(st, url, token).await });
+        }
+    }
+}
+
+/// One lease-mode engine's loop: poll telemetry at its cadence, run a pass,
+/// and park until the nearest lease/grace expiry or the next proxy event
+/// (`kicked`). Retires when the engine leaves lease mode or disappears.
+async fn run_engine_scheduler(state: Arc<AppState>, url: String, token: Option<String>) {
+    let client = state.client.clone();
+    // The loop retires when the engine leaves lease mode (runtime gone).
+    while let Some(rt) = state.scheduler.get(&url) {
+        rt.poll_telemetry(&client, token.as_deref()).await;
+        rt.run_pass(std::time::Instant::now());
+        let wake = rt.wake_after();
+        tokio::select! {
+            _ = rt.kicked.notified() => {}
+            _ = tokio::time::sleep(wake) => {}
+        }
+    }
+}
+
 pub async fn run_worker(state: Arc<AppState>) {
     let client = state.client.clone();
     let mut current_idx = 0;
@@ -3621,6 +3669,9 @@ pub async fn run_worker(state: Arc<AppState>) {
                 crate::control::PROBE_TIMEOUT,
             )
             .await;
+            // Lease scheduler: the fresh slot probe resolves each backend's
+            // mode, and engines that just entered lease mode get their loop.
+            scheduler_sync_round(&health_state).await;
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         }
     });
@@ -5970,6 +6021,7 @@ mod tests {
             forced_api: BackendApiType::EMPTY,
             declared_models: Vec::new(),
             detected_slots: None,
+            scheduler_mode: None,
             kv_free_pct: None,
             name: None,
             disabled: false,
