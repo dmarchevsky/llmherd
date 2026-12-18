@@ -26,6 +26,7 @@ use crate::scheduler::lease;
 use crate::scheduler::pass::{
     schedule, FairnessLedger, PassHooks, PassOutcome, PassSink, QueuedRequest, Stall, StallReason,
 };
+use crate::scheduler::predict::{self, ToolWaitHistory, WaitEnd};
 use crate::scheduler::telemetry::{EngineTelemetry, SEED_PREFILL_TOK_S};
 use crate::scheduler::top::TopControl;
 
@@ -48,6 +49,16 @@ pub struct SchedulerState {
     pub top: TopControl,
     /// Queue-place memory for retried skips (`Retry-After` + grace).
     pub places: PlaceBook,
+    /// The queue arrival a skip remembers, so a claimed retry keeps its
+    /// place: `(session, run identity) → arrived_at`.
+    pub skip_positions: HashMap<(String, String), Instant>,
+    /// Completed tool waits per session and tool (the prediction's memory).
+    pub waits: ToolWaitHistory,
+    /// The open tool wait of a session: the tool names from the response
+    /// that started the wait, its bound, and when it started. Cleared when
+    /// the answering request completes (`note_wait_end`) — the only path
+    /// that records a `Completed` sample.
+    pub wait_pending: HashMap<SessionId, (Vec<String>, f64, Instant)>,
     /// The one stall each queued request carries after the latest pass.
     pub stalls: HashMap<SessionId, StallEntry>,
 }
@@ -60,6 +71,9 @@ impl SchedulerState {
             gate: PrefillGate::new(),
             top: TopControl::new(),
             places: PlaceBook::new(Duration::from_secs(settings.retry_place_grace_s)),
+            skip_positions: HashMap::new(),
+            waits: ToolWaitHistory::new(),
+            wait_pending: HashMap::new(),
             stalls: HashMap::new(),
         }
     }
@@ -237,6 +251,7 @@ impl EngineRuntime {
 
 /// One lease-mode request to admit for a pass: what the dispatcher knows
 /// about it when its backend runs in lease mode.
+#[derive(Clone, Debug)]
 pub struct GrantReq<'a> {
     /// Scheduler session identity (the proxy's session tag).
     pub session: &'a str,
@@ -250,6 +265,13 @@ pub struct GrantReq<'a> {
     pub uncached_tokens: u64,
     /// `X-Max-Queue-Seconds` bound for a yielding run start.
     pub max_queue_s: Option<Duration>,
+    /// The run identity a skipped retry claims its place with (see
+    /// [`PlaceBook`]); empty means no place memory for this request.
+    pub run_id: &'a str,
+    /// The `X-Fairness-Group` claim (empty = the default group).
+    pub fairness_group: &'a str,
+    /// `X-No-Kv-Guard`: this pass skips the KV headroom rule for the request.
+    pub no_kv_guard: bool,
 }
 
 /// The scheduler registry: lease-mode engines keyed by url, owned by
@@ -376,19 +398,41 @@ impl SchedulerRegistry {
         let view = rt.view.lock_or_recover().clone();
         let granted = {
             let st = &mut *rt.state.lock_or_recover();
+            let mut view = view;
+            view.no_kv_guard = req.no_kv_guard;
             st.engine.session_mut(session, req.class);
-            let session = &session.to_string();
+            let sid = session.to_string();
+            {
+                let sess = st.engine.sessions.get_mut(&sid).expect("session exists");
+                sess.tenant = sid.clone();
+                if !req.fairness_group.is_empty() {
+                    sess.fairness_group = req.fairness_group.to_string();
+                }
+            }
+            // A retry inside `Retry-After` + grace keeps its queue place:
+            // the claimed place hands back the arrival the skip remembered.
+            let arrived = if !req.run_id.is_empty() && st.places.claim(session, req.run_id, now) {
+                st.skip_positions
+                    .remove(&(sid.clone(), req.run_id.to_string()))
+                    .unwrap_or(now)
+            } else {
+                now
+            };
             st.engine
                 .sessions
-                .get_mut(session)
+                .get_mut(&sid)
                 .expect("session exists")
                 .note_request(now, 0.0, req.warm);
-            if !st.engine.queue.iter().any(|q| &q.session == session) {
+            if !st.engine.queue.iter().any(|q| q.session == sid) {
                 st.engine.queue.push_back(QueuedRequest {
-                    session: session.to_string(),
-                    tenant: session.to_string(),
-                    fairness_group: "default".to_string(),
-                    arrived_at: now,
+                    session: sid.clone(),
+                    tenant: sid.clone(),
+                    fairness_group: if req.fairness_group.is_empty() {
+                        "default".to_string()
+                    } else {
+                        req.fairness_group.to_string()
+                    },
+                    arrived_at: arrived,
                     mid_run: !req.run_start,
                     run_start: req.run_start,
                     warm: req.warm,
@@ -409,6 +453,10 @@ impl SchedulerRegistry {
 
     /// Response-complete event from the stream pump: tool calls hold the slot
     /// across the tool wait, none end the run. The pass runs right after.
+    /// `tool_timeout_s` is the producing request's effective tool timeout
+    /// (header or default); the prediction falls back to `default_short_s`
+    /// with no tool history. Kept for the plain event shape — the dispatcher
+    /// drives [`Self::note_turn_end_pred`] with the real header and names.
     pub fn note_turn_end(
         &self,
         url: &str,
@@ -417,6 +465,31 @@ impl SchedulerRegistry {
         ctx_tokens: u64,
         tool_timeout_s: u64,
     ) {
+        self.note_turn_end_pred(
+            url,
+            session,
+            had_tool_calls,
+            ctx_tokens,
+            Some(&tool_timeout_s.to_string()),
+            &[],
+        );
+    }
+
+    /// The full turn-end event (task 2.5): first close any open tool wait
+    /// (a `Completed` sample enters the history), then hold with the REAL
+    /// prediction ([`predict::hold_with_prediction`]: `X-Tool-Timeout` and
+    /// the per-tool medians, no timeout/2 placeholder) or park on run end,
+    /// then apply the turn-boundary marks (evict / preempt / reclaim) — a
+    /// marked lease is released only now, never mid-generation — and pass.
+    pub fn note_turn_end_pred(
+        &self,
+        url: &str,
+        session: &str,
+        had_tool_calls: bool,
+        ctx_tokens: u64,
+        tool_timeout_header: Option<&str>,
+        tools: &[&str],
+    ) {
         let Some(rt) = self.get(url) else {
             return;
         };
@@ -424,6 +497,18 @@ impl SchedulerRegistry {
         let view = rt.view.lock_or_recover().clone();
         {
             let st = &mut *rt.state.lock_or_recover();
+            // The answering request completed: its tool wait is over, and it
+            // was long enough to sample (a Completed end only).
+            if let Some((wait_tools, timeout_s, started)) = st.wait_pending.remove(session) {
+                let names: Vec<&str> = wait_tools.iter().map(String::as_str).collect();
+                st.waits.note_wait_end(
+                    session,
+                    &names,
+                    timeout_s,
+                    now.saturating_duration_since(started).as_secs_f64(),
+                    WaitEnd::Completed,
+                );
+            }
             if let Some(s) = st.engine.sessions.get_mut(session) {
                 s.note_response(now, had_tool_calls, ctx_tokens);
             }
@@ -435,20 +520,138 @@ impl SchedulerRegistry {
                 .map(|sl| sl.index)
             {
                 if had_tool_calls {
-                    lease::hold_for_tools(
+                    let plan = predict::hold_with_prediction(
                         &mut st.engine,
+                        &st.waits,
                         slot,
+                        session,
+                        tools,
+                        tool_timeout_header,
                         now,
-                        tool_timeout_s as f64 / 2.0,
-                        tool_timeout_s as f64,
+                    );
+                    st.wait_pending.insert(
+                        session.to_string(),
+                        (tools.iter().map(|t| t.to_string()).collect(), plan.timeout_s as f64, now),
                     );
                 } else {
                     lease::end_run(&mut st.engine, slot, now);
                 }
+                // Turn-boundary discipline: marks set while the turn ran take
+                // effect now (evict/preempt release the lease; a reclaim
+                // hands the slot back to its lender).
+                lease::apply_turn_marks(&mut st.engine, slot, now);
             }
             run_pass_state(st, &view, now, &mut SinkRun::default());
         }
         rt.kicked.notify_waiters();
+    }
+
+    /// The first token arrived: the prefill gate's busy holder is done
+    /// (gate rule: one prefill at a time). Safe to call for any session.
+    pub fn note_prefill_done(&self, url: &str, session: &str) {
+        let Some(rt) = self.get(url) else {
+            return;
+        };
+        rt.state.lock_or_recover().gate.note_prefill_done(session);
+    }
+
+    /// The client disconnected: the lease frees (resident KV kept), a queued
+    /// request leaves the queue, and an open tool wait is NOT recorded — a
+    /// disconnect measures the harness dying, not the tool.
+    pub fn note_disconnect(&self, url: &str, session: &str) {
+        let Some(rt) = self.get(url) else {
+            return;
+        };
+        let now = Instant::now();
+        let view = rt.view.lock_or_recover().clone();
+        {
+            let st = &mut *rt.state.lock_or_recover();
+            if let Some((wait_tools, timeout_s, started)) = st.wait_pending.remove(session) {
+                let names: Vec<&str> = wait_tools.iter().map(String::as_str).collect();
+                st.waits.note_wait_end(
+                    session,
+                    &names,
+                    timeout_s,
+                    now.saturating_duration_since(started).as_secs_f64(),
+                    WaitEnd::Disconnect,
+                );
+            }
+            let _ = lease::disconnect(&mut st.engine, session, now);
+            if let Some(s) = st.engine.sessions.get_mut(session) {
+                s.note_disconnect(now);
+            }
+            st.engine.queue.retain(|q| q.session != session);
+            st.stalls.remove(session);
+            run_pass_state(st, &view, now, &mut SinkRun::default());
+        }
+        rt.kicked.notify_waiters();
+    }
+
+    /// A queued request was answered `429` (its `X-Max-Queue-Seconds` or the
+    /// harness hold ended): remember its place for a retry inside
+    /// `Retry-After` + grace and take it out of the queue — the harness's
+    /// retry re-enters through [`Self::grant`] with the same run identity.
+    pub fn note_skip(
+        &self,
+        url: &str,
+        session: &str,
+        run_id: &str,
+        retry_after: Duration,
+        stall_code: &str,
+    ) {
+        let Some(rt) = self.get(url) else {
+            return;
+        };
+        let now = Instant::now();
+        {
+            let st = &mut *rt.state.lock_or_recover();
+            let arrived = st
+                .engine
+                .queue
+                .iter()
+                .find(|q| q.session == session)
+                .map(|q| q.arrived_at)
+                .unwrap_or(now);
+            st.engine.queue.retain(|q| q.session != session);
+            st.stalls.remove(session);
+            if !run_id.is_empty() {
+                st.places.note_skipped(session, run_id, now, retry_after);
+                st.skip_positions
+                    .insert((session.to_string(), run_id.to_string()), arrived);
+            }
+            st.places.prune(now);
+            let _ = stall_code;
+        }
+        rt.kicked.notify_waiters();
+    }
+
+    /// Whether a queued request is past its `X-Max-Queue-Seconds` and not
+    /// boosted — the dispatcher's cue to answer it (harness give-up rule;
+    /// the pass only reports the intent, the dispatcher delivers the answer).
+    pub fn give_up_ready(&self, url: &str, session: &str) -> bool {
+        self.get(url).is_some_and(|rt| {
+            let st = rt.state.lock_or_recover();
+            let now = Instant::now();
+            st.engine.queue.iter().any(|q| {
+                q.session == session
+                    && !q.boosted
+                    && q.max_queue_s
+                        .is_some_and(|b| now.saturating_duration_since(q.arrived_at) >= b)
+            })
+        })
+    }
+
+    /// The session's scheduler state before this request (run-start
+    /// detection input); `None` for a session the engine has not seen.
+    pub fn prev_state(&self, url: &str, session: &str) -> Option<crate::scheduler::engine::SessionState> {
+        self.get(url).and_then(|rt| {
+            rt.state
+                .lock_or_recover()
+                .engine
+                .sessions
+                .get(session)
+                .map(|s| s.state)
+        })
     }
 
     /// The stall map snapshot for the dashboard: session → (code, numbers).
@@ -501,7 +704,7 @@ impl SchedulerRegistry {
 mod tests {
     use super::*;
     use crate::config::SchedulerMode;
-    use crate::scheduler::engine::Class;
+    use crate::scheduler::engine::{Class, LeaseState};
 
     fn reg() -> SchedulerRegistry {
         let r = SchedulerRegistry::new();
@@ -520,7 +723,7 @@ mod tests {
             SchedulerKind::Fair
         );
         assert!(!r.has("http://fair"));
-        assert_eq!(r.grant("http://fair", &GrantReq { session: "s1", class: Class::Normal, run_start: true, warm: false, uncached_tokens: 0, max_queue_s: None }), None);
+        assert_eq!(r.grant("http://fair", &GrantReq { session: "s1", class: Class::Normal, run_start: true, warm: false, uncached_tokens: 0, max_queue_s: None, run_id: "", fairness_group: "", no_kv_guard: false }), None);
         assert!(r.urls().is_empty());
         // With the registry off entirely (no scheduler settings in the
         // config), even a slot-reporting engine reads Fair.
@@ -541,24 +744,98 @@ mod tests {
             SchedulerKind::Lease
         );
         assert!(r.has("http://e"));
-        assert_eq!(r.grant("http://e", &GrantReq { session: "a", class: Class::Normal, run_start: true, warm: false, uncached_tokens: 0, max_queue_s: None }), Some(true));
+        assert_eq!(r.grant("http://e", &GrantReq { session: "a", class: Class::Normal, run_start: true, warm: false, uncached_tokens: 0, max_queue_s: None, run_id: "", fairness_group: "", no_kv_guard: false }), Some(true));
         // a's turn is ACTIVE; b queues with a stall, no slot.
-        assert_eq!(r.grant("http://e", &GrantReq { session: "b", class: Class::Normal, run_start: true, warm: false, uncached_tokens: 0, max_queue_s: None }), Some(false));
+        assert_eq!(r.grant("http://e", &GrantReq { session: "b", class: Class::Normal, run_start: true, warm: false, uncached_tokens: 0, max_queue_s: None, run_id: "", fairness_group: "", no_kv_guard: false }), Some(false));
         let stalls = r.stalls("http://e");
         assert!(stalls.iter().any(|(s, _, _)| s == "b"), "b carries its stall");
         // a finishes its turn with tool calls: the slot HELDS; b still waits
         // (a tool wait keeps the lease), a's follow-up is granted directly.
         r.note_turn_end("http://e", "a", true, 600_000, 30);
-        assert_eq!(r.grant("http://e", &GrantReq { session: "b", class: Class::Normal, run_start: false, warm: false, uncached_tokens: 0, max_queue_s: None }), Some(false));
-        assert_eq!(r.grant("http://e", &GrantReq { session: "a", class: Class::Normal, run_start: false, warm: true, uncached_tokens: 0, max_queue_s: None }), Some(true));
+        assert_eq!(r.grant("http://e", &GrantReq { session: "b", class: Class::Normal, run_start: false, warm: false, uncached_tokens: 0, max_queue_s: None, run_id: "", fairness_group: "", no_kv_guard: false }), Some(false));
+        assert_eq!(r.grant("http://e", &GrantReq { session: "a", class: Class::Normal, run_start: false, warm: true, uncached_tokens: 0, max_queue_s: None, run_id: "", fairness_group: "", no_kv_guard: false }), Some(true));
         // a ends its run clean: the lease parks; the parked holder takes it
         // back within grace, and b waits for the park grace to pass.
         r.note_turn_end("http://e", "a", false, 1200, 600);
-        assert_eq!(r.grant("http://e", &GrantReq { session: "a", class: Class::Normal, run_start: true, warm: true, uncached_tokens: 0, max_queue_s: None }), Some(true), "parked holder");
-        assert_eq!(r.grant("http://e", &GrantReq { session: "b", class: Class::Normal, run_start: false, warm: false, uncached_tokens: 0, max_queue_s: None }), Some(false), "park grace");
+        assert_eq!(r.grant("http://e", &GrantReq { session: "a", class: Class::Normal, run_start: true, warm: true, uncached_tokens: 0, max_queue_s: None, run_id: "", fairness_group: "", no_kv_guard: false }), Some(true), "parked holder");
+        assert_eq!(r.grant("http://e", &GrantReq { session: "b", class: Class::Normal, run_start: false, warm: false, uncached_tokens: 0, max_queue_s: None, run_id: "", fairness_group: "", no_kv_guard: false }), Some(false), "park grace");
         // The timer wake is a real duration, and tick runs every engine.
         let rt = r.get("http://e").unwrap();
         assert!(rt.wake_after() <= Duration::from_secs(5));
         assert!(r.tick().is_some() || r.urls().is_empty());
+    }
+
+    #[test]
+    fn drive() {
+        // The drive-path seams task 2.5 wires into the dispatcher: skip
+        // place memory, the real tool-wait prediction, the prefill note and
+        // the disconnect that frees the lease but keeps the resident KV.
+        let r = reg();
+        assert_eq!(
+            r.sync_backend("http://e", Some(SchedulerMode::Lease), Some(1)),
+            SchedulerKind::Lease
+        );
+        fn g(s: &str, run_start: bool, mq: Option<Duration>) -> GrantReq<'_> {
+            GrantReq {
+                session: s,
+                class: Class::Low,
+                run_start,
+                warm: false,
+                uncached_tokens: 50,
+                max_queue_s: mq,
+                run_id: "r1",
+                fairness_group: "team",
+                no_kv_guard: true,
+            }
+        }
+        assert_eq!(r.grant("http://e", &g("a", true, None)), Some(true));
+        r.note_prefill_done("http://e", "a");
+        // Real prediction: no history, `X-Tool-Timeout: 300` → T_pred is the
+        // short default, the hard deadline the full timeout plus grace.
+        r.note_turn_end_pred("http://e", "a", true, 1200, Some("300"), &["grep"]);
+        {
+            let rt = r.get("http://e").unwrap();
+            let st = rt.state.lock_or_recover();
+            let slot = &st.engine.slots[0];
+            assert_eq!(slot.state, LeaseState::Held);
+            let ret = slot
+                .expected_return
+                .unwrap()
+                .saturating_duration_since(Instant::now());
+            assert!(
+                ret <= Duration::from_secs(6),
+                "T_pred = min(300, default_short): {ret:?}"
+            );
+            assert!(slot.hard_deadline.unwrap() > Instant::now() + Duration::from_secs(300));
+        }
+        // A low run start with X-Max-Queue-Seconds: still queued, not yet
+        // due; a skip answers it and remembers its place for the retry.
+        assert_eq!(
+            r.grant("http://e", &g("b", true, Some(Duration::from_secs(60)))),
+            Some(false)
+        );
+        assert!(!r.give_up_ready("http://e", "b"), "inside the bound");
+        r.note_skip("http://e", "b", "r1", Duration::from_secs(30), "no_slot");
+        {
+            let rt = r.get("http://e").unwrap();
+            let mut st = rt.state.lock_or_recover();
+            assert!(
+                st.engine.queue.iter().all(|q| q.session != "b"),
+                "the skip takes it out of the queue"
+            );
+            assert!(
+                st.places.claim("b", "r1", Instant::now()),
+                "a retry inside Retry-After + grace claims its place"
+            );
+        }
+        // Disconnect: the lease frees, the resident session still marks the
+        // warm KV (until another session leases the slot).
+        r.note_disconnect("http://e", "a");
+        {
+            let rt = r.get("http://e").unwrap();
+            let st = rt.state.lock_or_recover();
+            assert_eq!(st.engine.slots[0].state, LeaseState::Free);
+            assert_eq!(st.engine.slots[0].resident.as_deref(), Some("a"));
+        }
     }
 }
