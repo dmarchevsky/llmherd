@@ -86,7 +86,7 @@ class Poller(threading.Thread):
     def __init__(self, proxy):
         super().__init__()
         self.proxy = proxy
-        self.stop_at = None
+        self.stop_at: float | None = None
         self.states = {}          # slot -> highest state count seen
         self.stall_codes = {}     # code -> times seen
         self.held_seen = 0
@@ -214,12 +214,40 @@ def main():
     results.append(("low-slow", 1, low_late))
 
     print(f"traffic done after {time.time()-t0:.1f}s", flush=True)
+
+    # Deterministic displacement: four tool-wait fillers park the engine in
+    # HELD, then a `top` request must take a slot — parking one HELD lease is
+    # a preemption, so the displacement counter must move every single run.
+    fill = []
+    fts = [threading.Thread(target=agent, args=(proxy, fill, f"fill-{i}", 2),
+                            kwargs=dict(tool_turns=1, tool_wait=6.0, tool_timeout=300,
+                                        prompt_tok=600, growth=100))
+           for i in range(4)]
+    for t in fts:
+        t.start()
+    held = 0
+    for _ in range(40):
+        held = sum(1 for s in proxy.backend().get("slots") or []
+                   if s.get("state") == "HELD")
+        if held >= 4:
+            break
+        time.sleep(0.25)
+    rep.check("the engine was full of tool waits before the top", held >= 4,
+              f"HELD={held}")
+    top_take = proxy.chat("top-park", "halogen-mock", priority="top", key=KEY,
+                          timeout=45, mock={"Prefill-Tok": 300, "Decode-Tok": 70})
+    rep.check("the top request took a slot from the full engine", top_take.code == 200,
+              f"top answered {top_take.code} in {top_take.secs:.1f}s")
+    for t in fts:
+        t.join()
+    results += fill
+
     poller.stop_at = time.time() + 0.5
     poller.join(timeout=10)
 
     # Every lease must be back: after the traffic, the engine drains to FREE or
     # PARKED within the park grace.
-    drained = False
+    states, drained = [], False
     for _ in range(40):
         states = [s.get("state") for s in (proxy.backend().get("slots") or [])]
         if states and all(s in ("FREE", "PARKED") for s in states):
@@ -267,7 +295,9 @@ def main():
     rep.check("waste_1m stayed under the engine's own capacity",
               waste_secs_1m <= 60.0 * SLOTS,
               f"waste_seconds 1m={waste_secs_1m:.1f} GPU-s <= {60 * SLOTS}")
-    rep.check("waste share is a sane fraction", 0.0 <= waste_1m <= 1.0, f"waste_1m={waste_1m:.3f}")
+    rep.check("waste was collected (evictions left re-prefill to count)",
+              waste_1m > 0.0 or waste_secs_1m > 0.0,
+              f"waste_1m={waste_1m:.3f} waste_seconds_1m={waste_secs_1m:.1f}")
     rep.check("every lease came back (no leak after the hour)", drained,
               f"states={states}")
 
