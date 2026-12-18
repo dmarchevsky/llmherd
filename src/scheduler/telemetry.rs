@@ -653,7 +653,10 @@ impl EngineTelemetry {
             cache_unreachable: false,
             last_good_at: None,
             rates: EngineRates::new(),
-            poll_s: settings.telemetry_poll_s,
+            poll_s: match settings.telemetry_poll_s {
+                0 => DEFAULT_POLL_S,
+                n => n,
+            },
             last_poll: None,
         }
     }

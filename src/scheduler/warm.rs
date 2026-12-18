@@ -205,6 +205,20 @@ pub fn warm_from_hits(hit_tokens: u64, prompt_tokens: u64) -> WarmGuess {
     }
 }
 
+/// Fallback warmth from timing alone: how much of the prompt the engine had to
+/// prefill, read off the measured time to first token and the engine's
+/// prefill rate. What it did not prefill was already in cache.
+///
+/// Chunked prefills make the first token arrive after the whole prompt was
+/// read, so this over-estimates warmth at the margins; that is why the halogen
+/// counters are preferred whenever an engine has them.
+pub fn warm_from_timing(prompt_tokens: u64, first_token_s: f64, prefill_rate: f64) -> WarmGuess {
+    let per_token = 1.0 / prefill_rate.max(1.0);
+    let prefilled = (first_token_s / per_token).round().max(0.0) as u64;
+    let hit_tokens = prompt_tokens.saturating_sub(prefilled);
+    warm_from_hits(hit_tokens, prompt_tokens)
+}
+
 /// Fallback slot count: the configured value, else one.
 pub fn fallback_slots(configured: Option<u32>) -> usize {
     configured.filter(|n| *n > 0).map_or(1, |n| n as usize)
@@ -403,18 +417,14 @@ impl Fallback {
 }
 
 impl WarmEstimate for Fallback {
-    /// Fallback warmth: timing evidence only — the engine told us nothing about
-    /// its cache.
+    /// Fallback warmth: conditions 1 and 2 only. The engine told us nothing
+    /// about its cache, so the halogen cross-check is skipped along with the
+    /// KV rules, and warmth rests on the timing evidence the caller measured.
     fn estimate(&self, ev: &WarmEvidence) -> WarmGuess {
-        match ev.evicted {
-            // No halogen counters: conditions 1 and 2 only, which is exactly
-            // what the caller can measure; the evicted cross-check is skipped.
-            None => warm_all_hold(ev),
-            Some(_) => WarmGuess {
-                warmth: Warmth::Cold,
-                failed: Some("no_halogen"),
-            },
-        }
+        warm_all_hold(&WarmEvidence {
+            evicted: None,
+            ..*ev
+        })
     }
 }
 
@@ -631,6 +641,18 @@ mod tests {
 
         // Warmth from timing evidence alone: a prompt mostly served from cache
         // (fast first token / a big measured hit) is warm.
+        // The same belief from the clock: 1k of a 21k prompt prefilled at
+        // 1000 tok/s is 1 s to first token; a full prefill is 21 s.
+        assert_eq!(
+            warm_from_timing(21_000, 1.0, 1000.0).warmth,
+            Warmth::Warm,
+            "first token far sooner than the prompt needs: cache served it"
+        );
+        assert_eq!(
+            warm_from_timing(21_000, 21.0, 1000.0).warmth,
+            Warmth::Cold,
+            "the whole prompt had to be prefilled"
+        );
         assert_eq!(warm_from_hits(20_000, 21_000).warmth, Warmth::Warm);
         assert_eq!(warm_from_hits(1_000, 21_000).warmth, Warmth::Cold);
         assert_eq!(warm_from_hits(0, 0).failed, Some("no_prompt"));
@@ -648,17 +670,17 @@ mod tests {
             Fallback::new(None).estimate(&ev(true, 5, 3, None)).failed,
             Some("capacity")
         );
-        // A scheduler that still hands a fallback estimator halogen counters is
-        // told so rather than guessing.
+        // Halogen evidence is ignored: an uninstrumented engine never produces
+        // any, so the cross-check must not turn it cold.
         assert_eq!(
             fb.estimate(&ev(true, 0, 3, Some(EvictedCheck {
                 evicted_grew: true,
-                rank: Some(0),
-                warm_regions: 1,
-                model_len: 1,
+                rank: None,
+                warm_regions: 0,
+                model_len: 0,
             })))
-            .failed,
-            Some("no_halogen")
+            .warmth,
+            Warmth::Warm
         );
         // The KV gauge still reads, so an uninstrumented engine has a number.
         assert_eq!(kv_free_pct("llamacpp:kv_cache_usage 0.5"), Some(50));
