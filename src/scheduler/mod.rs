@@ -33,6 +33,7 @@ pub mod admit;
 pub mod config;
 pub mod engine;
 pub mod gate;
+pub mod harness;
 pub mod lease;
 pub mod policy;
 pub mod predict;
