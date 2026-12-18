@@ -499,11 +499,13 @@ mod tests {
         );
 
         // "All slots at top level": nothing may be taken, so the request queues.
+        // (Two top holders: one session holds one lease.)
         let mut engine = eng(2);
         add(&mut engine, "top", Class::Top);
         add(&mut engine, "other", Class::Top);
+        add(&mut engine, "other2", Class::Top);
         lease::dispatch_turn(&mut engine, 0, "other", t);
-        lease::dispatch_turn(&mut engine, 1, "other", t);
+        lease::dispatch_turn(&mut engine, 1, "other2", t);
         assert_eq!(take_slot(&mut engine, "top", t), TopTake::Blocked);
     }
 
