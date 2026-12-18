@@ -136,3 +136,45 @@ python3 slot_hold_sim.py <llmherd-activity.jsonl> 2026-12-10T07:10:00-08:00 \
     2026-12-10T07:50:00-08:00 --kv 600000 800000 [--policies ABCDE] \
     [--max-holds N] [--starve S]
 ```
+
+## Lease scheduler — mock Halogen replays (`mock_halogen.py`, 2026-12-18)
+
+Two replays drive the **lease scheduler** end to end against a mock engine that
+answers `/props`, `/slots`, `/cache` and `/metrics` with scripted turn timings
+(`mock_halogen.py`). The mock answers in sim time: a turn sleeps
+`prefill_tok / MOCK_PREFILL_TPS` and then decodes, so an hour of saturated
+traffic runs in about a minute. Every turn is logged with its slot and its
+prefill window, which is what the assertions read.
+
+```
+python3 tests/sim/mock_halogen.py            # just the engine, on MOCK_PORT
+python3 tests/sim/scheduler_load_hour.py     # saturated hour on a 4-slot engine
+python3 tests/sim/lease_mode_pin.py          # pins, full-engine queue, tool waits
+```
+
+Both sims boot their own proxy on a scratch config that points only at mocks
+(`mktemp` dirs, killed on exit); neither reads the repo's `config/appconf.yaml`.
+Each prints a `PASS`/`FAIL` table and exits non-zero on any failed check.
+
+`scheduler_load_hour.py` mixes one `top` agent, two `high`, four `normal` (one
+of them the long-tool-wait tenant), a `background` indexer of cold prefills and
+one `low` session that is starved and then boosted. It asserts the eviction
+budget, KV eviction pressure, prefill serialization, HELD leases across tool
+waits, stall reasons, waste bounds and that every lease comes back.
+
+`lease_mode_pin.py` covers the engine pin (a leased session stays on its engine
+while a second engine idles), the full-engine queue showing stall codes, offline
+migration to the other engine, two tool waits on a 2-slot engine, the steal test
+firing only past `min_steal_s`, and the `429 + Retry-After + X-Queue-Stall`
+answer past `max_queue_s`.
+
+**Current status: the replays run and report, and they are red.** The saturated
+hour reproduces a wedge that unit tests do not cover: a `top` session's lease
+stays `ACTIVE` after its client is gone, and while any `top` turn is `ACTIVE`
+`top_throttle` (default `exclusive`) holds every lower-class request at the
+proxy. Observed at the head of a run: slots `FREE`, the mock idle, and three
+queued requests all reporting `top_throttle` after 180 s, with one session
+holding both a `PARKED` and an `ACTIVE` lease. Until that stale-`ACTIVE` case is
+answered (a hard expiry on an ACTIVE lease whose stream produced nothing, next
+to the HELD hard deadline), the two sims fail their "every turn was served" and
+"no lease leaked" checks on purpose.
