@@ -10,10 +10,11 @@
 //! Spec: `slot-leases` — "Session states", "Load signals", "τ follows the
 //! typical run".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::scheduler::config::{SchedulerSettings, TauRange};
+use crate::scheduler::pass::QueuedRequest;
 
 /// The session key as the scheduler stores it. The dispatcher derives its own
 /// key type and hands the string form over when it wires the scheduler in.
@@ -74,6 +75,11 @@ impl Class {
     /// `normal` or above — the bar the background rules look over.
     pub fn is_normal_or_higher(self) -> bool {
         self.level() >= Class::Normal.level()
+    }
+
+    /// `low` or `background`: the classes whose run starts face admission.
+    pub fn is_yielding(self) -> bool {
+        matches!(self, Class::Low | Class::Background)
     }
 
     /// The class' τ window in seconds, for `low` and `background` only; the
@@ -138,6 +144,20 @@ pub struct Slot {
     pub hard_deadline: Option<Instant>,
     /// Session whose KV is resident, kept across a disconnect → FREE.
     pub resident: Option<SessionId>,
+    /// Predicted tool-wait seconds at the start of the current hold — the
+    /// Lindy base `T_rem` grows from (`lease::t_rem`).
+    pub expected_wait_s: Option<f64>,
+    /// Session this lease was stolen from (`lease::steal_lease`): the slot is
+    /// borrowed and its lender may reclaim it.
+    pub borrowed_from: Option<SessionId>,
+    /// Eviction mark: applies at this slot's next turn boundary, never
+    /// mid-generation (spec "Turn-boundary discipline").
+    pub evict_marked: bool,
+    /// Preemption mark (top takes the slot at the boundary; `top.rs` later).
+    pub preempt_marked: bool,
+    /// Lender-reclaim mark: the borrowed slot returns to its lender at this
+    /// slot's next turn boundary (`lease::lender_returns`).
+    pub reclaim_marked: bool,
 }
 
 impl Slot {
@@ -152,6 +172,11 @@ impl Slot {
             expected_return: None,
             hard_deadline: None,
             resident: None,
+            expected_wait_s: None,
+            borrowed_from: None,
+            evict_marked: false,
+            preempt_marked: false,
+            reclaim_marked: false,
         }
     }
 
@@ -285,6 +310,17 @@ pub struct Session {
     typical: TypicalRun,
     /// When the last response completed.
     pub last_turn_end: Option<Instant>,
+    /// Steal immunity until this instant, set on re-admission after an
+    /// eviction (`evict_immunity_s`). Guards steal only, never eviction.
+    pub immune_until: Option<Instant>,
+    /// When this session's lease was last evicted; clears nothing by itself —
+    /// the dashboard shows it as the `evicted_at` marker.
+    pub evicted_at: Option<Instant>,
+    /// Tenant this session belongs to, for the lease-seconds fairness ledger.
+    pub tenant: String,
+    /// Fairness group within the tenant (slice 3 `policy.rs` sets it; the
+    /// default group weighs 1.0).
+    pub fairness_group: String,
 }
 
 impl Session {
@@ -300,6 +336,10 @@ impl Session {
             run: None,
             typical: TypicalRun::unknown(default_run_s),
             last_turn_end: None,
+            immune_until: None,
+            evicted_at: None,
+            tenant: String::new(),
+            fairness_group: "default".to_string(),
         }
     }
 
@@ -542,6 +582,12 @@ pub struct Engine {
     /// The engine reports its slots (a real lease engine) rather than running
     /// in fallback mode.
     pub reports_slots: bool,
+    /// Requests waiting for a slot, arrival order. The pass (`pass.rs`) drains
+    /// and re-ranks it every run.
+    pub queue: VecDeque<QueuedRequest>,
+    /// Instants of scheduler evictions and steals this engine spent (both
+    /// cost a re-prefill and both spend the budget; `top` is exempt).
+    evictions: VecDeque<Instant>,
 }
 
 impl Engine {
@@ -554,8 +600,39 @@ impl Engine {
             signals: LoadSignals::new(settings),
             settings: settings.clone(),
             reports_slots: true,
+            queue: VecDeque::new(),
+            evictions: VecDeque::new(),
         }
     }
+
+    /// Evictions + steals spent inside the current 10 min budget window.
+    pub fn evictions_in_window(&self, now: Instant) -> usize {
+        self.evictions
+            .iter()
+            .filter(|t| now.saturating_duration_since(**t) < Self::EVICTION_WINDOW_S)
+            .count()
+    }
+
+    /// Whether the engine may still evict or steal (`top` work is exempt and
+    /// never consults this).
+    pub fn eviction_budget_left(&self, now: Instant) -> bool {
+        self.evictions_in_window(now) < self.settings.max_evictions_per_10min as usize
+    }
+
+    /// Spend one eviction/steal from the budget.
+    pub fn spend_eviction(&mut self, now: Instant) {
+        self.evictions.push_back(now);
+        while self
+            .evictions
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= Self::EVICTION_WINDOW_S)
+        {
+            self.evictions.pop_front();
+        }
+    }
+
+    /// The eviction-budget window: `max_evictions_per_10min` counts 10 minutes.
+    pub const EVICTION_WINDOW_S: Duration = Duration::from_secs(600);
 
     /// Slot count `S`.
     pub fn s(&self) -> usize {

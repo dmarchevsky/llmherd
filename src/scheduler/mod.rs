@@ -10,7 +10,7 @@
 //!   (B, B_act, B_hi, L_short, L_long bank, per-run τ).
 //! * `pass` — the event-driven `schedule(engine)` pass: ranking, stall-reason
 //!   assignment, reject_expired.
-//! * `lease` — lease state machine, slot finding, the steal test, borrowed
+//! * [`lease`] — lease state machine, slot finding, the steal test, borrowed
 //!   leases, anti-thrash.
 //! * `top` — top slot taking, turn-boundary throttling, park reservation.
 //! * `admit` — low/background admission, KV margins, eviction, starvation
@@ -31,5 +31,7 @@
 
 pub mod config;
 pub mod engine;
+pub mod lease;
+pub mod pass;
 pub mod telemetry;
 pub mod warm;
