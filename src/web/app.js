@@ -720,7 +720,13 @@ function indexStalls(ov) {
   }
   stallBySession = m;
 }
-const stallOf = o => (o && o.session && stallBySession.get(o.session)) || null;
+const stallOf = o => {
+  if (!o) return null;
+  if (o.session && stallBySession.get(o.session)) return stallBySession.get(o.session);
+  // Keyless waits carry no session tag; the scheduler files them as `anon-<rid>`.
+  if (o.rid != null && stallBySession.get(`anon-${o.rid}`)) return stallBySession.get(`anon-${o.rid}`);
+  return null;
+};
 const stallLabel = s => STALL_LABEL[s.code] || String(s.code || '').replace(/_/g, ' ');
 const stallTip = s => [
   (s.nums || []).map(n => `${n[0]} ${n[1]}`).join(' · '),
