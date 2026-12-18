@@ -2229,7 +2229,7 @@ const usTrunc = u => (u.rows_total > u.rows.length
   : '');
 
 /** Which shared list a clicked usage dimension writes into. */
-const US_PICK_LIST = { user: 'clients', model: 'models', backend: 'backends' };
+const US_PICK_LIST = { user: 'tenants', model: 'models', backend: 'backends' };
 
 /** A row or a bar clicked: the matching shared list narrows to that one
  *  value, so the whole dashboard follows what the chart just showed. */

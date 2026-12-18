@@ -20,7 +20,7 @@ addEventListener('load', () => {
     el.value = dt(ms);
     el.dispatchEvent(new Event('input', { bubbles: true }));   // touching a picker picks Custom
   };
-  const plainFilters = win => ({ win, mode: 'client', clients: [], backends: [], models: [], priority: [], from: null, to: null });
+  const plainFilters = win => ({ win, mode: 'tenant', tenants: [], backends: [], models: [], priority: [], from: null, to: null });
   // Press Apply and read the result in one breath. A dialog's `close` task is
   // delivered late under virtual time, so an accepted Apply runs here the
   // same save the close handler performs (it is idempotent).
@@ -115,12 +115,12 @@ addEventListener('load', () => {
   }, 4700);
   setTimeout(() => $('#us-table tr[data-us-dim]').click(), 5100);
   setTimeout(() => {
-    const cl = S.filters.clients;
-    A('usage-scope-pick-client', cl.length === 1 && !!cl[0]
-      && (stored()?.clients || []).length === 1, `clients=${JSON.stringify(cl)}`);
+    const cl = S.filters.tenants;
+    A('usage-scope-pick-tenant', cl.length === 1 && !!cl[0]
+      && (stored()?.tenants || []).length === 1, `tenants=${JSON.stringify(cl)}`);
   }, 5900);
 
-  // --- reviews-scope: the interval and the client list scope the list, and
+  // --- reviews-scope: the interval and the tenant list scope the list, and
   // the chip shows the scope and opens the dialog.
   setTimeout(() => {
     // A close task delayed from the last accepted Apply must no longer find
@@ -141,16 +141,16 @@ addEventListener('load', () => {
     const n = $$('#rv-list .rv-row').length;
     A('reviews-scope-interval', n === 3, `${n} rows inside the last 90 min`);
     S.filters = plainFilters('all');
-    S.filters.clients = ['codex-laptop'];
+    S.filters.tenants = ['codex-laptop'];
     saveFilters();
     poll();
   }, 8100);
   setTimeout(() => {
     const rows = [...document.querySelectorAll('#rv-list .rv-row')];
-    A('reviews-scope-client', rows.length === 3 && rows.every(r => r.textContent.includes('codex-laptop')),
-      `${rows.length} rows for one client`);
+    A('reviews-scope-tenant', rows.length === 3 && rows.every(r => r.textContent.includes('codex-laptop')),
+      `${rows.length} rows for one tenant`);
     const chip = $('#rv-scope');
-    A('reviews-scope-chip', !chip.hidden && chip.textContent.includes('1 clients')
+    A('reviews-scope-chip', !chip.hidden && chip.textContent.includes('1 tenants')
       && chip.textContent.includes('All time'), chip.textContent);
     A('reviews-scope-filter-btn', getComputedStyle($('#ov-filters')).visibility === 'visible',
       'the Filters button is on the Reviews top bar');
@@ -175,7 +175,7 @@ addEventListener('load', () => {
     A('reviews-default-rolling-all', rows.length === 6 && $('#rv-scope').hidden,
       `${rows.length} rows at the default 15 min, no chip`);
     S.filters = plainFilters('1h');
-    S.filters.clients = ['codex-laptop'];
+    S.filters.tenants = ['codex-laptop'];
     saveFilters();
     poll();
   }, 10700);
@@ -183,7 +183,7 @@ addEventListener('load', () => {
     const rows = [...document.querySelectorAll('#rv-list .rv-row')];
     A('reviews-default-preset-time-open', rows.length === 3
       && rows.every(r => r.textContent.includes('codex-laptop')),
-      `${rows.length} rows: a rolling preset gates clients, not the list's age`);
+      `${rows.length} rows: a rolling preset gates tenants, not the list's age`);
   }, 11500);
 
   // --- topbar-equal-height: a page the Filters scope does not cover keeps
