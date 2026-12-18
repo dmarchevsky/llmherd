@@ -130,12 +130,13 @@ pub struct Stall {
 }
 
 /// Verdict of the admission hook for a yielding-class run start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Admit {
     /// The run may start.
     Allow,
-    /// The run waits, with this admission code.
-    Deny(StallReason),
+    /// The run waits, with this admission code and the numbers behind it.
+    /// An empty `nums` falls back to the engine's load signals.
+    Deny(StallReason, Vec<(&'static str, String)>),
 }
 
 /// Verdict of the prefill-gate hook.
@@ -164,7 +165,10 @@ pub trait PassHooks {
         false
     }
 
-    /// `low`/`background` run-start admission — `admit.rs`, slice 6.
+    /// Queue starvation (slice 6): a yielding run start that has waited past
+    /// `boost_after_s` without a slot is treated one level higher for
+    /// admission, and is no longer "unboosted" for the gate's low/background
+    /// bound. The label, the request log and the steal mask stay as decided.
     fn admit_run_start(
         &self,
         _engine: &Engine,
@@ -466,16 +470,18 @@ pub fn schedule(
             requeue.push_back(req);
             continue;
         }
-        if req.run_start && class.is_yielding() && let Admit::Deny(code) = hooks.admit_run_start(engine, &req, class) {
-            stall(
-                sink,
-                &mut out,
-                &req.session,
-                code,
-                signal_nums(engine, &req.session),
-            );
-            requeue.push_back(req);
-            continue;
+        if req.run_start && class.is_yielding() {
+            apply_starvation_boost(engine, &mut req, class, now);
+            if let Admit::Deny(code, nums) = hooks.admit_run_start(engine, &req, class) {
+                let nums = if nums.is_empty() {
+                    signal_nums(engine, &req.session)
+                } else {
+                    nums
+                };
+                stall(sink, &mut out, &req.session, code, nums);
+                requeue.push_back(req);
+                continue;
+            }
         }
         match lease::find_slot(engine, &req.session, now, &stall_fn) {
             Err(block) => {
@@ -592,6 +598,20 @@ enum Grant {
     Stalled,
 }
 
+/// Queue starvation boost (`admit.rs`, slice 6): a `low`/`background` run
+/// start waiting longer than `boost_after_s` for a slot is treated one level
+/// higher — it sets [`QueuedRequest::boosted`], which admission reads (class
+/// +1 for the decision only) and the prefill gate reads (no longer
+/// "unboosted"). The session's class, label and steal mask do not change.
+pub fn apply_starvation_boost(engine: &Engine, req: &mut QueuedRequest, class: Class, now: Instant) {
+    if req.boosted || !req.run_start || !class.is_yielding() {
+        return;
+    }
+    if now.saturating_duration_since(req.arrived_at) >= Duration::from_secs(engine.settings.boost_after_s) {
+        req.boosted = true;
+    }
+}
+
 /// Throttle → gate → dispatch checks for one grant attempt, on the holder
 /// path and the queue path alike.
 fn grant(
@@ -612,15 +632,17 @@ fn grant(
         stall(sink, out, &req.session, StallReason::TopThrottle, vec![("class", class.label().to_string())]);
         return Grant::Stalled;
     }
-    if req.run_start && class.is_yielding() && let Admit::Deny(code) = hooks.admit_run_start(engine, req, class) {
-        stall(
-            sink,
-            out,
-            &req.session,
-            code,
-            signal_nums(engine, &req.session),
-        );
-        return Grant::Stalled;
+    if req.run_start && class.is_yielding() {
+        apply_starvation_boost(engine, req, class, now);
+        if let Admit::Deny(code, nums) = hooks.admit_run_start(engine, req, class) {
+            let nums = if nums.is_empty() {
+                signal_nums(engine, &req.session)
+            } else {
+                nums
+            };
+            stall(sink, out, &req.session, code, nums);
+            return Grant::Stalled;
+        }
     }
     if let Gate::Block(code, nums) = hooks.prefill_gate(engine, req, class) {
         let nums = if nums.is_empty() {
@@ -809,7 +831,7 @@ mod tests {
             r.session != "top"
         }
         fn admit_run_start(&self, _e: &Engine, _r: &QueuedRequest, _c: Class) -> Admit {
-            Admit::Deny(StallReason::LoadHigh)
+            Admit::Deny(StallReason::LoadHigh, Vec::new())
         }
     }
 
@@ -817,7 +839,7 @@ mod tests {
     impl PassHooks for DenyLowRunStart {
         fn admit_run_start(&self, _e: &Engine, _r: &QueuedRequest, class: Class) -> Admit {
             if class == Class::Low {
-                Admit::Deny(StallReason::LoadHigh)
+                Admit::Deny(StallReason::LoadHigh, Vec::new())
             } else {
                 Admit::Allow
             }

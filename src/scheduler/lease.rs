@@ -825,7 +825,7 @@ mod tests {
     impl PassHooks for DenyLowRunStart {
         fn admit_run_start(&self, _e: &Engine, _r: &QueuedRequest, class: Class) -> Admit {
             if class == Class::Low {
-                Admit::Deny(StallReason::LoadHigh)
+                Admit::Deny(StallReason::LoadHigh, Vec::new())
             } else {
                 Admit::Allow
             }
