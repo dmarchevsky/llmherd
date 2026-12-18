@@ -363,16 +363,10 @@ pub fn schedule(
     hooks.mark_evictions(engine, now);
 
     if engine.s() == 0 {
-        let mut stalls = Vec::new();
         for req in engine.queue.iter() {
-            let stall = Stall {
-                reason: StallReason::EngineUnavailable,
-                nums: vec![("slots", "0".to_string())],
-            };
-            sink.stall(&req.session, stall.clone());
-            stalls.push((req.session.clone(), stall));
+            stall(sink, &mut out, &req.session, StallReason::EngineUnavailable, vec![("slots", "0".to_string())]);
         }
-        out.stalls = stalls;
+        emit_stalls(sink, &out);
         out.wake_after = next_wakeup(engine, now);
         return out;
     }
@@ -512,20 +506,29 @@ pub fn schedule(
             );
         }
     }
+    emit_stalls(sink, &out);
     out.wake_after = next_wakeup(engine, now);
     out
 }
 
+/// Send each session's final stall to the sink — one call per request.
+fn emit_stalls(sink: &mut dyn PassSink, out: &PassOutcome) {
+    for (session, st) in &out.stalls {
+        sink.stall(session, st.clone());
+    }
+}
+
+/// Record the one stall of a session: a later check in the same pass replaces
+/// an earlier record, so each request leaves the pass with exactly one reason.
 fn stall(
-    sink: &mut dyn PassSink,
+    _sink: &mut dyn PassSink,
     out: &mut PassOutcome,
     session: &str,
     reason: StallReason,
     nums: Vec<(&'static str, String)>,
 ) {
-    let s = Stall { reason, nums };
-    sink.stall(session, s.clone());
-    out.stalls.push((session.to_string(), s));
+    out.stalls.retain(|(s, _)| s != session);
+    out.stalls.push((session.to_string(), Stall { reason, nums }));
 }
 
 enum Grant {
@@ -593,6 +596,7 @@ fn grant(
     } else {
         lease::dispatch_turn(engine, slot, &req.session, now);
     }
+    out.stalls.retain(|(s, _)| s != &req.session);
     sink.dispatch(&req.session, slot);
     out.dispatched.push((req.session.clone(), slot));
     Grant::Done

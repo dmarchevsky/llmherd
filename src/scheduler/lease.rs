@@ -517,7 +517,7 @@ impl FindingBlock {
 }
 
 /// The refusal plus the numbers behind it, ready for the stall payload.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BlockInfo {
     /// Which stage refused.
     pub kind: FindingBlock,
@@ -744,4 +744,554 @@ fn steal_need(
         .map(|s| s.ctx_tokens)
         .unwrap_or(slot.ctx_tokens);
     k as f64 * stall(ctx as f64) + engine.settings.min_steal_s as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheduler::engine::SessionState;
+    use crate::scheduler::pass::{self, Admit, PassHooks, PassSink, QueuedRequest, Stall, StallReason};
+    use std::time::Duration;
+
+    fn t0() -> Instant {
+        Instant::now()
+    }
+    fn at(base: Instant, secs: u64) -> Instant {
+        base + Duration::from_secs(secs)
+    }
+    fn eng(n: usize) -> Engine {
+        Engine::new("http://e", n, &SchedulerSettings::default())
+    }
+    fn add(engine: &mut Engine, id: &str, class: Class, ctx: u64) {
+        let s = engine.session_mut(id, class);
+        s.ctx_tokens = ctx;
+    }
+    /// Steal test's `T_stall`: 1000 tok/s, so a 60k context stalls 60 s —
+    /// the spec scenario's number.
+    fn stall(t: f64) -> f64 {
+        t / 1000.0
+    }
+    /// Lease `id` onto `slot` and put it in a tool wait with `pred` predicted
+    /// and `timeout` bound, starting at `now`.
+    fn hold(engine: &mut Engine, slot: usize, id: &str, class: Class, ctx: u64, pred: f64, timeout: f64, now: Instant) {
+        add(engine, id, class, ctx);
+        dispatch_turn(engine, slot, id, now);
+        hold_for_tools(engine, slot, now, timeout, pred);
+    }
+
+    fn req(session: &str, arrived: Instant) -> QueuedRequest {
+        QueuedRequest {
+            session: session.to_string(),
+            tenant: session.to_string(),
+            fairness_group: "default".to_string(),
+            arrived_at: arrived,
+            mid_run: true,
+            run_start: false,
+            warm: false,
+            max_queue_s: None,
+            reclaim: false,
+        }
+    }
+
+    #[derive(Default)]
+    struct VecSink {
+        dispatched: Vec<(String, usize)>,
+        stalls: Vec<(String, String)>,
+    }
+    impl PassSink for VecSink {
+        fn dispatch(&mut self, session: &str, slot: usize) {
+            self.dispatched.push((session.to_string(), slot));
+        }
+        fn stall(&mut self, session: &str, stall: Stall) {
+            self.stalls.push((session.to_string(), stall.reason.code().to_string()));
+        }
+    }
+
+    struct DenyLowRunStart;
+    impl PassHooks for DenyLowRunStart {
+        fn admit_run_start(&self, _e: &Engine, _r: &QueuedRequest, class: Class) -> Admit {
+            if class == Class::Low {
+                Admit::Deny(StallReason::LoadHigh)
+            } else {
+                Admit::Allow
+            }
+        }
+    }
+
+    #[test]
+    fn state() {
+        let t = t0();
+        let mut engine = eng(2);
+        add(&mut engine, "s1", Class::Normal, 900);
+        add(&mut engine, "s2", Class::Low, 500);
+        add(&mut engine, "stop", Class::Top, 700);
+
+        // dispatch → ACTIVE.
+        dispatch_turn(&mut engine, 0, "s1", t);
+        assert_eq!(engine.slots[0].state, LeaseState::Active);
+        assert_eq!(engine.slots[0].session.as_deref(), Some("s1"));
+        assert_eq!(engine.slots[0].resident.as_deref(), Some("s1"));
+        assert_eq!(engine.sessions["s1"].state, SessionState::Active);
+        assert_eq!(engine.b(), 1);
+
+        // tool-call turn end → HELD with predicted return and hard deadline.
+        hold_for_tools(&mut engine, 0, t, 300.0, 5.0);
+        let s = &engine.slots[0];
+        assert_eq!(s.state, LeaseState::Held);
+        assert_eq!(s.expected_return, Some(at(t, 5)));
+        // deadline = now + timeout + network_grace_s (300 + 15 default).
+        assert_eq!(s.hard_deadline, Some(at(t, 315)));
+        assert_eq!(s.expected_wait_s, Some(5.0));
+        assert_eq!(engine.sessions["s1"].state, SessionState::ToolWait);
+        assert_eq!(engine.b(), 1, "HELD counts busy for other admissions");
+
+        // HELD past the hard deadline → PARKED with a fresh park start/grace.
+        assert!(expire_leases(&mut engine, at(t, 314)).is_empty());
+        let parked = expire_leases(&mut engine, at(t, 316));
+        assert_eq!(parked, vec![0]);
+        assert_eq!(engine.slots[0].state, LeaseState::Parked);
+        assert_eq!(engine.slots[0].state_since, Some(at(t, 316)));
+        // normal park grace default 60 s.
+        assert_eq!(engine.slots[0].hard_deadline, Some(at(t, 376)));
+
+        // run end → PARKED, protected per class: low parks without grace, top
+        // reserves top_park_s.
+        assert_eq!(park_grace_s(&engine.settings, Class::Normal), 60);
+        assert_eq!(park_grace_s(&engine.settings, Class::Top), 900);
+        dispatch_turn(&mut engine, 1, "s2", t);
+        end_run(&mut engine, 1, t);
+        assert_eq!(engine.slots[1].state, LeaseState::Parked);
+        assert_eq!(engine.slots[1].hard_deadline, Some(t), "low parks with no grace");
+        dispatch_turn(&mut engine, 0, "stop", t);
+        end_run(&mut engine, 0, t);
+        assert_eq!(engine.slots[0].hard_deadline, Some(at(t, 900)));
+
+        // Disconnect frees the lease but keeps the resident KV.
+        let mut engine = eng(1);
+        add(&mut engine, "s1", Class::Normal, 900);
+        dispatch_turn(&mut engine, 0, "s1", t);
+        assert_eq!(disconnect(&mut engine, "s1", t), Some(0));
+        assert_eq!(engine.slots[0].state, LeaseState::Free);
+        assert_eq!(engine.slots[0].session, None);
+        assert_eq!(
+            engine.slots[0].resident.as_deref(),
+            Some("s1"),
+            "resident_session stays set after a disconnect"
+        );
+        assert_eq!(engine.sessions["s1"].state, SessionState::Idle);
+        assert!(disconnect(&mut engine, "nobody", t).is_none());
+        // A new holder overwrites the residency.
+        add(&mut engine, "s2", Class::Normal, 100);
+        dispatch_turn(&mut engine, 0, "s2", t);
+        assert_eq!(engine.slots[0].resident.as_deref(), Some("s2"));
+    }
+
+    #[test]
+    fn boundary() {
+        let t = t0();
+        let mut engine = eng(1);
+        add(&mut engine, "s1", Class::Normal, 900);
+        dispatch_turn(&mut engine, 0, "s1", t);
+
+        // A mark mid-generation does nothing until the boundary.
+        engine.slots[0].evict_marked = true;
+        assert_eq!(engine.slots[0].state, LeaseState::Active);
+        assert_eq!(engine.evictions_in_window(t), 0);
+
+        // Cleared conditions cancel the eviction.
+        engine.slots[0].evict_marked = false;
+        assert!(apply_turn_marks(&mut engine, 0, t).is_empty());
+        assert_eq!(engine.slots[0].state, LeaseState::Active);
+
+        // Marked again: it takes effect at the turn end, not before.
+        engine.slots[0].evict_marked = true;
+        engine.sessions.get_mut("s1").unwrap().note_response(t, true, 900);
+        let effects = apply_turn_marks(&mut engine, 0, t);
+        assert_eq!(effects, vec![MarkEffect::Evicted("s1".to_string())]);
+        assert_eq!(engine.slots[0].state, LeaseState::Free);
+        assert_eq!(engine.slots[0].resident.as_deref(), Some("s1"), "cache not evicted");
+        assert_eq!(engine.sessions["s1"].evicted_at, Some(t));
+        assert_eq!(engine.evictions_in_window(t), 1, "eviction spends budget");
+
+        // Preempt releases the slot at the boundary without spending budget.
+        let mut engine = eng(1);
+        add(&mut engine, "s1", Class::Normal, 900);
+        dispatch_turn(&mut engine, 0, "s1", t);
+        engine.slots[0].preempt_marked = true;
+        let effects = apply_turn_marks(&mut engine, 0, t);
+        assert_eq!(effects, vec![MarkEffect::Preempted("s1".to_string())]);
+        assert_eq!(engine.slots[0].state, LeaseState::Free);
+        assert_eq!(engine.evictions_in_window(t), 0);
+
+        // A reclaim hands the borrowed slot back to the lender at the
+        // borrower's boundary; the borrower is re-queued (cold) by the caller.
+        let mut engine = eng(1);
+        add(&mut engine, "v", Class::Normal, 900);
+        add(&mut engine, "r", Class::High, 700);
+        hold(&mut engine, 0, "v", Class::Normal, 900, 600.0, 600.0, t);
+        steal_lease(&mut engine, "r", 0, t, &stall).unwrap();
+        engine.slots[0].reclaim_marked = true;
+        let effects = apply_turn_marks(&mut engine, 0, t);
+        assert_eq!(
+            effects,
+            vec![MarkEffect::Reclaimed {
+                slot: 0,
+                lender: "v".to_string(),
+                borrower: "r".to_string(),
+            }]
+        );
+        assert_eq!(engine.slots[0].session.as_deref(), Some("v"));
+        assert_eq!(engine.slots[0].state, LeaseState::Active);
+        assert_eq!(engine.sessions["r"].state, SessionState::Queued);
+        assert_eq!(engine.sessions["r"].slot, None);
+    }
+
+    #[test]
+    fn finding() {
+        let t = t0();
+        // FREE preference: own resident KV, else the oldest resident KV, else any.
+        let mut engine = eng(2);
+        add(&mut engine, "s1", Class::Normal, 900);
+        add(&mut engine, "s2", Class::Normal, 900);
+        add(&mut engine, "s3", Class::Normal, 900);
+        engine.slots[0].resident = Some("s2".to_string());
+        engine.slots[0].state_since = Some(at(t, 10));
+        engine.slots[1].resident = Some("s1".to_string());
+        engine.slots[1].state_since = Some(at(t, 20));
+        assert_eq!(find_slot(&engine, "s1", t, &stall), Ok(1), "warm resident wins the free slot");
+        assert_eq!(find_slot(&engine, "s3", t, &stall), Ok(0), "else the oldest resident KV");
+        let mut cold = eng(2);
+        add(&mut cold, "s1", Class::Normal, 900);
+        assert_eq!(find_slot(&cold, "s1", t, &stall), Ok(0));
+
+        // PARKED order: lowest class, then oldest park; grace shields the
+        // same-or-higher class, and the holder's own query skips it.
+        let mut engine = eng(3);
+        add(&mut engine, "plow", Class::Low, 10);
+        add(&mut engine, "pbg", Class::Background, 10);
+        add(&mut engine, "pnorm", Class::Normal, 10);
+        add(&mut engine, "asker", Class::Normal, 10);
+        park(&mut engine, 0, at(t, 5)); // low, grace 0 → past
+        park(&mut engine, 1, at(t, 9)); // background, grace 0 → past
+        let mut engine2 = eng(1);
+        add(&mut engine2, "pnorm", Class::Normal, 10);
+        add(&mut engine2, "asker", Class::Normal, 10);
+        dispatch_turn(&mut engine2, 0, "pnorm", t);
+        end_run(&mut engine2, 0, t); // normal park, grace 60
+        assert_eq!(find_slot(&engine2, "asker", t, &stall).unwrap_err().kind, FindingBlock::SlotParked);
+        // A high requester may take it: normal is lower than high.
+        add(&mut engine2, "hi", Class::High, 10);
+        assert_eq!(find_slot(&engine2, "hi", t, &stall), Ok(0));
+        // The holder's own parked slot is not a finding candidate.
+        assert_eq!(find_slot(&engine2, "pnorm", t, &stall).unwrap_err().kind, FindingBlock::NoSlot);
+        // In grace but lower class: low parked within a stretched grace, for a
+        // normal requester.
+        let mut engine3 = eng(1);
+        add(&mut engine3, "plow", Class::Low, 10);
+        add(&mut engine3, "asker", Class::Normal, 10);
+        dispatch_turn(&mut engine3, 0, "plow", t);
+        end_run(&mut engine3, 0, t);
+        engine3.slots[0].hard_deadline = Some(at(t, 60)); // stretch low's grace
+        assert_eq!(find_slot(&engine3, "asker", t, &stall), Ok(0));
+
+        // HELD: "Short wait is not stealable" — normal vs normal, expected
+        // back in 60 s with a 60k context: 60 s < 5 × 60 + 30 s.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 60_000, 60.0, 600.0, t);
+        add(&mut engine, "asker", Class::Normal, 900);
+        let block = find_slot(&engine, "asker", t, &stall).unwrap_err();
+        assert_eq!(block.kind, FindingBlock::SlotHeldForReturn);
+        assert_eq!(block.kind.code(), "slot_held_for_return");
+        // A cheaper request fits while a pricier one waits: a low taker of a
+        // background hold (k = 0) succeeds where the normal above cannot.
+        add(&mut engine, "plow", Class::Low, 10);
+        park(&mut engine, 0, t);
+        let _ = engine.slots[0].state;
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "vbg", Class::Background, 60_000, 60.0, 600.0, t);
+        add(&mut engine, "taker", Class::Low, 900);
+        assert_eq!(find_slot(&engine, "taker", t, &stall), Ok(0), "k=0 over a low/bg hold");
+
+        // A marked boundary that will free a slot reads waiting_turn_end; with
+        // no marks and nothing leaseable it is no_slot; zero slots too.
+        let mut engine = eng(1);
+        add(&mut engine, "act", Class::Normal, 100);
+        add(&mut engine, "asker", Class::Normal, 100);
+        dispatch_turn(&mut engine, 0, "act", t);
+        assert_eq!(find_slot(&engine, "asker", t, &stall).unwrap_err().kind, FindingBlock::NoSlot);
+        engine.slots[0].evict_marked = true;
+        assert_eq!(
+            find_slot(&engine, "asker", t, &stall).unwrap_err().kind,
+            FindingBlock::WaitingTurnEnd
+        );
+        let empty = eng(0);
+        assert_eq!(find_slot(&empty, "x", t, &stall).unwrap_err().kind, FindingBlock::NoSlot);
+
+        // The finding blocks the anti-thrash guards raise.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 1000, 600.0, 600.0, t);
+        add(&mut engine, "asker", Class::Normal, 900);
+        for _ in 0..engine.settings.max_evictions_per_10min {
+            engine.spend_eviction(t);
+        }
+        assert_eq!(find_slot(&engine, "asker", t, &stall).unwrap_err().kind, FindingBlock::EvictionBudget);
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 1000, 600.0, 600.0, t);
+        add(&mut engine, "asker", Class::Normal, 900);
+        note_readmitted(&mut engine, "v", t);
+        assert_eq!(find_slot(&engine, "asker", t, &stall).unwrap_err().kind, FindingBlock::VictimImmune);
+    }
+
+    #[test]
+    fn steal() {
+        let s = SchedulerSettings::default();
+        // k table.
+        assert_eq!(steal_k(&s, Class::Normal, Class::Low), Some(0));
+        assert_eq!(steal_k(&s, Class::Normal, Class::Background), Some(0));
+        assert_eq!(steal_k(&s, Class::High, Class::Low), Some(0));
+        assert_eq!(steal_k(&s, Class::High, Class::Normal), Some(2));
+        assert_eq!(steal_k(&s, Class::Normal, Class::Normal), Some(5));
+        assert_eq!(steal_k(&s, Class::High, Class::High), Some(5));
+        assert_eq!(steal_k(&s, Class::Low, Class::Background), Some(0));
+        assert_eq!(steal_k(&s, Class::Low, Class::Normal), None);
+        assert_eq!(steal_k(&s, Class::Normal, Class::High), None);
+        assert_eq!(steal_k(&s, Class::Normal, Class::Top), None);
+        assert_eq!(steal_k(&s, Class::High, Class::Top), None);
+        assert_eq!(steal_k(&s, Class::Top, Class::Top), None);
+        assert_eq!(steal_k(&s, Class::Top, Class::Normal), Some(5));
+
+        let t = t0();
+        // The spec scenario: expected back in 60 s, 60k context, same class.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 60_000, 60.0, 600.0, t);
+        add(&mut engine, "r", Class::Normal, 900);
+        assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::TooShort));
+        // high against the same normal hold: 60 s < 2 × 60 + 30 s still.
+        add(&mut engine, "rh", Class::High, 900);
+        assert_eq!(steal_test(&engine, "rh", 0, t, &stall), Err(StealBlock::TooShort));
+        // A long hold pays: expected back in 600 s with a small context.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, 600.0, 900.0, t);
+        add(&mut engine, "r", Class::Normal, 900);
+        assert_eq!(steal_test(&engine, "r", 0, t, &stall), Ok(()));
+        // min_steal_s floor: even a zero-stall victim needs 30 s.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 0, 10.0, 600.0, t);
+        assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::TooShort));
+
+        // Background never steals, even over a background peer's long hold.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "vbg", Class::Background, 1_000, 600.0, 900.0, t);
+        add(&mut engine, "rbg", Class::Background, 900);
+        assert_eq!(steal_test(&engine, "rbg", 0, t, &stall), Err(StealBlock::BackgroundNever));
+        let block = find_slot(&engine, "rbg", t, &stall).unwrap_err();
+        assert_eq!(block.kind, FindingBlock::NoSlot, "background stays queued");
+
+        // Never a top victim, never an ACTIVE lease.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Top, 1_000, 600.0, 900.0, t);
+        add(&mut engine, "r", Class::Normal, 900);
+        assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::ClassBar));
+        let mut engine = eng(1);
+        add(&mut engine, "act", Class::Normal, 1_000);
+        dispatch_turn(&mut engine, 0, "act", t);
+        assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::ClassBar));
+
+        // Lindy growth: the spec's example — a predicted 5 s wait running
+        // 40 s under a 300 s timeout reads T_rem = 40 s.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, 5.0, 300.0, t);
+        let grown = t_rem(&engine, 0, at(t, 40)).unwrap();
+        assert!((grown - 40.0).abs() < 0.001, "Lindy growth: got {grown}");
+        assert_eq!(t_rem(&engine, 0, t), Some(5.0));
+        // Free/parked leases have no T_rem.
+        assert_eq!(t_rem(&engine, 1, t), None);
+
+        // steal_lease transfers the lease, marks the borrow and spends budget.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, 600.0, 900.0, t);
+        add(&mut engine, "r", Class::Normal, 900);
+        assert_eq!(steal_lease(&mut engine, "r", 0, t, &stall), Ok("v".to_string()));
+        assert_eq!(engine.slots[0].session.as_deref(), Some("r"));
+        assert_eq!(engine.slots[0].borrowed_from.as_deref(), Some("v"));
+        assert_eq!(engine.sessions["v"].slot, None);
+        assert_eq!(engine.evictions_in_window(t), 1);
+        // An immune victim declines; the budget blocks a fourth steal.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, 600.0, 900.0, t);
+        add(&mut engine, "r", Class::Normal, 900);
+        note_readmitted(&mut engine, "v", t);
+        assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::VictimImmune));
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, 600.0, 900.0, t);
+        add(&mut engine, "r", Class::Normal, 900);
+        for _ in 0..3 {
+            engine.spend_eviction(t);
+        }
+        assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::Budget));
+    }
+
+    #[test]
+    fn borrowed() {
+        let t = t0();
+        // A session that never borrowed has nothing to return.
+        let mut engine = eng(2);
+        add(&mut engine, "v", Class::Normal, 900);
+        assert_eq!(lender_returns(&mut engine, "v", t), None);
+
+        // Path 1: a FREE slot exists — the lender takes it, the borrower
+        // keeps the borrowed slot and the borrow is settled.
+        let mut engine = eng(2);
+        hold(&mut engine, 0, "v", Class::Normal, 900, 600.0, 900.0, t);
+        add(&mut engine, "r", Class::High, 700);
+        steal_lease(&mut engine, "r", 0, t, &stall).unwrap();
+        assert_eq!(lender_returns(&mut engine, "v", t), Some(LenderReturn::FreeSlot(1)));
+        assert_eq!(engine.slots[1].session.as_deref(), Some("v"));
+        assert_eq!(engine.slots[0].session.as_deref(), Some("r"), "borrower keeps its slot");
+        assert_eq!(engine.slots[0].borrowed_from, None, "borrow settled");
+
+        // Path 2: no free slot — the lender ranks first in its class and the
+        // reclaim fires at the borrower's next turn boundary; the borrower
+        // goes cold and re-queued mid-run (penalty capped at one turn).
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 900, 600.0, 900.0, t);
+        add(&mut engine, "r", Class::High, 700);
+        steal_lease(&mut engine, "r", 0, t, &stall).unwrap();
+        assert_eq!(
+            lender_returns(&mut engine, "v", t),
+            Some(LenderReturn::ReclaimAtBoundary(0))
+        );
+        assert!(engine.slots[0].reclaim_marked);
+        assert_eq!(engine.slots[0].session.as_deref(), Some("r"), "borrower still generating");
+        // The borrower's turn ends: the lender takes the slot back.
+        engine.sessions.get_mut("r").unwrap().note_response(at(t, 20), true, 700);
+        let effects = apply_turn_marks(&mut engine, 0, at(t, 20));
+        assert_eq!(
+            effects,
+            vec![MarkEffect::Reclaimed { slot: 0, lender: "v".to_string(), borrower: "r".to_string() }]
+        );
+        assert_eq!(engine.slots[0].state, LeaseState::Active);
+        assert_eq!(engine.slots[0].session.as_deref(), Some("v"));
+        assert_eq!(engine.sessions["r"].state, SessionState::Queued, "borrower re-queued mid-run");
+        // The caller re-queues the borrower cold; a later lender without the
+        // session on file just clears the mark.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 900, 600.0, 900.0, t);
+        add(&mut engine, "r", Class::High, 700);
+        steal_lease(&mut engine, "r", 0, t, &stall).unwrap();
+        lender_returns(&mut engine, "v", t).unwrap();
+        engine.sessions.remove("v");
+        assert!(apply_turn_marks(&mut engine, 0, t).is_empty());
+        assert!(!engine.slots[0].reclaim_marked);
+    }
+
+    #[test]
+    fn anti_thrash() {
+        let t = t0();
+        // Budget: 3 spends per 10 min window, then it takes a window roll.
+        let mut engine = eng(2);
+        assert!(engine.eviction_budget_left(t));
+        for i in 0..3 {
+            engine.spend_eviction(at(t, i));
+        }
+        assert!(!engine.eviction_budget_left(at(t, 3)));
+        assert_eq!(engine.evictions_in_window(at(t, 3)), 3);
+        assert!(engine.eviction_budget_left(at(t, 601)), "the window rolls on");
+
+        // Immunity guards steal only: a re-admitted background is still a
+        // fair eviction victim at its turn boundary.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "bg", Class::Background, 1_000, 600.0, 900.0, t);
+        add(&mut engine, "r", Class::Normal, 900);
+        note_readmitted(&mut engine, "bg", t);
+        assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::VictimImmune));
+        let mut engine = eng(1);
+        add(&mut engine, "bg", Class::Background, 900);
+        dispatch_turn(&mut engine, 0, "bg", t);
+        note_readmitted(&mut engine, "bg", t);
+        engine.slots[0].evict_marked = true;
+        let effects = apply_turn_marks(&mut engine, 0, t);
+        assert_eq!(effects, vec![MarkEffect::Evicted("bg".to_string())], "immunity does not cover eviction");
+        assert_eq!(engine.sessions["bg"].evicted_at, Some(t));
+
+        // Top work is exempt from the budget and never spends it.
+        let mut engine = eng(1);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, 600.0, 900.0, t);
+        add(&mut engine, "t", Class::Top, 900);
+        for _ in 0..3 {
+            engine.spend_eviction(t);
+        }
+        assert!(!engine.eviction_budget_left(t));
+        assert_eq!(steal_test(&engine, "t", 0, t, &stall), Ok(()));
+        assert_eq!(steal_lease(&mut engine, "t", 0, t, &stall), Ok("v".to_string()));
+        assert_eq!(engine.evictions_in_window(t), 3, "top steals spend nothing");
+    }
+
+    #[test]
+    fn parked_holder() {
+        let t = t0();
+        // Run end parks the lease; its holder takes it back without queueing.
+        let mut engine = eng(1);
+        add(&mut engine, "s1", Class::Normal, 900);
+        dispatch_turn(&mut engine, 0, "s1", t);
+        end_run(&mut engine, 0, t);
+        assert_eq!(super::parked_holder(&engine, "s1"), Some(0));
+        assert_eq!(super::parked_holder(&engine, "other"), None);
+        // Even a grace-expired park is the holder's until someone takes it.
+        assert_eq!(super::parked_holder(&engine, "s1"), Some(0));
+        dispatch_turn(&mut engine, 0, "s1", t);
+        assert_eq!(engine.slots[0].state, LeaseState::Active);
+        assert_eq!(engine.sessions["s1"].slot, Some(0));
+        assert_eq!(super::parked_holder(&engine, "s1"), None, "leased again, no longer parked");
+
+        // Another request may take a grace-expired park; then the holder has
+        // to queue like anyone else.
+        let mut engine = eng(1);
+        add(&mut engine, "s1", Class::Low, 900);
+        add(&mut engine, "taker", Class::Normal, 900);
+        dispatch_turn(&mut engine, 0, "s1", t);
+        end_run(&mut engine, 0, t); // low: grace 0, already past
+        assert_eq!(find_slot(&engine, "taker", t, &stall), Ok(0));
+        dispatch_turn(&mut engine, 0, "taker", t);
+        assert_eq!(super::parked_holder(&engine, "s1"), None, "park taken: holder queues normally");
+
+        // Pass level: "Return inside grace skips the queue".
+        let mut engine = eng(1);
+        add(&mut engine, "s1", Class::Normal, 900);
+        add(&mut engine, "s2", Class::Normal, 900);
+        dispatch_turn(&mut engine, 0, "s1", t);
+        hold_for_tools(&mut engine, 0, t, 10.0, 600.0); // deadline t + 25
+        engine.queue.push_back(req("s2", at(t, 1)));
+        // s1's new run arrives after the park fires: it is a run start facing
+        // its parked lease.
+        engine.sessions.get_mut("s1").unwrap().note_response(at(t, 26), false, 900);
+        let mut s1 = req("s1", at(t, 26));
+        s1.run_start = true;
+        s1.mid_run = false;
+        engine.queue.push_back(s1);
+        let mut sink = VecSink::default();
+        let mut ledger = pass::FairnessLedger::new();
+        let out = pass::schedule(&mut engine, &mut ledger, &pass::AllowAll, at(t, 26), &mut sink);
+        assert_eq!(out.dispatched, vec![("s1".to_string(), 0)], "holder takes its own slot");
+        assert_eq!(sink.dispatched, vec![("s1".to_string(), 0)]);
+        assert_eq!(engine.queue.len(), 1, "the queued request stays waiting");
+        assert_eq!(engine.queue[0].session, "s2");
+
+        // Pass level: "Parked low run still passes admission" — the parked
+        // lease stays untouched while the run waits at its throttle boundary.
+        let mut engine = eng(1);
+        add(&mut engine, "s1", Class::Low, 900);
+        dispatch_turn(&mut engine, 0, "s1", t);
+        end_run(&mut engine, 0, t);
+        let mut s1 = req("s1", at(t, 5));
+        s1.run_start = true;
+        s1.mid_run = false;
+        engine.queue.push_back(s1);
+        let mut sink = VecSink::default();
+        let mut ledger = pass::FairnessLedger::new();
+        pass::schedule(&mut engine, &mut ledger, &DenyLowRunStart, at(t, 5), &mut sink);
+        assert!(sink.dispatched.is_empty());
+        assert_eq!(sink.stalls, vec![("s1".to_string(), "load_high".to_string())]);
+        assert_eq!(engine.slots[0].state, LeaseState::Parked, "park untouched");
+    }
 }
