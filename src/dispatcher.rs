@@ -1187,6 +1187,12 @@ pub fn sanitize_identity(raw: &str) -> String {
 pub struct Affinity {
     pub backend_url: String,
     last_use: std::time::Instant,
+    /// Hard engine pin (design D6): the session leases (or warm-resides) on
+    /// a lease-mode engine, so its turns come back to this engine even when
+    /// another one idles — `sticky_lag` never moves it. The health round
+    /// drops the pin when the engine falls offline, and the session then
+    /// routes normally, pays one cold prefill and pins to its new engine.
+    hard: bool,
 }
 
 /// An operator's priority pin on one conversation, with when it was set (idle
@@ -2002,6 +2008,11 @@ fn pick_sticky_backend(
         .load(std::sync::atomic::Ordering::Relaxed);
     let now = std::time::Instant::now();
     let mut table = state.affinity.lock_or_recover();
+    // A lease-mode engine pin is hard: while the remembered backend is
+    // eligible (online and serving the model — offline pins were released
+    // with the health round anyway) the conversation stays there even
+    // over the lag bar; the turn queues behind its own engine's work.
+    let hard = table.get(key).is_some_and(|a| a.hard);
     let idx = table.get(key).and_then(|a| {
         // Fresh = remembered no longer ago than the TTL.
         if now.saturating_duration_since(a.last_use) > ttl {
@@ -2012,7 +2023,7 @@ fn pick_sticky_backend(
             .copied()
             .find(|&i| backends[i].url == a.backend_url)
     })?;
-    if !top && backends[idx].active_requests > min_conns + lag as usize {
+    if !top && !hard && backends[idx].active_requests > min_conns + lag as usize {
         state
             .metrics
             .inc(&crate::metrics::AFFINITY_DECISIONS, &["moved"], 1.0);
@@ -2030,6 +2041,9 @@ fn record_affinity(state: &AppState, key: &SessionKey, backend_url: &str) {
     let mut table = state.affinity.lock_or_recover();
     match table.get_mut(key) {
         Some(a) => {
+            // A move to another backend drops a hard pin that was never
+            // released with the engine (e.g. the engine left lease mode).
+            a.hard = a.hard && a.backend_url == backend_url;
             a.backend_url = backend_url.to_string();
             a.last_use = std::time::Instant::now();
         }
@@ -2039,10 +2053,47 @@ fn record_affinity(state: &AppState, key: &SessionKey, backend_url: &str) {
                 Affinity {
                     backend_url: backend_url.to_string(),
                     last_use: std::time::Instant::now(),
+                    hard: false,
                 },
             );
         }
     }
+}
+
+/// Hard-pin a session to its lease-mode engine (design D6): called when the
+/// lease scheduler granted this session a slot, so its next turns keep the
+/// warm KV there instead of drifting to an emptier engine.
+fn pin_engine(state: &AppState, key: &SessionKey, backend_url: &str) {
+    let mut table = state.affinity.lock_or_recover();
+    match table.get_mut(key) {
+        Some(a) => {
+            a.backend_url = backend_url.to_string();
+            a.last_use = std::time::Instant::now();
+            a.hard = true;
+        }
+        None => {
+            table.insert(
+                key.clone(),
+                Affinity {
+                    backend_url: backend_url.to_string(),
+                    last_use: std::time::Instant::now(),
+                    hard: true,
+                },
+            );
+        }
+    }
+}
+
+/// Drop the engine pins of backends that are offline (called from the health
+/// round): the pinned sessions' next turns route by normal eligibility,
+/// pay one cold prefill, and pin to whichever engine serves them. When the
+/// old engine returns they stay put — spec "Engine return causes no move".
+fn release_offline_engine_pins(state: &AppState, offline: &[String]) {
+    if offline.is_empty() {
+        return;
+    }
+    let mut table = state.affinity.lock_or_recover();
+    table.retain(|_, a| !(a.hard && offline.iter().any(|u| u == &a.backend_url)));
 }
 
 /// Drop conversations idle for longer than `sticky_ttl`, then the idlest past
@@ -3622,6 +3673,16 @@ pub async fn scheduler_sync_round(state: &Arc<AppState>) {
             .map(|b| (b.url.clone(), b.scheduler_mode, b.detected_slots, b.token.clone()))
             .collect()
     };
+    // Engine-pin failover (D6): backends this round found offline lose their
+    // hard pins, so those sessions route by normal eligibility from now on.
+    let offline: Vec<String> = {
+        let bs = state.backends.lock_or_recover();
+        bs.iter()
+            .filter(|b| !b.is_online || b.disabled)
+            .map(|b| b.url.clone())
+            .collect()
+    };
+    release_offline_engine_pins(state, &offline);
     for (url, mode, slots, token) in snapshot {
         state.scheduler.sync_backend(&url, mode, slots);
         if state.scheduler.claim_timer(&url) {
@@ -3640,6 +3701,11 @@ async fn run_engine_scheduler(state: Arc<AppState>, url: String, token: Option<S
     while let Some(rt) = state.scheduler.get(&url) {
         rt.poll_telemetry(&client, token.as_deref()).await;
         rt.run_pass(std::time::Instant::now());
+        // The pass can lease a queued request (a steal it decides becomes
+        // visible only in the state). Wake every queue hold parked on
+        // `kicked` so it re-asks its grant and learns about it — the hold
+        // would otherwise sleep until its own deadline with the lease held.
+        rt.kicked.notify_waiters();
         let wake = rt.wake_after();
         tokio::select! {
             _ = rt.kicked.notified() => {}
@@ -3924,7 +3990,14 @@ pub async fn run_worker(state: Arc<AppState>) {
             // Lease scheduler: the fresh slot probe resolves each backend's
             // mode, and engines that just entered lease mode get their loop.
             scheduler_sync_round(&health_state).await;
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            let round = std::time::Duration::from_secs(
+                health_state
+                    .scheduler
+                    .settings()
+                    .health_round_s
+                    .max(1),
+            );
+            tokio::time::sleep(round).await;
         }
     });
 
@@ -4993,7 +5066,16 @@ pub async fn run_worker(state: Arc<AppState>) {
                         match lease_queue_hold(&state_clone, rt, &backend_url, &task, &sess, &run_id, run_start)
                             .await
                         {
-                            LeaseHold::Granted { early } => lease_early = early,
+                            LeaseHold::Granted { early } => {
+                                lease_early = early;
+                                // Design D6: the session now leases a slot
+                                // here — pin its turns to this engine while
+                                // the engine is online (sticky lag no longer
+                                // moves it).
+                                if let Some(key) = task.session_key.as_ref() {
+                                    pin_engine(&state_clone, key, &backend_url);
+                                }
+                            }
                             LeaseHold::Answered => lease_answered = true,
                             LeaseHold::Gone => lease_answered = true,
                         }
@@ -5102,6 +5184,11 @@ pub async fn run_worker(state: Arc<AppState>) {
                         match res_fut.await {
                             Ok(response) => {
                                 let status = response.status();
+                                // The upstream answered: this turn produced.
+                                // The stale-run safety net stands down.
+                                if let Some(sess) = lease_session.as_deref() {
+                                    state_clone.scheduler.note_run_live(&backend_url, sess);
+                                }
                                 let mut headers = response.headers().clone();
                                 headers.remove(axum::http::header::TRANSFER_ENCODING);
                                 headers.remove(axum::http::header::CONTENT_LENGTH);
@@ -5513,6 +5600,13 @@ pub async fn run_worker(state: Arc<AppState>) {
                                         );
                                     }
                                 } else {
+                                    // The client vanished before the response
+                                    // head: the turn it waited for will never
+                                    // reach it — free the lease (resident KV
+                                    // kept) instead of holding the slot.
+                                    if let Some(sess) = lease_session.as_deref() {
+                                        state_clone.scheduler.note_disconnect(&backend_url, sess);
+                                    }
                                     outcome("tenant_gone", Default::default(), false);
                                 }
                                 // Mark-only, and after the fact on purpose: the
@@ -5555,12 +5649,12 @@ pub async fn run_worker(state: Arc<AppState>) {
                             }
                             Err(e) => {
                                 let err_msg = Arc::new(format!("upstream error: {}", e));
-                                // The turn ended without a tool call: lease
-                                // mode parks the run (the answer never came).
+                                // The upstream call failed before or at stream
+                                // start: nothing was produced. This is the
+                                // disconnect path — free the lease (resident
+                                // KV kept), never hold a dead stream's slot.
                                 if let Some(sess) = lease_session.as_deref() {
-                                    state_clone.scheduler.note_turn_end_pred(
-                                        &backend_url, sess, false, 0, None, &[],
-                                    );
+                                    state_clone.scheduler.note_disconnect(&backend_url, sess);
                                 }
                                 state_clone.convlog.note(crate::convlog::Note::Resp(Box::new(
                                     crate::convlog::Resp {
@@ -8927,6 +9021,7 @@ mod tests {
             Affinity {
                 backend_url: url.to_string(),
                 last_use: now,
+            hard: false,
             },
         )]);
         let empty_aff: HashMap<SessionKey, Affinity> = HashMap::new();
@@ -9670,6 +9765,7 @@ mod tests {
             Affinity {
                 backend_url: "http://127.0.0.1:11434".into(),
                 last_use: std::time::Instant::now(),
+            hard: false,
             },
         );
         let mut backends = state.backends.lock_or_recover().clone();
@@ -9960,6 +10056,7 @@ mod tests {
                     backend_url: "http://127.0.0.1:11434".into(),
                     last_use: std::time::Instant::now()
                         - std::time::Duration::from_secs(1900),
+                hard: false,
                 },
             );
             // Points at a backend the proxy no longer has.
@@ -9968,6 +10065,7 @@ mod tests {
                 Affinity {
                     backend_url: "http://127.0.0.1:9".into(),
                     last_use: std::time::Instant::now(),
+                hard: false,
                 },
             );
             for id in ["fresh-b", "fresh-a"] {
@@ -9976,6 +10074,7 @@ mod tests {
                     Affinity {
                         backend_url: "http://127.0.0.1:11434".into(),
                         last_use: std::time::Instant::now(),
+                    hard: false,
                     },
                 );
             }
@@ -10009,6 +10108,7 @@ mod tests {
             Affinity {
                 backend_url: home.0.clone(),
                 last_use: std::time::Instant::now(),
+            hard: false,
             },
         );
 
@@ -10032,6 +10132,61 @@ mod tests {
     /// conversation, and the mapping follows the move so the turn after it does
     /// not move twice. Busy backends are stated as counters here, which is what
     /// the picker reads; the end-to-end test above covers the live path.
+    /// A hard engine pin (lease mode, design D6) is no preference: the
+    /// conversation keeps coming back to its engine however idle the other
+    /// one is — its turn queues behind its own engine's work. When the
+    /// health round sees the engine offline the pin is released, the session
+    /// routes normally, and the returned engine causes no move back.
+    #[test]
+    fn a_pinned_session_ignores_an_empty_engine_and_dies_when_offline() {
+        let state = new_test_state(vec![
+            "http://127.0.0.1:11434".into(),
+            "http://127.0.0.1:11435".into(),
+        ]);
+        state
+            .sticky_ttl
+            .store(1800, std::sync::atomic::Ordering::Relaxed);
+        state
+            .sticky_lag
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        let k = key("thread", "m");
+        pin_engine(&state, &k, "http://127.0.0.1:11434");
+        let backends: Vec<BackendStatus> = state.backends.lock_or_recover().clone();
+        let eligible: Vec<usize> = vec![0, 1];
+        let mut busy = backends.clone();
+        busy[0].active_requests = 5;
+        // Pinned: the lag bar is skipped, the turn queues behind its own
+        // engine even with the other one idle.
+        assert_eq!(
+            pick_sticky_backend(&state, &k, &eligible, &busy, 0, false),
+            Some(0),
+            "a hard pin ignores the emptier engine"
+        );
+        // An ordinary (fair-mode) sticky preference loses the conversation
+        // at the same load — the preference rules are untouched.
+        state
+            .affinity
+            .lock_or_recover()
+            .get_mut(&k)
+            .unwrap()
+            .hard = false;
+        assert_eq!(pick_sticky_backend(&state, &k, &eligible, &busy, 0, false), None);
+        // Offline releases the pin entirely: normal eligibility routes the
+        // next turn, and the pin never re-arms for the old engine.
+        pin_engine(&state, &k, "http://127.0.0.1:11434");
+        release_offline_engine_pins(&state, &["http://127.0.0.1:11434".to_string()]);
+        assert_eq!(pick_sticky_backend(&state, &k, &eligible, &busy, 0, false), None);
+        // An unrelated pin stays: only the offline engine's pins die.
+        let k2 = key("other", "m");
+        pin_engine(&state, &k2, "http://127.0.0.1:11435");
+        release_offline_engine_pins(&state, &["http://127.0.0.1:11434".to_string()]);
+        assert!(state
+            .affinity
+            .lock_or_recover()
+            .get(&k2)
+            .is_some_and(|a| a.hard));
+    }
+
     #[test]
     fn a_busy_sticky_backend_loses_the_conversation() {
         let state = new_test_state(vec![
@@ -10047,6 +10202,7 @@ mod tests {
             Affinity {
                 backend_url: "http://127.0.0.1:11434".into(),
                 last_use: std::time::Instant::now(),
+            hard: false,
             },
         );
         let backends: Vec<BackendStatus> = state.backends.lock_or_recover().clone();

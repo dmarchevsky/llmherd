@@ -19,7 +19,7 @@ use crate::lock::LockExt;
 use crate::scheduler::admit::{Admission, AdmissionView};
 use crate::config::SchedulerMode;
 use crate::scheduler::config::{resolve_scheduler, SchedulerKind, SchedulerSettings};
-use crate::scheduler::engine::{Engine, SessionId};
+use crate::scheduler::engine::{Engine, LeaseState, SessionId};
 use crate::scheduler::gate::PrefillGate;
 use crate::scheduler::harness::PlaceBook;
 use crate::scheduler::lease;
@@ -535,6 +535,21 @@ impl SchedulerRegistry {
         let view = rt.view.lock_or_recover().clone();
         let granted = {
             let st = &mut *rt.state.lock_or_recover();
+            // Resume path: a pass this seam ran earlier — or the engine
+            // timer's pass — already leased this session a slot. The
+            // dispatcher learns of grants only through here, so an ACTIVE
+            // lease of this session answers as granted (at most one lease
+            // per session, so this is never a double dispatch).
+            if st
+                .engine
+                .slots
+                .iter()
+                .any(|s| s.state == LeaseState::Active && s.session.as_deref() == Some(session))
+            {
+                st.engine.queue.retain(|q| q.session != session);
+                st.stalls.remove(session);
+                true
+            } else {
             st.waste
                 .fold(&st.engine, throttle_waiters(&st.stalls), now);
             // The warm guess rides with the request: the completion scores it.
@@ -587,6 +602,7 @@ impl SchedulerRegistry {
             let mut sink = SinkRun::default();
             run_pass_state(st, &view, now, &mut sink);
             sink.grants.contains(session)
+            }
         };
         rt.kicked.notify_waiters();
         Some(granted)
@@ -702,12 +718,28 @@ impl SchedulerRegistry {
     }
 
     /// The first token arrived: the prefill gate's busy holder is done
-    /// (gate rule: one prefill at a time). Safe to call for any session.
+    /// (gate rule: one prefill at a time), and the lease has produced output
+    /// — the stale-run safety net stands down. Safe to call for any session.
     pub fn note_prefill_done(&self, url: &str, session: &str) {
         let Some(rt) = self.get(url) else {
             return;
         };
-        rt.state.lock_or_recover().gate.note_prefill_done(session);
+        {
+            let mut st = rt.state.lock_or_recover();
+            st.gate.note_prefill_done(session);
+            lease::note_produced(&mut st.engine, session);
+        }
+        rt.kicked.notify_waiters();
+    }
+
+    /// The upstream response head arrived for a granted turn: the turn is
+    /// live (it produced), so the stale-run safety net stands down. Safe to
+    /// call for any session.
+    pub fn note_run_live(&self, url: &str, session: &str) {
+        let Some(rt) = self.get(url) else {
+            return;
+        };
+        lease::note_produced(&mut rt.state.lock_or_recover().engine, session);
     }
 
     /// The client disconnected: the lease frees (resident KV kept), a queued
@@ -1006,6 +1038,49 @@ mod tests {
         let rt = r.get("http://e").unwrap();
         assert!(rt.wake_after() <= Duration::from_secs(5));
         assert!(r.tick().is_some() || r.urls().is_empty());
+    }
+
+    #[test]
+    fn lease_resume_and_single_slot() {
+        // The dispatcher learns of a lease only through this seam. A pass
+        // (the engine timer's, or an earlier grant of this same request)
+        // that already leased the session's slot therefore answers the next
+        // grant as granted — and a session never ends up holding two slots.
+        let r = reg();
+        assert_eq!(
+            r.sync_backend("http://e", Some(SchedulerMode::Lease), Some(2)),
+            SchedulerKind::Lease
+        );
+        let g = GrantReq {
+            session: "a",
+            class: Class::Normal,
+            run_start: true,
+            warm: false,
+            uncached_tokens: 0,
+            max_queue_s: None,
+            run_id: "",
+            fairness_group: "",
+            no_kv_guard: false,
+        };
+        assert_eq!(r.grant("http://e", &g), Some(true));
+        // The repeat grant (the lease is already ACTIVE for this session)
+        // resumes as granted and does not re-queue or take a second slot.
+        assert_eq!(r.grant("http://e", &g), Some(true));
+        let rt = r.get("http://e").unwrap();
+        let st = rt.state.lock_or_recover();
+        assert_eq!(
+            st.engine
+                .slots
+                .iter()
+                .filter(|s| s.session.as_deref() == Some("a"))
+                .count(),
+            1,
+            "at most one lease per session"
+        );
+        assert!(
+            st.engine.queue.iter().all(|q| q.session != "a"),
+            "the resume path does not re-queue"
+        );
     }
 
     #[test]
