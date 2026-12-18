@@ -773,7 +773,8 @@ mod tests {
     }
     /// Lease `id` onto `slot` and put it in a tool wait with `pred` predicted
     /// and `timeout` bound, starting at `now`.
-    fn hold(engine: &mut Engine, slot: usize, id: &str, class: Class, ctx: u64, pred: f64, timeout: f64, now: Instant) {
+    fn hold(engine: &mut Engine, slot: usize, id: &str, class: Class, ctx: u64, waits: (f64, f64), now: Instant) {
+        let (pred, timeout) = waits;
         add(engine, id, class, ctx);
         dispatch_turn(engine, slot, id, now);
         hold_for_tools(engine, slot, now, timeout, pred);
@@ -928,7 +929,7 @@ mod tests {
         let mut engine = eng(1);
         add(&mut engine, "v", Class::Normal, 900);
         add(&mut engine, "r", Class::High, 700);
-        hold(&mut engine, 0, "v", Class::Normal, 900, 600.0, 600.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 900, (600.0, 600.0), t);
         steal_lease(&mut engine, "r", 0, t, &stall).unwrap();
         engine.slots[0].reclaim_marked = true;
         let effects = apply_turn_marks(&mut engine, 0, t);
@@ -997,7 +998,7 @@ mod tests {
         // HELD: "Short wait is not stealable" — normal vs normal, expected
         // back in 60 s with a 60k context: 60 s < 5 × 60 + 30 s.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 60_000, 60.0, 600.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 60_000, (60.0, 600.0), t);
         add(&mut engine, "asker", Class::Normal, 900);
         let block = find_slot(&engine, "asker", t, &stall).unwrap_err();
         assert_eq!(block.kind, FindingBlock::SlotHeldForReturn);
@@ -1008,7 +1009,7 @@ mod tests {
         park(&mut engine, 0, t);
         let _ = engine.slots[0].state;
         let mut engine = eng(1);
-        hold(&mut engine, 0, "vbg", Class::Background, 60_000, 60.0, 600.0, t);
+        hold(&mut engine, 0, "vbg", Class::Background, 60_000, (60.0, 600.0), t);
         add(&mut engine, "taker", Class::Low, 900);
         assert_eq!(find_slot(&engine, "taker", t, &stall), Ok(0), "k=0 over a low/bg hold");
 
@@ -1029,14 +1030,14 @@ mod tests {
 
         // The finding blocks the anti-thrash guards raise.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 1000, 600.0, 600.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 1000, (600.0, 600.0), t);
         add(&mut engine, "asker", Class::Normal, 900);
         for _ in 0..engine.settings.max_evictions_per_10min {
             engine.spend_eviction(t);
         }
         assert_eq!(find_slot(&engine, "asker", t, &stall).unwrap_err().kind, FindingBlock::EvictionBudget);
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 1000, 600.0, 600.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 1000, (600.0, 600.0), t);
         add(&mut engine, "asker", Class::Normal, 900);
         note_readmitted(&mut engine, "v", t);
         assert_eq!(find_slot(&engine, "asker", t, &stall).unwrap_err().kind, FindingBlock::VictimImmune);
@@ -1063,7 +1064,7 @@ mod tests {
         let t = t0();
         // The spec scenario: expected back in 60 s, 60k context, same class.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 60_000, 60.0, 600.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 60_000, (60.0, 600.0), t);
         add(&mut engine, "r", Class::Normal, 900);
         assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::TooShort));
         // high against the same normal hold: 60 s < 2 × 60 + 30 s still.
@@ -1071,17 +1072,17 @@ mod tests {
         assert_eq!(steal_test(&engine, "rh", 0, t, &stall), Err(StealBlock::TooShort));
         // A long hold pays: expected back in 600 s with a small context.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 1_000, 600.0, 900.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, (600.0, 900.0), t);
         add(&mut engine, "r", Class::Normal, 900);
         assert_eq!(steal_test(&engine, "r", 0, t, &stall), Ok(()));
         // min_steal_s floor: even a zero-stall victim needs 30 s.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 0, 10.0, 600.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 0, (10.0, 600.0), t);
         assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::TooShort));
 
         // Background never steals, even over a background peer's long hold.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "vbg", Class::Background, 1_000, 600.0, 900.0, t);
+        hold(&mut engine, 0, "vbg", Class::Background, 1_000, (600.0, 900.0), t);
         add(&mut engine, "rbg", Class::Background, 900);
         assert_eq!(steal_test(&engine, "rbg", 0, t, &stall), Err(StealBlock::BackgroundNever));
         let block = find_slot(&engine, "rbg", t, &stall).unwrap_err();
@@ -1089,7 +1090,7 @@ mod tests {
 
         // Never a top victim, never an ACTIVE lease.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Top, 1_000, 600.0, 900.0, t);
+        hold(&mut engine, 0, "v", Class::Top, 1_000, (600.0, 900.0), t);
         add(&mut engine, "r", Class::Normal, 900);
         assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::ClassBar));
         let mut engine = eng(1);
@@ -1100,7 +1101,7 @@ mod tests {
         // Lindy growth: the spec's example — a predicted 5 s wait running
         // 40 s under a 300 s timeout reads T_rem = 40 s.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 1_000, 5.0, 300.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, (5.0, 300.0), t);
         let grown = t_rem(&engine, 0, at(t, 40)).unwrap();
         assert!((grown - 40.0).abs() < 0.001, "Lindy growth: got {grown}");
         assert_eq!(t_rem(&engine, 0, t), Some(5.0));
@@ -1109,7 +1110,7 @@ mod tests {
 
         // steal_lease transfers the lease, marks the borrow and spends budget.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 1_000, 600.0, 900.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, (600.0, 900.0), t);
         add(&mut engine, "r", Class::Normal, 900);
         assert_eq!(steal_lease(&mut engine, "r", 0, t, &stall), Ok("v".to_string()));
         assert_eq!(engine.slots[0].session.as_deref(), Some("r"));
@@ -1118,12 +1119,12 @@ mod tests {
         assert_eq!(engine.evictions_in_window(t), 1);
         // An immune victim declines; the budget blocks a fourth steal.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 1_000, 600.0, 900.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, (600.0, 900.0), t);
         add(&mut engine, "r", Class::Normal, 900);
         note_readmitted(&mut engine, "v", t);
         assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::VictimImmune));
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 1_000, 600.0, 900.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, (600.0, 900.0), t);
         add(&mut engine, "r", Class::Normal, 900);
         for _ in 0..3 {
             engine.spend_eviction(t);
@@ -1142,7 +1143,7 @@ mod tests {
         // Path 1: a FREE slot exists — the lender takes it, the borrower
         // keeps the borrowed slot and the borrow is settled.
         let mut engine = eng(2);
-        hold(&mut engine, 0, "v", Class::Normal, 900, 600.0, 900.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 900, (600.0, 900.0), t);
         add(&mut engine, "r", Class::High, 700);
         steal_lease(&mut engine, "r", 0, t, &stall).unwrap();
         assert_eq!(lender_returns(&mut engine, "v", t), Some(LenderReturn::FreeSlot(1)));
@@ -1154,7 +1155,7 @@ mod tests {
         // reclaim fires at the borrower's next turn boundary; the borrower
         // goes cold and re-queued mid-run (penalty capped at one turn).
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 900, 600.0, 900.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 900, (600.0, 900.0), t);
         add(&mut engine, "r", Class::High, 700);
         steal_lease(&mut engine, "r", 0, t, &stall).unwrap();
         assert_eq!(
@@ -1176,7 +1177,7 @@ mod tests {
         // The caller re-queues the borrower cold; a later lender without the
         // session on file just clears the mark.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 900, 600.0, 900.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 900, (600.0, 900.0), t);
         add(&mut engine, "r", Class::High, 700);
         steal_lease(&mut engine, "r", 0, t, &stall).unwrap();
         lender_returns(&mut engine, "v", t).unwrap();
@@ -1201,7 +1202,7 @@ mod tests {
         // Immunity guards steal only: a re-admitted background is still a
         // fair eviction victim at its turn boundary.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "bg", Class::Background, 1_000, 600.0, 900.0, t);
+        hold(&mut engine, 0, "bg", Class::Background, 1_000, (600.0, 900.0), t);
         add(&mut engine, "r", Class::Normal, 900);
         note_readmitted(&mut engine, "bg", t);
         assert_eq!(steal_test(&engine, "r", 0, t, &stall), Err(StealBlock::VictimImmune));
@@ -1216,7 +1217,7 @@ mod tests {
 
         // Top work is exempt from the budget and never spends it.
         let mut engine = eng(1);
-        hold(&mut engine, 0, "v", Class::Normal, 1_000, 600.0, 900.0, t);
+        hold(&mut engine, 0, "v", Class::Normal, 1_000, (600.0, 900.0), t);
         add(&mut engine, "t", Class::Top, 900);
         for _ in 0..3 {
             engine.spend_eviction(t);

@@ -654,3 +654,397 @@ pub fn stall_codes(out: &PassOutcome) -> Vec<(&str, &str)> {
         .map(|(s, st)| (s.as_str(), st.reason.code()))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheduler::engine::Class;
+    use crate::scheduler::lease;
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    fn t0() -> Instant {
+        Instant::now()
+    }
+    fn at(base: Instant, secs: u64) -> Instant {
+        base + Duration::from_secs(secs)
+    }
+    fn eng(n: usize) -> Engine {
+        Engine::new("http://e", n, &Default::default())
+    }
+    fn add(engine: &mut Engine, id: &str, class: Class) {
+        engine.session_mut(id, class);
+    }
+    fn req(session: &str, arrived: Instant) -> QueuedRequest {
+        QueuedRequest {
+            session: session.to_string(),
+            tenant: session.to_string(),
+            fairness_group: "default".to_string(),
+            arrived_at: arrived,
+            mid_run: true,
+            run_start: false,
+            warm: false,
+            max_queue_s: None,
+            reclaim: false,
+        }
+    }
+    fn run_start(mut r: QueuedRequest) -> QueuedRequest {
+        r.run_start = true;
+        r.mid_run = false;
+        r
+    }
+    /// slot0 is ACTIVE with a turn that cannot be touched; the queue fights
+    /// over what is left.
+    fn busy_one(mut engine: Engine, t: Instant) -> Engine {
+        add(&mut engine, "owner", Class::Normal);
+        lease::dispatch_turn(&mut engine, 0, "owner", t);
+        engine
+    }
+
+    #[derive(Default)]
+    struct VecSink {
+        dispatched: Vec<(String, usize)>,
+        stalls: Vec<(String, String)>,
+        giveups: Vec<(String, u16)>,
+    }
+    impl PassSink for VecSink {
+        fn dispatch(&mut self, session: &str, slot: usize) {
+            self.dispatched.push((session.to_string(), slot));
+        }
+        fn stall(&mut self, session: &str, stall: Stall) {
+            self.stalls.push((session.to_string(), stall.reason.code().to_string()));
+        }
+        fn give_up(&mut self, session: &str, status: u16, _nums: Vec<(&'static str, String)>) {
+            self.giveups.push((session.to_string(), status));
+        }
+    }
+
+    fn run(engine: &mut Engine, hooks: &dyn PassHooks, now: Instant, sink: &mut VecSink) -> PassOutcome {
+        let mut ledger = FairnessLedger::new();
+        schedule(engine, &mut ledger, hooks, now, sink)
+    }
+
+    struct OrderHooks {
+        log: RefCell<Vec<&'static str>>,
+    }
+    impl PassHooks for OrderHooks {
+        fn top_handling(&self, _e: &mut Engine, _n: Instant) {
+            self.log.borrow_mut().push("top");
+        }
+        fn mark_evictions(&self, _e: &mut Engine, _n: Instant) {
+            self.log.borrow_mut().push("mark");
+        }
+    }
+
+    struct ThrottleAll;
+    impl PassHooks for ThrottleAll {
+        fn top_throttle(&self, _e: &Engine, _r: &QueuedRequest, class: Class) -> bool {
+            class != Class::Top
+        }
+        fn admit_run_start(&self, _e: &Engine, _r: &QueuedRequest, _c: Class) -> Admit {
+            Admit::Deny(StallReason::LoadHigh)
+        }
+    }
+
+    struct DenyLowRunStart;
+    impl PassHooks for DenyLowRunStart {
+        fn admit_run_start(&self, _e: &Engine, _r: &QueuedRequest, class: Class) -> Admit {
+            if class == Class::Low {
+                Admit::Deny(StallReason::LoadHigh)
+            } else {
+                Admit::Allow
+            }
+        }
+    }
+
+    struct GateBlock;
+    impl PassHooks for GateBlock {
+        fn prefill_gate(&self, _e: &Engine, _r: &QueuedRequest, _c: Class) -> Gate {
+            Gate::Block(StallReason::PrefillGate)
+        }
+    }
+
+    #[test]
+    fn event() {
+        let t = t0();
+        // Hook order: top handling before eviction marking.
+        let hooks = OrderHooks {
+            log: RefCell::new(Vec::new()),
+        };
+        let mut engine = eng(1);
+        let mut sink = VecSink::default();
+        let mut ledger = FairnessLedger::new();
+        schedule(&mut engine, &mut ledger, &hooks, t, &mut sink);
+        assert_eq!(*hooks.log.borrow(), vec!["top", "mark"]);
+
+        // "Expiry without traffic": the pass at the timer wake parks the HELD
+        // lease, and a queued request takes the slot (high may take a normal's
+        // park inside grace).
+        let mut engine = eng(2);
+        add(&mut engine, "s1", Class::Normal);
+        add(&mut engine, "s2", Class::High);
+        lease::dispatch_turn(&mut engine, 0, "s1", t);
+        lease::hold_for_tools(&mut engine, 0, t, 10.0, 600.0); // deadline t+25
+        assert_eq!(
+            next_wakeup(&engine, t),
+            Some(Duration::from_secs(25)),
+            "the timer wakes at the deadline"
+        );
+        engine.queue.push_back(req("s2", at(t, 1)));
+        let mut sink = VecSink::default();
+        let out = run(&mut engine, &AllowAll, at(t, 26), &mut sink);
+        assert_eq!(out.dispatched, vec![("s2".to_string(), 1)]);
+        assert_eq!(sink.dispatched, vec![("s2".to_string(), 1)]);
+        assert!(out.stalls.is_empty());
+        assert_eq!(engine.slots[0].state, LeaseState::Parked, "expired without traffic");
+        // Timer now wakes at the park grace end: parked at t+26, +60.
+        assert_eq!(out.wake_after, Some(Duration::from_secs(60)));
+
+        // Engine without slots: everything stalls engine_unavailable.
+        let mut engine = eng(0);
+        engine.queue.push_back(req("q", t));
+        let mut sink = VecSink::default();
+        let out = run(&mut engine, &AllowAll, t, &mut sink);
+        assert_eq!(stall_codes(&out), vec![("q", "engine_unavailable")]);
+        assert_eq!(sink.stalls, vec![("q".to_string(), "engine_unavailable".to_string())]);
+
+        // Give-up answers (stub): a request past max_queue_s reports 429 and
+        // keeps its queue place until the hold lands (slice 8).
+        let mut engine = busy_one(eng(1), t);
+        add(&mut engine, "q", Class::Normal);
+        let mut r = req("q", t - Duration::from_secs(20));
+        r.max_queue_s = Some(Duration::from_secs(10));
+        engine.queue.push_back(r);
+        let mut sink = VecSink::default();
+        run(&mut engine, &AllowAll, t, &mut sink);
+        assert_eq!(sink.giveups, vec![("q".to_string(), 429)]);
+        assert_eq!(engine.queue.len(), 1, "stays queued until slice 8 answers it");
+        assert_eq!(sink.stalls.len(), 1, "exactly one stall reason");
+    }
+
+    #[test]
+    fn rank() {
+        let t = t0();
+        // Mid-run ranks above a new run of the same class.
+        let mut engine = busy_one(eng(2), t);
+        add(&mut engine, "a", Class::Normal);
+        add(&mut engine, "b", Class::Normal);
+        engine.queue.push_back(run_start(req("a", t)));
+        engine.queue.push_back(req("b", at(t, 1)));
+        let mut sink = VecSink::default();
+        let out = run(&mut engine, &AllowAll, t, &mut sink);
+        assert_eq!(out.dispatched, vec![("b".to_string(), 1)], "mid-run takes the slot");
+        assert_eq!(stall_codes(&out), vec![("a", "queued_behind")]);
+
+        // Warm beats fairness: the busy tenant's warm request dispatches
+        // before a cold request of an idle tenant.
+        let mut engine = busy_one(eng(2), t);
+        add(&mut engine, "cold", Class::Normal);
+        add(&mut engine, "busy", Class::Normal);
+        let mut sink = VecSink::default();
+        let mut ledger = FairnessLedger::new();
+        ledger.charge_busy(&[("busy".to_string(), "default".to_string())], t, 1800.0);
+        ledger.charge_busy(&[("busy".to_string(), "default".to_string())], at(t, 600), 1800.0);
+        let mut warm = req("busy", at(t, 5));
+        warm.warm = true;
+        engine.queue.push_back(req("cold", t)); // cold, idle tenant, first in
+        engine.queue.push_back(warm);
+        schedule(&mut engine, &mut ledger, &AllowAll, at(t, 5), &mut sink);
+        assert_eq!(sink.dispatched, vec![("busy".to_string(), 1)], "warm beats fairness");
+
+        // Within the same warmth the busier tenant waits; a heavier fairness
+        // weight buys it back.
+        let mut engine = busy_one(eng(2), t);
+        add(&mut engine, "x", Class::Normal);
+        add(&mut engine, "y", Class::Normal);
+        let mut ledger = FairnessLedger::new();
+        ledger.charge_busy(&[("x".to_string(), "default".to_string())], t, 1800.0);
+        ledger.charge_busy(&[("x".to_string(), "default".to_string())], at(t, 500), 1800.0);
+        engine.queue.push_back(req("x", t));
+        engine.queue.push_back(req("y", at(t, 1)));
+        let mut sink = VecSink::default();
+        schedule(&mut engine, &mut ledger, &AllowAll, at(t, 500), &mut sink);
+        assert_eq!(sink.dispatched, vec![("y".to_string(), 1)], "lower weighted usage first");
+
+        let mut engine = busy_one(eng(2), t);
+        add(&mut engine, "x", Class::Normal);
+        let mut x = req("x", t);
+        x.fairness_group = "slow".to_string();
+        add(&mut engine, "z", Class::Normal);
+        let mut z = req("z", at(t, 1));
+        z.fairness_group = "slow".to_string();
+        engine.queue.push_back(x);
+        engine.queue.push_back(z);
+        let mut ledger = FairnessLedger::new();
+        ledger.charge_busy(&[("x".to_string(), "slow".to_string())], t, 1800.0);
+        ledger.charge_busy(&[("x".to_string(), "slow".to_string())], at(t, 600), 1800.0);
+        ledger.charge_busy(&[("z".to_string(), "slow".to_string())], t, 1800.0);
+        ledger.charge_busy(&[("z".to_string(), "slow".to_string())], at(t, 1000), 1800.0);
+        ledger.set_weight("slow", 4.0);
+        let mut sink = VecSink::default();
+        schedule(&mut engine, &mut ledger, &AllowAll, at(t, 1000), &mut sink);
+        assert_eq!(
+            sink.dispatched,
+            vec![("z".to_string(), 1)],
+            "usage / fairness_weight decides"
+        );
+
+        // Level outranks arrival; a lender reclaim ranks first within its class.
+        let mut engine = busy_one(eng(2), t);
+        add(&mut engine, "lo", Class::Low);
+        add(&mut engine, "hi", Class::Normal);
+        engine.queue.push_back(req("lo", t));
+        engine.queue.push_back(req("hi", at(t, 1)));
+        let mut sink = VecSink::default();
+        run(&mut engine, &AllowAll, t, &mut sink);
+        assert_eq!(sink.dispatched, vec![("hi".to_string(), 1)], "higher class first");
+
+        let mut engine = busy_one(eng(2), t);
+        add(&mut engine, "p", Class::Normal);
+        add(&mut engine, "lender", Class::Normal);
+        engine.queue.push_back(req("p", t));
+        let mut lend = req("lender", at(t, 2));
+        lend.reclaim = true;
+        engine.queue.push_back(lend);
+        let mut sink = VecSink::default();
+        run(&mut engine, &AllowAll, t, &mut sink);
+        assert_eq!(sink.dispatched, vec![("lender".to_string(), 1)], "reclaim leads its class");
+
+        // Decay math: half-life decay halves the charge and the weight divides
+        // the share.
+        let mut ledger = FairnessLedger::new();
+        ledger.charge_busy(&[("t".to_string(), "g".to_string())], t, 1800.0);
+        ledger.charge_busy(&[("t".to_string(), "g".to_string())], at(t, 600), 1800.0);
+        assert!((ledger.usage("t", "g", at(t, 600), 1800.0) - 600.0).abs() < 0.01);
+        assert!((ledger.usage("t", "g", at(t, 2400), 1800.0) - 300.0).abs() < 0.01);
+        ledger.set_weight("g", 2.0);
+        assert!((ledger.share("t", "g", at(t, 2400), 1800.0) - 150.0).abs() < 0.01);
+        assert_eq!(ledger.weight("unset"), 1.0);
+
+        // "New prompt after run end is a run start": s1 (PARKED lease, IDLE
+        // session) sends a new prompt — it faces admission and yields its
+        // class' slot to the mid-run turn.
+        let mut engine = eng(2);
+        add(&mut engine, "owner", Class::Normal);
+        lease::dispatch_turn(&mut engine, 0, "owner", t);
+        add(&mut engine, "s1", Class::Low);
+        lease::dispatch_turn(&mut engine, 1, "s1", t);
+        lease::end_run(&mut engine, 1, t); // parked (low grace 0)
+        add(&mut engine, "s2", Class::Low);
+        engine.queue.push_back(run_start(req("s1", t)));
+        engine.queue.push_back(req("s2", at(t, 1)));
+        let mut sink = VecSink::default();
+        let out = run(&mut engine, &DenyLowRunStart, t, &mut sink);
+        assert_eq!(out.dispatched, vec![("s2".to_string(), 1)], "mid-run of the class goes first");
+        assert_eq!(stall_codes(&out), vec![("s1", "load_high")], "the run start faces admission");
+        assert_eq!(engine.queue.len(), 1);
+    }
+
+    #[test]
+    fn stall() {
+        let t = t0();
+        // "The fixed check order": a request blocked by a running top turn
+        // AND a failing admission reports top_throttle, not the admission.
+        let mut engine = eng(1);
+        add(&mut engine, "holder", Class::Normal);
+        lease::dispatch_turn(&mut engine, 0, "holder", t);
+        lease::hold_for_tools(&mut engine, 0, t, 600.0, 600.0); // not stealable-short
+        add(&mut engine, "q", Class::Low);
+        engine.queue.push_back(run_start(req("q", t)));
+        let mut sink = VecSink::default();
+        let out = run(&mut engine, &ThrottleAll, t, &mut sink);
+        assert_eq!(stall_codes(&out), vec![("q", "top_throttle")]);
+        assert_eq!(sink.stalls.len(), 1, "exactly one reason, the first failing check");
+
+        // engine_unavailable still comes first: it precedes everything.
+        let mut engine = eng(0);
+        engine.queue.push_back(req("q", t));
+        let mut sink = VecSink::default();
+        let out = run(&mut engine, &ThrottleAll, t, &mut sink);
+        assert_eq!(stall_codes(&out), vec![("q", "engine_unavailable")]);
+
+        // "One reason with numbers": a denied run start carries the load
+        // signals with the code.
+        let mut engine = eng(1);
+        add(&mut engine, "holder", Class::Normal);
+        lease::dispatch_turn(&mut engine, 0, "holder", t);
+        add(&mut engine, "q", Class::Low);
+        let mut q = run_start(req("q", t));
+        q.fairness_group = "default".to_string();
+        engine.queue.push_back(q);
+        let mut sink = VecSink::default();
+        let out = run(&mut engine, &DenyLowRunStart, t, &mut sink);
+        assert_eq!(stall_codes(&out), vec![("q", "load_high")]);
+        let labels: Vec<&str> = out.stalls[0].1.nums.iter().map(|(l, _)| *l).collect();
+        assert!(labels.contains(&"B"), "load numbers travel with the reason: {labels:?}");
+        assert!(labels.contains(&"L_short"));
+        // A normal run start is not touched by the low admission.
+        let mut engine = eng(1);
+        add(&mut engine, "holder", Class::Normal);
+        lease::dispatch_turn(&mut engine, 0, "holder", t);
+        let free = eng(1);
+        let _ = free;
+        add(&mut engine, "n", Class::Normal);
+        engine.queue.push_back(run_start(req("n", t)));
+        let mut engine = eng(2);
+        add(&mut engine, "holder", Class::Normal);
+        lease::dispatch_turn(&mut engine, 0, "holder", t);
+        add(&mut engine, "n", Class::Normal);
+        engine.queue.push_back(run_start(req("n", t)));
+        let mut sink = VecSink::default();
+        let out = run(&mut engine, &DenyLowRunStart, t, &mut sink);
+        assert_eq!(out.dispatched, vec![("n".to_string(), 1)], "admission gates yielding classes only");
+
+        // The prefill gate keeps its later codes: a blocked prefill waits
+        // with prefill_gate, its slot assignment untouched.
+        let mut engine = eng(2);
+        add(&mut engine, "owner", Class::Normal);
+        lease::dispatch_turn(&mut engine, 0, "owner", t);
+        add(&mut engine, "q", Class::Normal);
+        engine.queue.push_back(req("q", t));
+        let mut sink = VecSink::default();
+        let out = run(&mut engine, &GateBlock, t, &mut sink);
+        assert!(out.dispatched.is_empty(), "a gated prefill does not dispatch");
+        assert_eq!(stall_codes(&out), vec![("q", "prefill_gate")]);
+        assert_eq!(engine.slots[1].state, LeaseState::Free);
+
+        // Every code of the spec's fixed order exists, in order.
+        let want = [
+            "engine_unavailable",
+            "top_throttle",
+            "load_high",
+            "higher_active",
+            "cold_prefill_too_long",
+            "kv_headroom",
+            "no_slot",
+            "slot_held_for_return",
+            "slot_parked",
+            "eviction_budget",
+            "victim_immune",
+            "waiting_turn_end",
+            "prefill_gate_top",
+            "prefill_gate",
+            "queued_behind",
+        ];
+        let have = [
+            StallReason::EngineUnavailable,
+            StallReason::TopThrottle,
+            StallReason::LoadHigh,
+            StallReason::HigherActive,
+            StallReason::ColdPrefillTooLong,
+            StallReason::KvHeadroom,
+            StallReason::NoSlot,
+            StallReason::SlotHeldForReturn,
+            StallReason::SlotParked,
+            StallReason::EvictionBudget,
+            StallReason::VictimImmune,
+            StallReason::WaitingTurnEnd,
+            StallReason::PrefillGateTop,
+            StallReason::PrefillGate,
+            StallReason::QueuedBehind,
+        ];
+        let codes: Vec<&str> = have.iter().map(|r| r.code()).collect();
+        assert_eq!(codes, want);
+        assert!(have.iter().all(|r| !r.label().is_empty()));
+    }
+}
