@@ -657,7 +657,7 @@ const priSvg = body => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 
 const PRI_CHEV = '<path d="M6 2.4 L11 7.4 H8.6 L6 4.8 L3.4 7.4 H1 Z"/>';
 const PRI = {
   low: { m: priSvg('<g transform="rotate(180 6 6)">' + PRI_CHEV + '</g>'),
-    tip: 'low — scheduled work, takes free capacity only — click to clear' },
+    tip: 'low — scheduled work, takes free capacity only — click for background' },
   normal: { m: priSvg('<rect x="1.6" y="4.9" width="8.8" height="2.3" rx="1.15"/>'),
     tip: 'no priority — click to make it high' },
   high: { m: priSvg(PRI_CHEV),
@@ -665,15 +665,20 @@ const PRI = {
   top: { m: priSvg('<path d="M6 1.8 L11 6.8 H8.6 L6 4.2 L3.4 6.8 H1 Z"/>'
       + '<path d="M6 5.4 L11 10.4 H8.6 L6 7.8 L3.4 10.4 H1 Z"/>'),
     tip: 'top — first on the whole board — click for low' },
+  // Two chevrons down, mirrored from `top` and worn in the most recessive hue:
+  // below `low` — background runs start only when nothing normal-or-higher does.
+  background: { m: priSvg('<g transform="rotate(180 6 6)"><path d="M6 1.8 L11 6.8 H8.6 L6 4.2 L3.4 6.8 H1 Z"/>'
+      + '<path d="M6 5.4 L11 10.4 H8.6 L6 7.8 L3.4 10.4 H1 Z"/></g>'),
+    tip: 'background — starts only when nothing normal-or-higher runs — click to clear' },
 };
-const priLevel = p => (p === 'low' || p === 'high' || p === 'top') ? p : 'normal';
+const priLevel = p => (p === 'low' || p === 'high' || p === 'top' || p === 'background') ? p : 'normal';
 /** The level a conversation runs at next: the operator's pin if it has one,
  *  otherwise the level the request being shown carried. */
 const priOf = o => (o.session && S.pins[o.session]) || priLevel(o.priority);
 /** The read-only mark, for places with no room or no click target (graph lanes). */
 const priMark = o => { const l = priOf(o); const d = PRI[l];
   return `<span class="pri ${l}" title="${l} priority${S.pins[o.session] ? ' — pinned by you' : ''}">${d.m}</span>`; };
-/** The same mark as the control that cycles normal → high → top → low → normal. */
+/** The same mark as the control that cycles normal → high → top → low → background → normal. */
 const priCtl = (o, tag) => {
   const l = priOf(o), d = PRI[l], pinned = !!S.pins[tag];
   return tag
@@ -682,6 +687,54 @@ const priCtl = (o, tag) => {
         aria-label="${l} priority, click to change">${d.m}</span>`
     : priMark(o);
 };
+
+/**
+ * Stall reasons from the lease scheduler. One badge per waiting request, from
+ * its stall code, with the spec's label; the tooltip carries that request's own
+ * numbers (busy slots, averages, seconds, tokens). A session evicted earlier is
+ * marked as such. Fair-mode requests carry no stall and draw no badge.
+ */
+const STALL_LABEL = {
+  engine_unavailable: 'Engine unavailable',
+  top_throttle: 'Paused for top priority',
+  load_high: 'Engine busy',
+  higher_active: 'Normal work running',
+  cold_prefill_too_long: 'Prefill too long for now',
+  kv_headroom: 'Not enough cache room',
+  no_slot: 'All slots busy',
+  slot_held_for_return: 'Slot held for a tool call',
+  slot_parked: 'Slot kept for a follow-up',
+  eviction_budget: 'Eviction budget spent',
+  victim_immune: 'Victim is eviction-immune',
+  waiting_turn_end: 'Waiting for a turn to end',
+  prefill_gate_top: 'Prefill waits behind a top turn',
+  prefill_gate: 'Prefill gate busy',
+  queued_behind: 'Waiting in line',
+};
+/** The stall map of one poll: session tag -> {code, nums, evicted_s}. */
+let stallBySession = new Map();
+function indexStalls(ov) {
+  const m = new Map();
+  for (const b of (ov && ov.backends) || []) {
+    for (const s of (b && b.stalls) || []) if (s && s.session) m.set(s.session, s);
+  }
+  stallBySession = m;
+}
+const stallOf = o => (o && o.session && stallBySession.get(o.session)) || null;
+const stallLabel = s => STALL_LABEL[s.code] || String(s.code || '').replace(/_/g, ' ');
+const stallTip = s => [
+  (s.nums || []).map(n => `${n[0]} ${n[1]}`).join(' · '),
+  s.evicted_s != null ? `KV evicted ${fmtDur(s.evicted_s)} ago — the next turn re-reads its context` : '',
+].filter(Boolean).join('\n');
+/** The waiting request's stall badge (empty when it carries no stall), plus the
+ *  evicted-earlier marker when the session's KV was evicted before this wait. */
+function stallBadge(o) {
+  const s = stallOf(o);
+  if (!s) return '';
+  const evicted = s.evicted_s != null
+    ? ` <span class="badge evicted" title="KV evicted ${esc(fmtDur(s.evicted_s))} ago — this session re-reads its context on the next turn">evicted ${esc(fmtDur(s.evicted_s))} ago</span>` : '';
+  return `<span class="badge stall" title="${esc(stallTip(s) || stallLabel(s))}">${esc(stallLabel(s))}</span>${evicted}`;
+}
 
 function openFilters() {
   drawFilters();
@@ -743,7 +796,7 @@ function drawFilters() {
     <div class="flist" id="f-bk-list">${bk.map(l => fchk(f.backends, l, bkCell(l))).join('')}</div>`);
   setHTML($('#f-models'), `${flhead('Models', 'f-md-list', f.models, md.length)}
     <div class="flist" id="f-md-list">${md.map(m => fchk(f.models, m, esc(m))).join('')}</div>`);
-  const pr = ['normal', 'low', 'high', 'top'];
+  const pr = ['normal', 'high', 'top', 'low', 'background'];
   setHTML($('#f-priority'), `${flhead('Priority', 'f-pr-list', f.priority, pr.length)}
     <div class="flist" id="f-pr-list">${pr.map(p => fchk(f.priority, p, `<span class="pri ${p}">${PRI[p].m}</span>${p}`)).join('')}</div>`);
 }
@@ -925,6 +978,7 @@ function renderOverview(st) {
   // own hue (the server already names lanes, tenant rows and segments that way).
   assignColors([...new Set([...tenantIds(st), ...ov.tenants.map(c => c.id), ...vis.runs.map(fmtWho), ...ov.queue.map(w => fmtWho(w))])]);
   const s = ov.status;
+  indexStalls(ov); // stall badges join waiting rows onto their pass numbers
 
   // Status line: the one sentence an operator reads first.
   const offline = s.backends_total - s.backends_online;
@@ -977,9 +1031,13 @@ function renderCapacity(st, ov) {
   const pillName = o => (o.session_label ? `#${o.session_label}` : fmtWho(o));
   const runPill = r => `<b class="cpill ${colorClass(fmtWho(r))}" title="${esc(
     `${fmtWho(r)} · ${r.model}\n~${fmtTok(r.est_prompt_tokens || avg)} tokens · ${r.state === 'generating' ? 'generating' : 'waiting for first token'} · ${fmtDur(r.elapsed_secs)}${r.tokens_per_sec ? ` · ${r.tokens_per_sec.toFixed(1)} tok/s` : ''}`)}">${priMark(r)}${esc(pillName(r))}</b>`;
-  const waitPill = w => `<b class="cpill q ${colorClass(fmtWho(w))}" title="${esc(
-    `${fmtWho(w)} · ${w.model}\n~${fmtTok(w.est_prompt_tokens || avg)} tokens · waiting ${fmtDur(w.waited_secs)} · #${w.pos} in its tenant's queue`
-    + (w.backends.length > 1 ? `\ncan run on ${w.backends.map(i => label.get(i)).join(', ')}` : ''))}">${priMark(w)}${esc(pillName(w))}</b>`;
+  const waitPill = w => {
+    const st = stallOf(w);
+    return `<b class="cpill q ${colorClass(fmtWho(w))}" title="${esc(
+      `${fmtWho(w)} · ${w.model}\n~${fmtTok(w.est_prompt_tokens || avg)} tokens · waiting ${fmtDur(w.waited_secs)} · #${w.pos} in its tenant's queue`
+      + (w.backends.length > 1 ? `\ncan run on ${w.backends.map(i => label.get(i)).join(', ')}` : '')
+      + (st ? `\n${stallLabel(st)}${stallTip(st) ? `: ${stallTip(st).replace(/\n/g, ' — ')}` : ''}` : ''))}">${priMark(w)}${esc(pillName(w))}</b>`;
+  };
   // One empty square per free slot; the kv share, when known, rides on the first.
   const freePills = (n, tip) => Array.from({ length: n },
     (_, i) => `<b class="cpill free" title="${i === 0 && tip ? tip : 'free slot'}"></b>`).join('');
@@ -1295,7 +1353,11 @@ function stagePlan(row, now) {
   });
   if (row.kind === 'wait') {
     const at = now - o.waited_secs * 1000;
-    return done([ev('w', at, o.waited_secs, `${fmtDur(o.waited_secs)} · prompt ${fmtTok(o.est_prompt_tokens)} tok · queue #${o.pos}`, true)], at, now);
+    // The stall label rides the line so the graph's tooltip says why too;
+    // the numbers live in the Details header badge's own tooltip.
+    const st = stallOf(o);
+    const why = st ? ` · <b>${esc(stallLabel(st))}</b>` : '';
+    return done([ev('w', at, o.waited_secs, `${fmtDur(o.waited_secs)} · prompt ${fmtTok(o.est_prompt_tokens)} tok · queue #${o.pos}${why}`, true)], at, now);
   }
   if (row.kind === 'run') {
     // The proxy stamped dispatch and first token when they happened, so the
@@ -1412,7 +1474,8 @@ function renderDetails(rows) {
         ? `${pre ? `<span class="badge warn" title="${pre.tip}">prefill ${pre.txt} tok/s</span>` : ''}`
           + `<span class="badge dec" title="tokens generated per second, this request">${run.o.tokens_per_sec != null ? `decode ${fmtRate(run.o.tokens_per_sec)} t/s` : 'decode \u2026'}</span>`
         : `<span class="badge warn" title="the first token has not arrived${pre ? ` \u2014 prefill runs at ${pre.txt} tok/s here (${pre.tip})` : ''}">prefill ${fmtDur(run.o.elapsed_secs)}</span>`)
-      : wait ? `<span class="badge q" title="Position in this tenant's own queue">waiting #${wait.o.pos}</span>`
+      : wait ? (stallBadge(wait.o)
+        || `<span class="badge q" title="Position in this tenant's own queue">waiting #${wait.o.pos}</span>`)
       : '';
     // How many of this conversation's requests were summarization calls — the
     // The download mark ties the striped blocks on the graph to the number
@@ -1589,10 +1652,52 @@ function renderRequests(st, ov) {
 }
 
 function renderBackendStats(ov) {
+  const pct = x => x == null ? '—' : `${Math.round(x * 100)}%`;
+  // One lease chip per slot: state, holder, and the number that matters for
+  // that state — predicted return and hard deadline (HELD), remaining grace
+  // (PARKED), the warm resident (FREE).
+  const slotChip = s => {
+    if (!s || !s.state) return '';
+    const cls = { ACTIVE: 'dec', HELD: 'warn', PARKED: 'q', FREE: '' }[s.state] ?? '';
+    const who = s.holder ? `#${esc(String(s.holder))}`
+      : (s.resident ? `<span class="dim">resident #${esc(String(s.resident))}</span>` : '');
+    const nums = [];
+    if (s.return_in_s != null) nums.push(s.state === 'PARKED' ? `grace ${fmtDur(s.return_in_s)} left` : `back ~${fmtDur(s.return_in_s)}`);
+    if (s.deadline_in_s != null) nums.push(`deadline ${fmtDur(s.deadline_in_s)}`);
+    if (s.state === 'FREE' && s.resident) nums.push('warm');
+    return `<span class="slot-chip" title="slot ${esc(String(s.slot ?? ''))}${s.ctx_tokens ? ` · ${fmtTok(s.ctx_tokens)} tok` : ''}">`
+      + `<span class="badge ${cls}">${esc(s.state)}</span>${who}<span class="dim mono">${nums.join(' · ')}</span></span>`;
+  };
+  // The lease board under a lease-mode backend's row: slot chips, waste
+  // windows, KV headroom, warm accuracy and the binding entry-limit hint.
+  // Absent fields (fair backends, old payloads) draw nothing.
+  const leaseBoard = b => {
+    const slots = Array.isArray(b.slots) ? b.slots.filter(Boolean) : [];
+    const w = b.waste && typeof b.waste === 'object' ? b.waste : null;
+    const warm = b.warm && typeof b.warm === 'object' ? b.warm : null;
+    if (b.scheduler !== 'lease' && !slots.length && !w && !warm) return '';
+    const head = b.kv_free_pct != null ? b.kv_free_pct : (w && w.kv_free_pct != null ? w.kv_free_pct : null);
+    const acc = warm && warm.warm_accuracy != null ? warm.warm_accuracy : (w ? w.warm_accuracy : null);
+    const nums = [
+      w ? `waste 1m ${pct(w.waste_1m)} · 15m ${pct(w.waste_15m)} · 1h ${pct(w.waste_60m)}` : '',
+      w && w.waste_of_busy != null ? `of busy ${pct(w.waste_of_busy)}` : '',
+      head != null ? `headroom ${head}% KV free` : '',
+      acc != null ? `warm accuracy ${pct(acc)}` : '',
+      b.evictions_10m ? `evictions 10 m ${b.evictions_10m}` : '',
+    ].filter(Boolean);
+    return `<tr class="lease-board"><td colspan="9">`
+      + (slots.length ? `<div class="slots">${slots.map(slotChip).join('')}</div>` : '')
+      + (nums.length ? `<div class="lb-nums mono">${nums.map(n => `<span>${esc(n)}</span>`).join('')}</div>` : '')
+      + (warm && warm.entry_limit_suggestion != null
+        ? `<div class="lb-warm">warm: prompt-cache entries bind — try <code>HALOGEN_CACHE_ENTRIES ≈ ${esc(String(warm.entry_limit_suggestion))}</code></div>` : '')
+      + '</td></tr>';
+  };
+  const schedChip = b => b.scheduler
+    ? ` <span class="badge sched ${esc(b.scheduler)}" title="scheduler: ${esc(b.scheduler)} (auto resolves to what the slot probe supports)">${esc(b.scheduler)}</span>` : '';
   setHTML($('#ov-backends'), ov.backends.length ? `<table class="table table-striped">
     <tr><th>Backend</th><th class="num">Slots</th><th class="num">Requests</th><th class="num">Errors</th><th class="num">First token p50 / p95</th><th class="num">Gen tok/s</th><th class="num">Prefill tok/s</th><th class="num" title="share of prefill time lost re-reading evicted context">Waste</th><th>Output tok/s</th></tr>
     ${ov.backends.map(b => `<tr>
-      <td><span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.label, true)} ${typeBadge(b.api_type)}</td>
+      <td><span class="sdot ${b.online ? 'on' : 'off'}"></span>${bkCell(b.label, true)} ${typeBadge(b.api_type)}${schedChip(b)}</td>
       <td class="num">${b.online ? `${b.running}/${b.max}` : '<span class="st-bad">offline</span>'}</td>
       <td class="num">${fmtNum(b.requests)}</td>
       <td class="num ${b.errors ? 'st-bad' : 'dim'}">${fmtNum(b.errors)}</td>
@@ -1600,7 +1705,7 @@ function renderBackendStats(ov) {
       <td class="num">${fmtRate(b.gen_p50)}</td>
       <td class="num">${fmtRate(b.prefill_tps)}</td>
       <td class="num">${wasteCell(b)}</td>
-      <td class="sparkcell">${b.online ? spark(b.spark) : '<span class="dim">—</span>'}</td></tr>`).join('')}
+      <td class="sparkcell">${b.online ? spark(b.spark) : '<span class="dim">—</span>'}</td></tr>${leaseBoard(b)}`).join('')}
     </table>` : '<div class="empty">No backends configured</div>');
 }
 
@@ -5025,7 +5130,7 @@ const actions = {
   'rp-save': () => rpSave(),
   'rp-delete': el => rpDelete(el.dataset.id),
   'session-pri': async el => {
-    const next = { normal: 'high', high: 'top', top: 'low', low: 'normal' }[el.dataset.pri] || 'high';
+    const next = { normal: 'high', high: 'top', top: 'low', low: 'background', background: 'normal' }[el.dataset.pri] || 'high';
     // act() re-polls, so the new badge shows up on its own.
     await act('POST', `sessions/${encodeURIComponent(el.dataset.tag)}/priority`,
       { level: next }, `Session priority set to ${next}`);
