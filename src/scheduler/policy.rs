@@ -128,9 +128,11 @@ impl LoadSnapshot {
     }
 }
 
-/// A `X-Force-Priority` override: a class name (its level from the table) or a
-/// signed adjustment to the class' own level (a tenant tier, e.g. `+250`).
-/// Junk values are ignored by the caller, like other harness headers.
+/// A priority-level override a caller hands the policy: a class name (its level
+/// from the table) or a signed adjustment to the class' own level (a tenant
+/// tier, e.g. `+250`). No built-in header feeds this — the class itself already
+/// arrives resolved (operator pin / `X-Session-Priority`); the override is the
+/// surface a custom policy uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LevelOverride {
     /// A class name: its level from the default table.
@@ -329,7 +331,7 @@ pub struct PolicyContext<'a> {
     pub is_run_start: bool,
     /// The `X-Session-Priority` claim seen, after the tenant cap.
     pub session_priority: Option<&'a str>,
-    /// The `X-Force-Priority` override value seen, when any.
+    /// A level override the caller hands the policy, when any (custom policies).
     pub force_priority: Option<LevelOverride>,
     /// The `low` starvation boost (decided by the gate/admission path): the
     /// level moves up one step, the capabilities stay the class' own.
@@ -399,7 +401,7 @@ impl PriorityPolicy for DefaultPolicy {
     fn decide(&self, ctx: &PolicyContext) -> RunDecision {
         let s = &self.settings;
         // Level: the class' table value, one step up when the starvation boost
-        // applies, then the `X-Force-Priority` override. A `top` run stays at
+        // applies, then the caller's level override. A `top` run stays at
         // `top`'s level whatever an adjustment says — goal 1.
         let base = class_level(ctx.class) + if ctx.boosted { LEVEL_STEP } else { 0 };
         let (level, level_override) = match ctx.force_priority {
@@ -605,15 +607,15 @@ pub fn level_of(engine: &Engine, session: &str) -> i32 {
 }
 
 /// The run-start inputs a policy reads besides the session's own state and the
-/// engine load: the harness's shape, its two priority headers, the starvation
-/// boost and the tenant's fairness weight.
+/// engine load: the harness's shape, the priority claim and override, the
+/// starvation boost and the tenant's fairness weight.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RunStartInput<'a> {
     /// The session kind (harness profile / `X-Session-Kind`).
     pub kind: SessionKind,
     /// The `X-Session-Priority` claim, after the tenant cap.
     pub session_priority: Option<&'a str>,
-    /// The `X-Force-Priority` override value, when one arrived.
+    /// A level override from the caller (custom policies; no built-in header).
     pub force_priority: Option<LevelOverride>,
     /// The `low` starvation boost.
     pub boosted: bool,

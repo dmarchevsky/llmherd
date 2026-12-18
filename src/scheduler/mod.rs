@@ -21,9 +21,9 @@
 //!   fairness.
 //! * [`telemetry`] — `/props`, `/slots`, `/cache` polling, measured rates.
 //! * [`warm`] — warm estimate, self-calibration, fallback mode.
-//! * [`waste`] — re-prefill and reservation waste accounting.
+//! * [`waste`] — re-prefill and reservation waste accounting; its Prometheus
+//!   exports render from `src/metrics.rs`.
 //! * `harness` — harness profiles in action: headers, queue hold, keepalive.
-//! * `exporter` — Prometheus exports.
 //!
 //! `src/dispatcher.rs` routes a request here when its chosen backend resolves
 //! to [`config::SchedulerKind::Lease`]; the fair path there stays
