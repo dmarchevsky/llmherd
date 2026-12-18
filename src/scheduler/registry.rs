@@ -27,7 +27,9 @@ use crate::scheduler::pass::{
     schedule, FairnessLedger, PassHooks, PassOutcome, PassSink, QueuedRequest, Stall, StallReason,
 };
 use crate::scheduler::predict::{self, ToolWaitHistory, WaitEnd};
-use crate::scheduler::telemetry::{EngineTelemetry, SEED_PREFILL_TOK_S};
+use crate::scheduler::telemetry::{
+    CacheModel, EngineTelemetry, EvictRule, KvMode, SEED_PREFILL_TOK_S,
+};
 use crate::scheduler::top::TopControl;
 
 /// One queued request's stall: the code and the numbers behind it.
@@ -203,6 +205,11 @@ pub struct EngineRuntime {
     timer_running: AtomicBool,
     /// Notified on every event so the engine timer wakes and re-arms.
     pub kicked: tokio::sync::Notify,
+    /// The tunables this engine was created with (warm model sizing).
+    settings: SchedulerSettings,
+    /// The LRU warm model refreshed from telemetry polls: the dashboard's
+    /// entry-limit suggestion reads it, so it lives with the runtime.
+    warm_model: Mutex<Option<CacheModel>>,
 }
 
 impl EngineRuntime {
@@ -214,6 +221,8 @@ impl EngineRuntime {
             telemetry: tokio::sync::Mutex::new(EngineTelemetry::new(settings)),
             timer_running: AtomicBool::new(false),
             kicked: tokio::sync::Notify::new(),
+            settings: settings.clone(),
+            warm_model: Mutex::new(None),
         }
     }
 
@@ -226,9 +235,44 @@ impl EngineRuntime {
         let view = {
             let mut tel = self.telemetry.lock().await;
             let _ = tel.refresh(client, &self.url, token, now).await;
+            // Keep the dashboard's warm model current: capacity from the pool,
+            // entry caps and entries-per-conversation from the counters.
+            {
+                let mut wm = self.warm_model.lock_or_recover();
+                let (cap, source) = CacheModel::resolve_capacity(
+                    tel.cache.as_ref().map(|c| c.pool_positions),
+                    None,
+                    tel.slots.unwrap_or(1) as usize,
+                    0,
+                );
+                let model = wm.get_or_insert_with(|| {
+                    CacheModel::new(
+                        KvMode::SharedPool,
+                        EvictRule::HalogenKeepNewest,
+                        cap,
+                        source,
+                        &self.settings,
+                    )
+                });
+                if let Some(c) = &tel.cache {
+                    model.note_cache_counters(c);
+                }
+            }
             admission_view(&tel)
         };
         *self.view.lock_or_recover() = view;
+    }
+
+    /// The warm fields of the overview payload (task 2.5): the entry-limit
+    /// suggestion from the warm model. `warm_accuracy` stays null until
+    /// warm-guess scoring is fed per engine (calibration is wired in the
+    /// warm path's runtime follow-up); the field exists for the UI now.
+    pub fn warm_summary(&self) -> serde_json::Value {
+        let wm = self.warm_model.lock_or_recover();
+        serde_json::json!({
+            "entry_limit_suggestion": wm.as_ref().and_then(|m| m.entry_limit_suggestion()),
+            "warm_accuracy": serde_json::Value::Null,
+        })
     }
 
     /// Run one scheduling pass with the last good view and a throwaway sink.
@@ -654,6 +698,20 @@ impl SchedulerRegistry {
         })
     }
 
+    /// Warm by the lease board's own memory: some slot still holds this
+    /// session's KV as its resident (the warm estimate's cheap form at the
+    /// dispatcher seam).
+    pub fn is_warm(&self, url: &str, session: &str) -> bool {
+        self.get(url).is_some_and(|rt| {
+            rt.state
+                .lock_or_recover()
+                .engine
+                .slots
+                .iter()
+                .any(|s| s.resident.as_deref() == Some(session))
+        })
+    }
+
     /// The stall map snapshot for the dashboard: session → (code, numbers).
     pub fn stalls(&self, url: &str) -> Vec<StallRow> {
         let Some(rt) = self.get(url) else {
@@ -697,6 +755,14 @@ impl SchedulerRegistry {
                 st.engine.evictions_in_window(Instant::now())
             })
             .unwrap_or(0)
+    }
+
+    /// The warm overview fields of one lease engine (entry-limit suggestion,
+    /// warm accuracy); null when the engine has no runtime.
+    pub fn warm_summary(&self, url: &str) -> serde_json::Value {
+        self.get(url)
+            .map(|rt| rt.warm_summary())
+            .unwrap_or_else(|| serde_json::Value::Null)
     }
 }
 

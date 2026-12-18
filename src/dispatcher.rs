@@ -3648,6 +3648,258 @@ async fn run_engine_scheduler(state: Arc<AppState>, url: String, token: Option<S
     }
 }
 
+/// Whether the request body asks for a streaming answer (`"stream":true`).
+/// A bounded byte scan: the field can sit anywhere in a big JSON body, and
+/// parsing the whole body here is not worth it on the hot path.
+fn body_streams(body: &[u8]) -> bool {
+    let pat = br#""stream""#;
+    let mut at = 0;
+    while let Some(i) = find_bytes(&body[at..], pat) {
+        let rest = &body[at + i + pat.len()..];
+        let rest = rest.iter().position(|&c| c != b' ').map(|j| &rest[j..]).unwrap_or(rest);
+        if rest.starts_with(b":true") || rest.starts_with(b": true") {
+            return true;
+        }
+        at += i + pat.len();
+    }
+    false
+}
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    (0..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
+}
+
+/// Whether the request's last message answers a tool call (a tool result).
+/// The cross-check for [`is_run_start_with_body`]: the tail of the body
+/// carries the last message's role; a bounded scan, never a full parse.
+fn last_message_is_tool_result(body: &[u8]) -> bool {
+    let tail = &body[body.len().saturating_sub(4096)..];
+    let t = String::from_utf8_lossy(tail);
+    ["tool", "toolResult", "tool_result"]
+        .iter()
+        .any(|r| t.contains(&format!(r#""role":"{r}""#)) || t.contains(&format!(r#""role": "{r}""#)))
+}
+
+/// The tool names a response's tool_calls carry, read from the tail bytes the
+/// pump already keeps (SSE `data:` lines or a whole JSON body). Best effort:
+/// an empty vector records the wait under the unnamed tool.
+fn response_tool_names(tail: &[u8]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in String::from_utf8_lossy(tail).lines() {
+        let json = line.trim().strip_prefix("data:").unwrap_or("").trim();
+        if json.is_empty() || json == "[DONE]" {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+            continue;
+        };
+        let Some(choices) = v.get("choices").and_then(|c| c.as_array()) else {
+            continue;
+        };
+        for c in choices {
+            for holder in ["delta", "message"] {
+                if let Some(calls) = c
+                    .get(holder)
+                    .and_then(|m| m.get("tool_calls"))
+                    .and_then(|t| t.as_array())
+                {
+                    for call in calls {
+                        if let Some(n) = call
+                            .get("function")
+                            .and_then(|f| f.get("name"))
+                            .and_then(|n| n.as_str())
+                            && !n.is_empty()
+                            && !names.iter().any(|e| e == n)
+                        {
+                            names.push(n.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+/// What the lease-mode queue hold decided for one request.
+enum LeaseHold {
+    /// The scheduler leased the slot: dispatch upstream. `early` = the
+    /// response head (200 + SSE) already went out with keepalives, so the
+    /// answer streams into the same response.
+    Granted { early: bool },
+    /// The wait ended and the client was answered (429, or the SSE error
+    /// event ending an early-headers hold). Nothing goes upstream.
+    Answered,
+    /// The client disconnected while queued (the registry was told).
+    Gone,
+}
+
+/// The lease-mode queue hold (task 2.5, spec `request-api`): keep asking the
+/// registry for a grant while the harness profile's hold says wait — early
+/// headers send `200` + a `: ka` comment every `keepalive_s`, late headers
+/// stay silent until `max_hold_s` turns into a `429`. Give-ups (an expired
+/// `X-Max-Queue-Seconds` the registry reports, the late hold ending, the
+/// engine leaving lease mode) answer through [`crate::scheduler::harness`]
+/// and mark the queue place for a retry inside `Retry-After` + grace.
+async fn lease_queue_hold(
+    state: &Arc<AppState>,
+    rt: &Arc<crate::scheduler::registry::EngineRuntime>,
+    url: &str,
+    task: &Task,
+    session: &str,
+    run_id: &str,
+    run_start: bool,
+) -> LeaseHold {
+    use crate::scheduler::harness::{
+        self, Hold, HoldStep, KEEPALIVE_FRAME,
+    };
+    use axum::http::header::CONTENT_TYPE;
+
+    let settings = state.scheduler.settings();
+    let profile = crate::scheduler::config::resolve_profile(
+        &settings.harness_profiles,
+        task.session_label.as_deref(),
+        task.headers
+            .get("user-agent")
+            .and_then(|v| v.to_str().ok()),
+    );
+    let hdr = |n: &str| task.headers.get(n).and_then(|v| v.to_str().ok());
+    let class = crate::scheduler::engine::Class::parse(Some(task.priority.as_str()));
+    let max_queue_s = harness::max_queue_bound(
+        harness::parse_max_queue_seconds(hdr("x-max-queue-seconds")),
+        class,
+        run_start,
+        false,
+    );
+    let uncached = if run_start { (task.body.len() / 4) as u64 } else { 0 };
+    let no_kv_guard = hdr("x-no-kv-guard").is_some();
+    let fairness_group = hdr("x-fairness-group").unwrap_or("");
+    let mut hold = Hold::new(&profile, body_streams(&task.body));
+    let started = std::time::Instant::now();
+    let mut early = false;
+    loop {
+        if task.responder.is_closed() {
+            state.scheduler.note_disconnect(url, session);
+            return LeaseHold::Gone;
+        }
+        let grant = state.scheduler.grant(url, &crate::scheduler::registry::GrantReq {
+            session,
+            class,
+            run_start,
+            warm: state.scheduler.is_warm(url, session),
+            uncached_tokens: uncached,
+            max_queue_s,
+            run_id,
+            fairness_group,
+            no_kv_guard,
+        });
+        // Give-up inputs: the registry says the request is past its own
+        // `X-Max-Queue-Seconds` (unboosted), or the engine left lease mode.
+        let given_up = grant.is_none()
+            || state.scheduler.give_up_ready(url, session);
+        let step = hold.advance(started.elapsed(), grant == Some(true), given_up);
+        match step {
+            HoldStep::Dispatch => return LeaseHold::Granted { early },
+            HoldStep::SendHeaders => {
+                let mut hm = HeaderMap::new();
+                hm.insert(CONTENT_TYPE, axum::http::HeaderValue::from_static("text/event-stream"));
+                hm.insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-cache"),
+                );
+                if task
+                    .responder
+                    .send(ResponsePart::Status(StatusCode::OK, hm))
+                    .await
+                    .is_err()
+                {
+                    state.scheduler.note_disconnect(url, session);
+                    return LeaseHold::Gone;
+                }
+                early = true;
+            }
+            HoldStep::Keepalive => {
+                if task
+                    .responder
+                    .send(ResponsePart::Chunk(Bytes::from_static(KEEPALIVE_FRAME)))
+                    .await
+                    .is_err()
+                {
+                    state.scheduler.note_disconnect(url, session);
+                    return LeaseHold::Gone;
+                }
+            }
+            HoldStep::Wait => {}
+            HoldStep::Answer429 | HoldStep::ErrorEvent => {
+                let stall = state
+                    .scheduler
+                    .stalls(url)
+                    .into_iter()
+                    .find(|(s, _, _)| s == session)
+                    .map(|(_, code, _)| code)
+                    .unwrap_or_else(|| {
+                        if grant.is_none() {
+                            "engine_unavailable".to_string()
+                        } else {
+                            "max_queue".to_string()
+                        }
+                    });
+                let retry = harness::retry_after_s(rt.wake_after().as_secs_f64());
+                if step == HoldStep::Answer429 {
+                    let (status, headers, body) = harness::answer_429(retry, &stall);
+                    let mut hm = HeaderMap::new();
+                    for (k, v) in headers {
+                        if let (Ok(kk), Ok(vv)) = (
+                            axum::http::HeaderName::from_bytes(k.as_bytes()),
+                            axum::http::HeaderValue::from_str(&v),
+                        ) {
+                            hm.insert(kk, vv);
+                        }
+                    }
+                    hm.insert(
+                        axum::http::header::CONTENT_TYPE,
+                        axum::http::HeaderValue::from_static("application/json"),
+                    );
+                    let _ = task
+                        .responder
+                        .send(ResponsePart::Status(
+                            StatusCode::from_u16(status).unwrap_or(StatusCode::TOO_MANY_REQUESTS),
+                            hm,
+                        ))
+                        .await;
+                    let _ = task
+                        .responder
+                        .send(ResponsePart::Chunk(Bytes::from(body.to_string())))
+                        .await;
+                } else {
+                    let _ = task
+                        .responder
+                        .send(ResponsePart::Chunk(Bytes::from(harness::error_event(
+                            &stall, retry,
+                        ))))
+                        .await;
+                }
+                state
+                    .scheduler
+                    .note_skip(url, session, run_id, std::time::Duration::from_secs(retry), &stall);
+                return LeaseHold::Answered;
+            }
+        }
+        // Sleep to the hold's next internal deadline (keepalive tick or the
+        // late-hold deadline), waking early on any scheduler event.
+        match hold.next_timer(started.elapsed()) {
+            Some(t) => tokio::select! {
+                _ = rt.kicked.notified() => {}
+                _ = tokio::time::sleep(t) => {}
+            },
+            None => rt.kicked.notified().await,
+        }
+    }
+}
+
 pub async fn run_worker(state: Arc<AppState>) {
     let client = state.client.clone();
     let mut current_idx = 0;
@@ -4712,6 +4964,43 @@ pub async fn run_worker(state: Arc<AppState>) {
                     // requests as throughput.
                     let mut delivered = false;
 
+                    // Lease mode (task 2.5): when the selected backend runs on
+                    // the scheduler, this request waits for its slot there —
+                    // harness hold, keepalives, give-up answers and lease
+                    // events all drive the registry seam. A fair-mode backend
+                    // has no runtime here and the block below never runs.
+                    let lease_rt = state_clone.scheduler.get(&backend_url);
+                    let mut lease_early = false;
+                    let mut lease_answered = false;
+                    let mut lease_session: Option<String> = None;
+                    if let Some(rt) = &lease_rt {
+                        let sess = session_tag
+                            .clone()
+                            .unwrap_or_else(|| format!("anon-{rid}"));
+                        let prev = state_clone.scheduler.prev_state(&backend_url, &sess);
+                        let run_start = crate::scheduler::engine::is_run_start_with_body(
+                            prev,
+                            last_message_is_tool_result(&task.body),
+                        );
+                        let run_id = if run_start {
+                            use std::hash::{Hash, Hasher};
+                            let mut h = std::collections::hash_map::DefaultHasher::new();
+                            task.body.hash(&mut h);
+                            format!("{:016x}", h.finish())
+                        } else {
+                            String::new()
+                        };
+                        match lease_queue_hold(&state_clone, rt, &backend_url, &task, &sess, &run_id, run_start)
+                            .await
+                        {
+                            LeaseHold::Granted { early } => lease_early = early,
+                            LeaseHold::Answered => lease_answered = true,
+                            LeaseHold::Gone => lease_answered = true,
+                        }
+                        // The lease session id the pump reports events for.
+                        lease_session = Some(sess);
+                    }
+
                     let is_blocked = {
                         let user_ips = state_clone.user_ips.lock_or_recover();
                         let blocked_ips = state_clone.blocked_ips.lock_or_recover();
@@ -4728,6 +5017,19 @@ pub async fn run_worker(state: Arc<AppState>) {
                         *dropped.entry(user_id.clone()).or_insert(0) += 1;
                         log_out("dropped (blocked)".into(), Some(backend_url.clone()), None);
                         outcome("blocked", Default::default(), false);
+                        if let Some(sess) = lease_session.as_deref() {
+                            state_clone.scheduler.note_disconnect(&backend_url, sess);
+                        }
+                    } else if lease_answered {
+                        // The lease hold already answered the client (a queue
+                        // give-up) or the client was gone; nothing goes
+                        // upstream, and the round is closed with this label.
+                        outcome("queue_give_up", Default::default(), false);
+                        log_out(
+                            "queue hold ended (answered)".into(),
+                            Some(backend_url.clone()),
+                            None,
+                        );
                     } else {
                         {
                             let mut processing = state_clone.processing_counts.lock_or_recover();
@@ -4808,12 +5110,13 @@ pub async fn run_worker(state: Arc<AppState>) {
                                     .and_then(|v| v.to_str().ok())
                                     .map(str::to_string);
 
-                                if task
-                                    .responder
-                                    .send(ResponsePart::Status(status, headers))
-                                    .await
-                                    .is_ok()
-                                {
+                                let head_ok = lease_early
+                                    || task
+                                        .responder
+                                        .send(ResponsePart::Status(status, headers))
+                                        .await
+                                        .is_ok();
+                                if head_ok {
                                     let mut stream = response.bytes_stream();
                                     let mut client_disconnected = false;
                                     // Keep a short prefix of the first body chunk so we can
@@ -4863,6 +5166,14 @@ pub async fn run_worker(state: Arc<AppState>) {
                                                         (now - started).as_secs_f64(),
                                                     );
                                                     run.update(|r| r.first_token = Some(now));
+                                                    // The prefill is over:
+                                                    // free the gate's holder
+                                                    // (lease mode only).
+                                                    if let Some(sess) = lease_session.as_deref() {
+                                                        state_clone.scheduler.note_prefill_done(
+                                                            &backend_url, sess,
+                                                        );
+                                                    }
                                                 }
                                                 if est > 0 {
                                                     live_tokens += est;
@@ -5073,6 +5384,35 @@ pub async fn run_worker(state: Arc<AppState>) {
                                     }
                                     let prompt_tokens = timing.prompt_tokens;
                                     let completion_tokens = timing.completion_tokens;
+                                    // Lease events at the turn boundary
+                                    // (task 2.5): the first token already
+                                    // freed the prefill gate; now the lease
+                                    // learns how the turn ended.
+                                    if let Some(sess) = lease_session.as_deref() {
+                                        if client_disconnected {
+                                            state_clone.scheduler.note_disconnect(&backend_url, sess);
+                                        } else {
+                                            let had_tools = crate::metrics::parse_finish(&tail)
+                                                == Some(crate::metrics::Finish::ToolCalls);
+                                            let ctx = usage
+                                                .map(|u| u.prompt + u.completion)
+                                                .unwrap_or(est_prompt_tokens);
+                                            let hdr = task
+                                                .headers
+                                                .get("x-tool-timeout")
+                                                .and_then(|v| v.to_str().ok());
+                                            let names = if had_tools {
+                                                response_tool_names(&tail)
+                                            } else {
+                                                Vec::new()
+                                            };
+                                            let refs: Vec<&str> =
+                                                names.iter().map(String::as_str).collect();
+                                            state_clone.scheduler.note_turn_end_pred(
+                                                &backend_url, sess, had_tools, ctx, hdr, &refs,
+                                            );
+                                        }
+                                    }
                                     let turn_end_ms = crate::convlog::now_unix_millis();
                                     outcome(
                                         if client_disconnected { "tenant_gone" } else { "ok" },
@@ -5195,6 +5535,13 @@ pub async fn run_worker(state: Arc<AppState>) {
                             }
                             Err(e) => {
                                 let err_msg = Arc::new(format!("upstream error: {}", e));
+                                // The turn ended without a tool call: lease
+                                // mode parks the run (the answer never came).
+                                if let Some(sess) = lease_session.as_deref() {
+                                    state_clone.scheduler.note_turn_end_pred(
+                                        &backend_url, sess, false, 0, None, &[],
+                                    );
+                                }
                                 state_clone.convlog.note(crate::convlog::Note::Resp(Box::new(
                                     crate::convlog::Resp {
                                         key: conv_key.clone(),

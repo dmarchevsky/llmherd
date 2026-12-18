@@ -231,6 +231,9 @@ struct BackendStats {
     /// Scheduler evictions spent from the anti-thrash budget in the last
     /// 10 minutes.
     evictions_10m: usize,
+    /// Warm overview fields (lease mode): the entry-limit suggestion and the
+    /// warm accuracy — null until warm scoring is fed per engine.
+    warm: serde_json::Value,
     loading: Option<LoadingView>,
     #[serde(flatten)]
     stats: Summary,
@@ -697,7 +700,7 @@ pub async fn get_overview(
             .iter()
             .map(|v| Some(v.iter().sum::<u64>() as f64 / bucket_secs))
             .collect();
-            let (sched_mode, sched_slots, sched_stalls, sched_evictions) =
+            let (sched_mode, sched_slots, sched_stalls, sched_evictions, sched_warm) =
                 scheduler_payload(&state, b);
             BackendStats {
                 idx,
@@ -718,6 +721,7 @@ pub async fn get_overview(
                 slots: sched_slots,
                 stalls: sched_stalls,
                 evictions_10m: sched_evictions,
+                warm: sched_warm,
                 loading: loading_at(idx),
                 stats: by_backend.get(&label).cloned().unwrap_or_default().summary(),
                 spark,
@@ -1004,7 +1008,13 @@ pub async fn get_overview(
 fn scheduler_payload(
     state: &AppState,
     b: &crate::dispatcher::BackendStatus,
-) -> (&'static str, Vec<serde_json::Value>, Vec<serde_json::Value>, usize) {
+) -> (
+    &'static str,
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+    usize,
+    serde_json::Value,
+) {
     use crate::scheduler::config::SchedulerKind;
     use crate::scheduler::engine::LeaseState;
     let kind = state.scheduler.kind_of(b.scheduler_mode, b.detected_slots);
@@ -1013,7 +1023,7 @@ fn scheduler_payload(
         SchedulerKind::Fair => "fair",
     };
     if kind != SchedulerKind::Lease {
-        return (mode, Vec::new(), Vec::new(), 0);
+        return (mode, Vec::new(), Vec::new(), 0, serde_json::Value::Null);
     }
     let now = std::time::Instant::now();
     let secs_left = |t: Option<std::time::Instant>| {
@@ -1063,7 +1073,13 @@ fn scheduler_payload(
             })
         })
         .collect();
-    (mode, slots, stalls, state.scheduler.evictions_in_window(&b.url))
+    (
+        mode,
+        slots,
+        stalls,
+        state.scheduler.evictions_in_window(&b.url),
+        state.scheduler.warm_summary(&b.url),
+    )
 }
 
 #[cfg(test)]
