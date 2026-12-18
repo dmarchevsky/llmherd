@@ -1063,6 +1063,9 @@ impl SessionKey {
 /// Ordering follows declaration order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
+    /// The batch class: below `low`, and otherwise deferred like it. Claims
+    /// follow `low`'s rule (deference, never clamped down).
+    Background,
     Low,
     #[default]
     Normal,
@@ -1078,6 +1081,7 @@ impl Priority {
             Some(s) if s == "top" => Priority::Top,
             Some(s) if s == "high" => Priority::High,
             Some(s) if s == "low" => Priority::Low,
+            Some(s) if s == "background" => Priority::Background,
             _ => Priority::Normal,
         }
     }
@@ -1085,6 +1089,7 @@ impl Priority {
     /// Name as it travels in the API and the UI payload.
     pub fn as_str(&self) -> &'static str {
         match self {
+            Priority::Background => "background",
             Priority::Low => "low",
             Priority::Normal => "normal",
             Priority::High => "high",
@@ -1094,6 +1099,7 @@ impl Priority {
 
     pub fn from_name(v: &str) -> Option<Self> {
         match v.trim().to_ascii_lowercase().as_str() {
+            "background" => Some(Priority::Background),
             "low" => Some(Priority::Low),
             "normal" => Some(Priority::Normal),
             "high" => Some(Priority::High),
@@ -1487,7 +1493,7 @@ fn hold_worthwhile(
     prompt_tokens: u64,
     finish: Option<crate::metrics::Finish>,
 ) -> bool {
-    priority != Priority::Low
+    priority > Priority::Low
         && prompt_tokens >= SLOT_HOLD_MIN_PROMPT_TOKENS
         && finish != Some(crate::metrics::Finish::Stop)
 }
@@ -2120,7 +2126,7 @@ pub fn resolve_priority(
     );
     // Neither ordinary traffic nor a request to be *last* needs the cap: the
     // cap exists to stop a tenant jumping the order, and `low` never jumps.
-    if claimed == Priority::Normal || claimed == Priority::Low {
+    if claimed <= Priority::Low {
         return claimed;
     }
     match crate::config::TenantPriority::from_u8(
@@ -2150,7 +2156,7 @@ fn next_pos(q: &VecDeque<Task>) -> Option<usize> {
 /// belongs to a session never ages: the session gate (see [`LowSession`])
 /// decides when it runs, and aging would let a parked session walk around it.
 fn effective_priority(t: &Task, now: std::time::Instant) -> Priority {
-    if t.priority == Priority::Low
+    if t.priority <= Priority::Low
         && t.session_key.is_none()
         && now.duration_since(t.queued_at) >= LOW_AGING
     {
@@ -2387,7 +2393,7 @@ fn front_is_low(
     queues: &HashMap<String, VecDeque<Task>>,
     now: std::time::Instant,
 ) -> bool {
-    next_task(queues.get(user)).is_some_and(|t| effective_priority(t, now) == Priority::Low)
+    next_task(queues.get(user)).is_some_and(|t| effective_priority(t, now) <= Priority::Low)
 }
 
 /// Split the not-yet-placed tenants of the fair rotation into the fair tier and
@@ -4257,7 +4263,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                         // admitted session runs on its backend only; a new one
                         // only where the backend is quiet; an evicted one not
                         // at all until its cooldown has passed.
-                        let low_session = (task_prio == Priority::Low && !metadata)
+                        let low_session = (task_prio <= Priority::Low && !metadata)
                             .then_some(pending_session_key.as_ref())
                             .flatten();
                         let mut low_admits = false;
@@ -4928,7 +4934,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                                         && !client_disconnected
                                         && let Some(key) = task.session_key.as_ref()
                                     {
-                                        if task.priority == Priority::Low {
+                                        if task.priority <= Priority::Low {
                                             // A low session gets no reservation
                                             // and no hold: its slot is free the
                                             // moment the answer ends. It only
@@ -8940,6 +8946,10 @@ mod tests {
             (TenantPriority::Off, "low", Priority::Low),
             (TenantPriority::Intra, "low", Priority::Low),
             (TenantPriority::Global, "low", Priority::Low),
+            // `background` follows `low`'s claim rule: never clamped down.
+            (TenantPriority::Off, "background", Priority::Background),
+            (TenantPriority::Intra, "background", Priority::Background),
+            (TenantPriority::Global, "background", Priority::Background),
             // Anything unrecognised is ordinary traffic, as is no header at all.
             (TenantPriority::Global, "please", Priority::Normal),
             (TenantPriority::Global, "", Priority::Normal),
@@ -8960,6 +8970,47 @@ mod tests {
                 "unauthenticated {claimed:?}"
             );
         }
+    }
+
+    #[test]
+    fn background_is_accepted_as_the_lowest_class() {
+        let state = new_test_state(vec!["http://127.0.0.1:11434".into()]);
+        // "background is accepted": the header maps to its own class on every
+        // cap mode (deference is never clamped), and keyless traffic still
+        // gets no say.
+        for mode in [TenantPriority::Off, TenantPriority::Intra, TenantPriority::Global] {
+            state
+                .tenant_priority
+                .store(mode as u8, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(
+                resolve_priority(&state, &prio_headers("background"), true, None),
+                Priority::Background,
+                "mode {mode:?} accepts the claim"
+            );
+        }
+        assert_eq!(
+            resolve_priority(&state, &prio_headers("background"), false, None),
+            Priority::Normal,
+            "unauthenticated background"
+        );
+        assert_eq!(Priority::from_name("background"), Some(Priority::Background));
+        assert_eq!(Priority::Background.as_str(), "background");
+        // "background defers to low on fair mode": behind low in the order.
+        assert!(Priority::Background < Priority::Low);
+        let mut q: VecDeque<Task> = VecDeque::new();
+        q.push_back(task_with(Priority::Background));
+        q.push_back(task_with(Priority::Low));
+        assert_eq!(
+            next_task(Some(&q)).unwrap().priority,
+            Priority::Low,
+            "the low task dispatches first"
+        );
+        // The scheduler reads it as the class-0 class.
+        assert_eq!(
+            crate::scheduler::engine::Class::parse(Some("background")),
+            crate::scheduler::engine::Class::Background
+        );
+        assert_eq!(crate::scheduler::engine::Class::Background.level(), 0);
     }
 
     #[test]
