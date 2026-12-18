@@ -31,6 +31,7 @@ use crate::scheduler::telemetry::{
     CacheModel, EngineTelemetry, EvictRule, KvMode, SEED_PREFILL_TOK_S,
 };
 use crate::scheduler::top::TopControl;
+use crate::scheduler::waste::{self, Cause, TurnFacts, Waste};
 
 /// One queued request's stall: the code and the numbers behind it.
 type StallEntry = (StallReason, Vec<(&'static str, String)>);
@@ -63,6 +64,9 @@ pub struct SchedulerState {
     pub wait_pending: HashMap<SessionId, (Vec<String>, f64, Instant)>,
     /// The one stall each queued request carries after the latest pass.
     pub stalls: HashMap<SessionId, StallEntry>,
+    /// Waste accounting (spec `waste-metrics`): re-prefill and reservation
+    /// waste, companions and export numbers.
+    pub waste: Waste,
 }
 
 impl SchedulerState {
@@ -77,6 +81,7 @@ impl SchedulerState {
             waits: ToolWaitHistory::new(),
             wait_pending: HashMap::new(),
             stalls: HashMap::new(),
+            waste: Waste::new(settings, Instant::now()),
         }
     }
 }
@@ -167,14 +172,46 @@ impl PassSink for SinkRun {
     }
 }
 
+/// How many queued requests currently wait under top's turn-boundary
+/// throttling — the idle slots `throttle_cost` charges (policy, not waste).
+fn throttle_waiters(stalls: &HashMap<SessionId, StallEntry>) -> usize {
+    stalls
+        .values()
+        .filter(|(r, _)| *r == StallReason::TopThrottle)
+        .count()
+}
+
 /// One scheduling pass on one engine state: run it, refresh the stall map,
-/// and report the outcome (grants are collected per caller around the call).
+/// feed the waste account across it, and report the outcome (grants are
+/// collected per caller around the call).
 fn run_pass_state(
     st: &mut SchedulerState,
     view: &AdmissionView,
     now: Instant,
     sink: &mut SinkRun,
 ) -> PassOutcome {
+    // Pre-fold: the elapsed seconds belong to the state before the pass.
+    st.waste
+        .fold(&st.engine, throttle_waiters(&st.stalls), now);
+    // Arrivals before the pass: a grant of one of these is one queue wait.
+    let pre: HashMap<String, (crate::scheduler::engine::Class, Instant)> = st
+        .engine
+        .queue
+        .iter()
+        .map(|q| {
+            (
+                q.session.clone(),
+                (
+                    st.engine
+                        .sessions
+                        .get(&q.session)
+                        .map(|s| s.class)
+                        .unwrap_or(crate::scheduler::engine::Class::Normal),
+                    q.arrived_at,
+                ),
+            )
+        })
+        .collect();
     let mut hooks = ProdHooks {
         top: &mut st.top,
         adm: Admission::new(view.clone()),
@@ -186,6 +223,26 @@ fn run_pass_state(
         .iter()
         .map(|(s, stl)| (s.clone(), (stl.reason, stl.nums.clone())))
         .collect();
+    // Waste feeds the pass produced: steals (cause + prediction-miss watch),
+    // queue waits, and the dispatch watch.
+    for (victim, predicted) in &out.stolen {
+        st.waste.note_cause(victim, Cause::Steal, now);
+        st.waste.note_steal(victim, *predicted);
+    }
+    for (session, _) in &out.dispatched {
+        st.waste.note_dispatch(session, now);
+        if let Some((class, arrived)) = pre.get(session) {
+            st.waste
+                .note_queue_wait(*class, now.saturating_duration_since(*arrived).as_secs_f64());
+        }
+    }
+    // Post-fold at the same instant: settles the transitions the pass took.
+    let throttled = out
+        .stalls
+        .iter()
+        .filter(|(_, s)| s.reason == StallReason::TopThrottle)
+        .count();
+    st.waste.fold(&st.engine, throttled, now);
     out
 }
 
@@ -264,15 +321,51 @@ impl EngineRuntime {
     }
 
     /// The warm fields of the overview payload (task 2.5): the entry-limit
-    /// suggestion from the warm model. `warm_accuracy` stays null until
-    /// warm-guess scoring is fed per engine (calibration is wired in the
-    /// warm path's runtime follow-up); the field exists for the UI now.
+    /// suggestion from the warm model, and the warm-guess accuracy — fed from
+    /// the waste account's WarmCalibration once completions score their warm
+    /// guesses (task 9.x); `null` until the first score.
     pub fn warm_summary(&self) -> serde_json::Value {
         let wm = self.warm_model.lock_or_recover();
+        let entry = wm.as_ref().and_then(|m| m.entry_limit_suggestion());
+        drop(wm);
+        let accuracy = self.state.lock_or_recover().waste.warm_accuracy();
         serde_json::json!({
-            "entry_limit_suggestion": wm.as_ref().and_then(|m| m.entry_limit_suggestion()),
-            "warm_accuracy": serde_json::Value::Null,
+            "entry_limit_suggestion": entry,
+            "warm_accuracy": accuracy,
         })
+    }
+
+    /// The waste fields of the overview payload (task 9.5): the windowed
+    /// waste shares, `waste_of_busy`, the warm accuracy and the KV headroom
+    /// the admission last saw — engine totals.
+    pub fn waste_summary(&self) -> serde_json::Value {
+        let now = Instant::now();
+        let mut st = self.state.lock_or_recover();
+        let mut obj = serde_json::Map::new();
+        let windows = st.waste.windows_min();
+        for w in &windows {
+            obj.insert(
+                format!("waste_{w}m"),
+                serde_json::json!(st.waste.share(now, None, *w)),
+            );
+        }
+        let busy_w = *windows
+            .iter()
+            .filter(|w| **w <= waste::RING_MINUTES as u64)
+            .max()
+            .unwrap_or(&15);
+        obj.insert(
+            "waste_of_busy".to_string(),
+            serde_json::json!(st.waste.waste_of_busy(now, None, busy_w)),
+        );
+        obj.insert(
+            "warm_accuracy".to_string(),
+            serde_json::json!(st.waste.warm_accuracy()),
+        );
+        drop(st);
+        let view = self.view.lock_or_recover();
+        obj.insert("kv_free_pct".to_string(), serde_json::json!(view.kv_free_pct));
+        serde_json::Value::Object(obj)
     }
 
     /// Run one scheduling pass with the last good view and a throwaway sink.
@@ -442,6 +535,10 @@ impl SchedulerRegistry {
         let view = rt.view.lock_or_recover().clone();
         let granted = {
             let st = &mut *rt.state.lock_or_recover();
+            st.waste
+                .fold(&st.engine, throttle_waiters(&st.stalls), now);
+            // The warm guess rides with the request: the completion scores it.
+            st.waste.note_guess(session, req.warm);
             let mut view = view;
             view.no_kv_guard = req.no_kv_guard;
             st.engine.session_mut(session, req.class);
@@ -541,6 +638,8 @@ impl SchedulerRegistry {
         let view = rt.view.lock_or_recover().clone();
         {
             let st = &mut *rt.state.lock_or_recover();
+            st.waste
+                .fold(&st.engine, throttle_waiters(&st.stalls), now);
             // The answering request completed: its tool wait is over, and it
             // was long enough to sample (a Completed end only).
             if let Some((wait_tools, timeout_s, started)) = st.wait_pending.remove(session) {
@@ -583,7 +682,19 @@ impl SchedulerRegistry {
                 // Turn-boundary discipline: marks set while the turn ran take
                 // effect now (evict/preempt release the lease; a reclaim
                 // hands the slot back to its lender).
-                lease::apply_turn_marks(&mut st.engine, slot, now);
+                let effects = lease::apply_turn_marks(&mut st.engine, slot, now);
+                // Displacement causes for the waste cause split.
+                for eff in effects {
+                    match eff {
+                        lease::MarkEffect::Evicted(s) => {
+                            st.waste.note_cause(&s, Cause::Evict, now)
+                        }
+                        lease::MarkEffect::Preempted(s) => {
+                            st.waste.note_cause(&s, Cause::Preempt, now)
+                        }
+                        lease::MarkEffect::Reclaimed { .. } => {}
+                    }
+                }
             }
             run_pass_state(st, &view, now, &mut SinkRun::default());
         }
@@ -610,6 +721,8 @@ impl SchedulerRegistry {
         let view = rt.view.lock_or_recover().clone();
         {
             let st = &mut *rt.state.lock_or_recover();
+            st.waste
+                .fold(&st.engine, throttle_waiters(&st.stalls), now);
             if let Some((wait_tools, timeout_s, started)) = st.wait_pending.remove(session) {
                 let names: Vec<&str> = wait_tools.iter().map(String::as_str).collect();
                 st.waits.note_wait_end(
@@ -649,6 +762,8 @@ impl SchedulerRegistry {
         let now = Instant::now();
         {
             let st = &mut *rt.state.lock_or_recover();
+            st.waste
+                .fold(&st.engine, throttle_waiters(&st.stalls), now);
             let arrived = st
                 .engine
                 .queue
@@ -763,6 +878,68 @@ impl SchedulerRegistry {
         self.get(url)
             .map(|rt| rt.warm_summary())
             .unwrap_or_else(|| serde_json::Value::Null)
+    }
+
+    /// The waste overview fields of one lease engine; null when the engine
+    /// has no runtime — a fair backend answers waste as not-collected.
+    pub fn waste_summary(&self, url: &str) -> serde_json::Value {
+        self.get(url)
+            .map(|rt| rt.waste_summary())
+            .unwrap_or_else(|| serde_json::Value::Null)
+    }
+
+    /// The Prometheus export rows of one lease engine (the `waste-metrics`
+    /// delta); empty when the engine has no runtime. The caller adds the
+    /// engine label.
+    pub fn waste_rows(&self, url: &str) -> Vec<waste::Metric> {
+        let Some(rt) = self.get(url) else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        let mut st = rt.state.lock_or_recover();
+        let slots = st.engine.s();
+        st.waste.export(slots, now)
+    }
+
+    /// A measured completion from the dispatcher's completion path (the
+    /// task 9.1 feed): prompt tokens, the measured cached hit (`None` when
+    /// the engine reports none — the fallback estimate applies), the measured
+    /// prefill seconds and this turn's decode rate. No-op for unknown engines
+    /// and for turns with no prompt count.
+    pub fn note_completion(
+        &self,
+        url: &str,
+        session: &str,
+        prompt: u64,
+        cached_hit: Option<u64>,
+        prompt_secs: Option<f64>,
+        decode_rate: Option<f64>,
+    ) {
+        if prompt == 0 {
+            return;
+        }
+        let Some(rt) = self.get(url) else {
+            return;
+        };
+        let rate = rt.view.lock_or_recover().prefill_tok_s;
+        let now = Instant::now();
+        let mut st = rt.state.lock_or_recover();
+        let class = st
+            .engine
+            .sessions
+            .get(session)
+            .map(|s| s.class)
+            .unwrap_or(crate::scheduler::engine::Class::Normal);
+        st.waste.observe_turn(&TurnFacts {
+            now,
+            session,
+            class,
+            prompt,
+            cached_hit,
+            prompt_secs,
+            prefill_rate: rate,
+            decode_rate,
+        });
     }
 }
 

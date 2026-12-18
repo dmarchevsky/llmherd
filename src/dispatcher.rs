@@ -5389,6 +5389,26 @@ pub async fn run_worker(state: Arc<AppState>) {
                                     // freed the prefill gate; now the lease
                                     // learns how the turn ended.
                                     if let Some(sess) = lease_session.as_deref() {
+                                        if status.is_success() && !client_disconnected {
+                                            // Waste accounting feed (task 9.1):
+                                            // the engine's own usage — cached
+                                            // hit `prompt − prompt_eval` where
+                                            // reported — plus prefill seconds
+                                            // and this turn's decode rate.
+                                            let cached = usage
+                                                .and_then(|u| u.prompt_eval.map(|pe| u.prompt.saturating_sub(pe)));
+                                            let dec = usage.and_then(|u| {
+                                                u.gen_secs.filter(|g| *g > 0.0).map(|g| u.completion as f64 / g)
+                                            });
+                                            state_clone.scheduler.note_completion(
+                                                &backend_url,
+                                                sess,
+                                                usage.map_or(0, |u| u.prompt),
+                                                cached,
+                                                usage.and_then(|u| u.prompt_secs),
+                                                dec,
+                                            );
+                                        }
                                         if client_disconnected {
                                             state_clone.scheduler.note_disconnect(&backend_url, sess);
                                         } else {
@@ -9410,6 +9430,63 @@ mod tests {
             crate::scheduler::engine::Class::Background
         );
         assert_eq!(crate::scheduler::engine::Class::Background.level(), 0);
+    }
+
+    #[test]
+    fn lease_scheduler_metrics_are_exported() {
+        // Task 9.4: after a lease-mode engine ran, a scrape carries waste
+        // windows, companions and slot utilisation with engine and class
+        // labels; a fair backend exports nothing (not collected).
+        use crate::scheduler::registry::GrantReq;
+        let state = new_test_state(vec!["http://sched-e:8080".into()]);
+        state.scheduler.set_enabled(true);
+        assert_eq!(
+            state.scheduler.sync_backend(
+                "http://sched-e:8080",
+                Some(crate::config::SchedulerMode::Lease),
+                Some(2),
+            ),
+            crate::scheduler::config::SchedulerKind::Lease
+        );
+        let g = GrantReq {
+            session: "s1",
+            class: crate::scheduler::engine::Class::Normal,
+            run_start: true,
+            warm: true,
+            uncached_tokens: 0,
+            max_queue_s: None,
+            run_id: "",
+            fairness_group: "",
+            no_kv_guard: false,
+        };
+        assert_eq!(state.scheduler.grant("http://sched-e:8080", &g), Some(true));
+        // Two measured turns: the second re-reads half of the seen prefix.
+        state.scheduler.note_completion("http://sched-e:8080", "s1", 60_000, Some(60_000), Some(10.0), None);
+        state.scheduler.note_completion("http://sched-e:8080", "s1", 60_000, Some(30_000), Some(40.0), None);
+        let text = crate::metrics::render(&state);
+        for want in [
+            "llmherd_waste_tokens{engine=\"sched-e:8080\",class=\"normal\",kind=\"reprefill\",window=\"15m\"} 30000",
+            "llmherd_waste_seconds{engine=\"sched-e:8080\",class=\"normal\",kind=\"reprefill\",window=\"15m\"}",
+            "llmherd_waste_share{engine=\"sched-e:8080\",class=\"normal\",window=\"1m\"}",
+            "llmherd_waste_of_busy{engine=\"sched-e:8080\",class=\"normal\",window=\"1m\"}",
+            "llmherd_waste_cause_seconds_total{engine=\"sched-e:8080\",cause=\"lru\"}",
+            "llmherd_throttle_cost_seconds_total{engine=\"sched-e:8080\"}",
+            "llmherd_reservation_cost_seconds{engine=\"sched-e:8080\",window=\"60m\"}",
+            "llmherd_scheduler_steals_total{engine=\"sched-e:8080\"}",
+            "llmherd_scheduler_prediction_miss_ratio{engine=\"sched-e:8080\"}",
+            "llmherd_scheduler_evictions_total{engine=\"sched-e:8080\",cause=\"evict\"}",
+            "llmherd_scheduler_stalled_seconds_total{engine=\"sched-e:8080\"}",
+            "llmherd_scheduler_slot_utilisation{engine=\"sched-e:8080\",state=\"active\",window=\"60m\"}",
+        ] {
+            assert!(text.contains(want), "missing in /metrics:\n{want}");
+        }
+        // The warm guess from the grant got scored by the measured hits.
+        assert!(text.contains("llmherd_scheduler_warm_accuracy{engine=\"sched-e:8080\"} 1"), "{text}");
+        // A fair backend has no rows at all.
+        let fair = new_test_state(vec!["http://fair-e".into()]);
+        fair.scheduler.set_enabled(true);
+        let text = crate::metrics::render(&fair);
+        assert!(!text.contains("llmherd_waste_share"), "fair exports no waste");
     }
 
     #[test]

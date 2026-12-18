@@ -347,6 +347,10 @@ pub fn rank_key(
 pub struct PassOutcome {
     /// Session → slot leases granted this pass.
     pub dispatched: Vec<(SessionId, usize)>,
+    /// Sessions whose HELD lease was stolen this pass, with the return the
+    /// hold had predicted (`None` when unpredicted) — the waste account's
+    /// prediction-miss watch (`waste.rs`).
+    pub stolen: Vec<(SessionId, Option<Instant>)>,
     /// The one stall assigned to each request left queued, in queue order.
     pub stalls: Vec<(SessionId, Stall)>,
     /// Sleep this long to the next lease/grace expiry (engine timer).
@@ -676,15 +680,19 @@ fn grant(
         // The queue path reached here through finding, which already ran the
         // steal test; re-running it only settles the borrow bookkeeping. A
         // holder returning to its own HELD lease takes it directly.
-        if lease::steal_lease(engine, &req.session, slot, now, &stall_fn).is_err() {
-            stall(
-                sink,
-                out,
-                &req.session,
-                StallReason::SlotHeldForReturn,
-                Vec::new(),
-            );
-            return Grant::Stalled;
+        let predicted_return = engine.slots[slot].expected_return;
+        match lease::steal_lease(engine, &req.session, slot, now, &stall_fn) {
+            Ok(victim) => out.stolen.push((victim, predicted_return)),
+            Err(_) => {
+                stall(
+                    sink,
+                    out,
+                    &req.session,
+                    StallReason::SlotHeldForReturn,
+                    Vec::new(),
+                );
+                return Grant::Stalled;
+            }
         }
     } else {
         lease::dispatch_turn(engine, slot, &req.session, now);
