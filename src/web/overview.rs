@@ -232,8 +232,12 @@ struct BackendStats {
     /// 10 minutes.
     evictions_10m: usize,
     /// Warm overview fields (lease mode): the entry-limit suggestion and the
-    /// warm accuracy — null until warm scoring is fed per engine.
+    /// warm accuracy — fed from the warm-guess scoring once scored.
     warm: serde_json::Value,
+    /// Waste fields (lease mode): the windowed shares (`waste_1m`, `waste_15m`,
+    /// `waste_60m`), `waste_of_busy`, the warm accuracy and the KV headroom —
+    /// null for fair backends (waste is not collected there).
+    waste: serde_json::Value,
     loading: Option<LoadingView>,
     #[serde(flatten)]
     stats: Summary,
@@ -722,6 +726,7 @@ pub async fn get_overview(
                 stalls: sched_stalls,
                 evictions_10m: sched_evictions,
                 warm: sched_warm,
+                waste: state.scheduler.waste_summary(&b.url),
                 loading: loading_at(idx),
                 stats: by_backend.get(&label).cloned().unwrap_or_default().summary(),
                 spark,
