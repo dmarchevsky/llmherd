@@ -212,6 +212,10 @@ settings:
     warm_window_s: 1800          # window of the warm estimate's hit ratio (default 1800)
     warm_calib_streak: 20        # correct guesses that grow a shrunk capacity back (default 20)
     telemetry_poll_s: 2          # engine telemetry poll interval (default 2)
+    health_round_s: 10           # health round: probes backends, resolves scheduler modes,
+                                 # and releases engine pins of offline engines (default 10)
+    stale_run_timeout_s: 600     # an ACTIVE lease that produced nothing for this long is
+                                 # parked (orphan safety net; default 600)
     fair_half_life_s: 1800       # lease-seconds fairness half-life (default 1800)
     policy: default              # the priority policy that decides each run (default, and the only one)
     top_run_bound_s: 7200        # how long a top run waits for a slot before its 429 (default 2 h)

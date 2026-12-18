@@ -216,6 +216,18 @@ pub struct SchedulerSettings {
     /// Engine telemetry poll interval, seconds.
     #[serde(default = "d_telemetry_poll_s")]
     pub telemetry_poll_s: u64,
+    /// Health-round interval, seconds: how often every backend is probed and
+    /// the scheduler re-resolves each engine's mode (and releases the engine
+    /// pins of backends that fell offline). Sims shorten it to run fast; the
+    /// default keeps the historical 10 s cadence.
+    #[serde(default = "d_health_round_s")]
+    pub health_round_s: u64,
+    /// How long a granted `ACTIVE` lease that produced nothing (no response
+    /// head, no first token) may hold its slot before the pass parks it — the
+    /// orphan-lease safety net (`lease::expire_stale_runs`). A healthy stream
+    /// produces output and is never touched.
+    #[serde(default = "d_stale_run_timeout_s")]
+    pub stale_run_timeout_s: u64,
     /// Half-life of the lease-seconds fairness decay, seconds.
     #[serde(default = "d_fair_half_life_s")]
     pub fair_half_life_s: u64,
@@ -371,6 +383,12 @@ fn d_warm_calib_streak() -> u32 {
 fn d_telemetry_poll_s() -> u64 {
     2
 }
+fn d_health_round_s() -> u64 {
+    10
+}
+fn d_stale_run_timeout_s() -> u64 {
+    600
+}
 fn d_fair_half_life_s() -> u64 {
     1800
 }
@@ -473,6 +491,8 @@ impl Default for SchedulerSettings {
             warm_window_s: d_warm_window_s(),
             warm_calib_streak: d_warm_calib_streak(),
             telemetry_poll_s: d_telemetry_poll_s(),
+            health_round_s: d_health_round_s(),
+            stale_run_timeout_s: d_stale_run_timeout_s(),
             fair_half_life_s: d_fair_half_life_s(),
             low_boost_after_s: d_low_boost_after_s(),
             boost_after_s: d_boost_after_s(),
