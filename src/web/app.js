@@ -1117,8 +1117,7 @@ function renderCapacity(st, ov) {
   ])]
     .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
     .map(id => `<span>${swatch(id)}${esc(id)}</span>`);
-  const rvKey = ov.reviewing && ov.reviewing.length ? [swItem('rv', 'review')] : [];
-  const legend = legendRow([...ids, ...rvKey, swItem('free', 'free')]);
+  const legend = legendRow([...ids, swItem('rv', 'review'), swItem('free', 'free')]);
   setHTML($('#ov-capacity'), ov.backends.length
     ? `<div class="caps">${rows}${sharedRow}</div>${legend}`
     : '<div class="empty">No backends configured</div>');
@@ -4352,7 +4351,12 @@ function renderReviews() {
   // behind Back. The selection survives Back; a review that left the list
   // (out of the filter, deleted) closes the detail by itself.
   const open = S.reviewOpen ? rows.find(r => r.id === S.reviewSel) : null;
-  if (S.reviewOpen && !open) S.reviewOpen = false;   // the review left the list: the list answers
+  if (S.reviewOpen && !open) {
+    S.reviewOpen = false;   // the review left the list: the list answers
+    // The URL names what stands on screen; a deep link that fell behind a
+    // filter (or to a gone review) leaves no phantom id in the address.
+    if (location.hash.startsWith('#reviews/')) history.replaceState(null, '', '#reviews');
+  }
   $('#rv-list').hidden = S.reviewOpen;
   $('#rv-detail').hidden = !S.reviewOpen;
   if (S.reviewOpen) { renderReviewDetail(open); return; }

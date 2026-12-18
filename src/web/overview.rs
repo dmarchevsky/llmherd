@@ -1041,8 +1041,10 @@ pub async fn get_overview(
 }
 
 /// The reviews running now, for the overview payload: one entry per job the
-/// worker claimed on a visible, online backend. A running review occupies one
-/// free slot for the dashboard (the second half of the pair); dispatch never
+/// worker claimed on a visible, online backend — scoped on every axis the
+/// other sources honour (tenant, model, backend), so a filtered board neither
+/// draws the review nor gives up its slot. A running review occupies one free
+/// slot for the dashboard (the second half of the pair); dispatch never
 /// consults this — a user request still starts beside a running review.
 fn running_reviews(
     state: &AppState,
@@ -1060,7 +1062,11 @@ fn running_reviews(
         else {
             continue;
         };
-        if !sb.is_online || !scope.backend_ok(b) {
+        if !sb.is_online
+            || !scope.backend_ok(b)
+            || !scope.tenant_name_ok(&j.user)
+            || !scope.model_ok(&j.model)
+        {
             continue;
         }
         reviewing.push(Reviewing {
@@ -1521,6 +1527,15 @@ mod tests {
         let dispatch_free = state.free_slots(&state.backends.lock_or_recover()[0], false);
         assert_eq!(view.backends[0].free, dispatch_free, "the backend row keeps the dispatch count");
         assert_eq!(view.status.free, dispatch_free - 1, "the status line counts the review slot as used");
+
+        // A board scoped to another tenant neither draws the review nor gives
+        // up the slot: the review belongs to no one else's Capacity row.
+        let scoped = overview(&state, Some("bob")).await;
+        assert!(
+            scoped.reviewing.is_empty(),
+            "a foreign tenant's board leaves the review out"
+        );
+        assert_eq!(scoped.status.free, dispatch_free, "and subtracts nothing from its free slots");
     }
 
     #[tokio::test]
