@@ -27,6 +27,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 KEY = "simkey-pin-00000001"
 SCHED = {
     "telemetry_poll_s": 1,
+    # the health round is what notices engines coming and going: at sim speed
+    # a 10 s round would make every offline-migration wait eat the scene.
+    "health_round_s": 1,
     "park_grace_s": {"low": 0, "background": 0, "normal": 1, "high": 2},
     "top_park_s": 2,
     "min_steal_s": 2,
@@ -88,7 +91,12 @@ def scene_ab(proxy, mocks, rep):
     a, b = mocks
     tag = "pinned"
     # A only at first (B answers 503), so the session's first lease is A's.
+    # Wait until the proxy actually sees B offline: its probe still answers
+    # 503 until a health round marks it gone, and a turn that races ahead of
+    # that fails fail-fast against the dead engine.
     b.online = False
+    wait_for(lambda: len([x for x in proxy.overview().get("backends", [])
+                          if x.get("online")]) < 2, timeout=40)
     if not wait_lease_mode(proxy):
         rep.check("A resolved to lease mode", False, proxy.backend().get("scheduler"))
         return
@@ -98,20 +106,20 @@ def scene_ab(proxy, mocks, rep):
               first.code == 200 and len(turns(a)) > len(turns(b)),
               f"code={first.code} A turns={len(turns(a))} B turns={len(turns(b))}")
 
-    # Bring B up and let the proxy notice, so "stays on A" means something.
-    b.online = True
-    # one health round is 10 s: wait until the proxy lists B as an online backend
-    two = wait_for(lambda: len([x for x in proxy.overview().get("backends", [])
-                                if x.get("online")]) >= 2, timeout=40)
-    print(f"both engines online: {two}", flush=True)
-
-    # Fill A with four tool waits (its four leases go HELD), then send the
-    # pinned session's next turn: it must wait on A, not follow the idle B.
+    # Fill A with four tool waits (its four leases go HELD) while B is still
+    # offline — fair round-robin would spread them otherwise — then bring B
+    # up and let the proxy notice: the pinned session's next turn must wait
+    # on A, not follow the idle B.
     holders = []
     for i in range(4):
         s = f"filler-{i}"
         tool_turn(proxy, s, tok=900, tool_timeout=15)
         holders.append(s)
+    b.online = True
+    # one health round is 1 s here: wait until the proxy lists B as online
+    two = wait_for(lambda: len([x for x in proxy.overview().get("backends", [])
+                                if x.get("online")]) >= 2, timeout=40)
+    print(f"both engines online: {two}", flush=True)
     a_before = len(turns(a))
     b_before = len(turns(b))
 

@@ -41,8 +41,11 @@ SMALL_PREFILL = 2000     # prefill_small_tokens: bigger ones pass the gate
 # hour of pressure fits in a minute.
 SCHED = {
     "telemetry_poll_s": 1,
-    "park_grace_s": {"low": 0, "background": 0, "normal": 1, "high": 2},
-    "top_park_s": 2,
+    # engines coming and going are noticed by the health round: at sim
+    # speed the 10 s default would dominate every scene.
+    "health_round_s": 1,
+    "park_grace_s": {"low": 0, "background": 0, "normal": 0, "high": 0},
+    "top_park_s": 1,
     "min_steal_s": 0,
     "k_same": 2,
     "k_high": 1,
@@ -132,7 +135,7 @@ def agent(proxy, out, name, turns, priority=None, prompt_tok=1500, growth=400,
             extra=extra,
             tool_timeout=tool_timeout,
             mock={"Prefill-Tok": tok, "Cached-Tok": 0 if i == 0 else prompt_tok + (i - 1) * growth,
-                  "Decode-Tok": 12, "Tool-Turns": tool_turns if i == 0 else 0},
+                  "Decode-Tok": 700, "Tool-Turns": tool_turns if i == 0 else 0},
         )
         out.append((name, i, res))
         if tool_wait and i < turns - 1:
@@ -176,16 +179,18 @@ def main():
                          kwargs=dict(priority="top", prompt_tok=900, growth=100, tool_turns=1,
                                      tool_wait=1.0, tool_timeout=6)),
         # two high agents
-        threading.Thread(target=agent, args=(proxy, results, "high-1", 3),
+        threading.Thread(target=agent, args=(proxy, results, "high-1", 4),
                          kwargs=dict(priority="high", prompt_tok=700, growth=100)),
-        threading.Thread(target=agent, args=(proxy, results, "high-2", 3),
+        threading.Thread(target=agent, args=(proxy, results, "high-2", 4),
                          kwargs=dict(priority="high", prompt_tok=700, growth=100)),
         # four normal agents; one of them is the long-tool-wait tenant
-        threading.Thread(target=agent, args=(proxy, results, "norm-1", 2), kwargs=dict(prompt_tok=600, growth=100)),
-        threading.Thread(target=agent, args=(proxy, results, "norm-2", 2), kwargs=dict(prompt_tok=600, growth=100)),
+        threading.Thread(target=agent, args=(proxy, results, "norm-1", 3),
+                         kwargs=dict(prompt_tok=600, growth=100, tool_turns=1, tool_wait=1.0, tool_timeout=300)),
+        threading.Thread(target=agent, args=(proxy, results, "norm-2", 3),
+                         kwargs=dict(prompt_tok=600, growth=100, tool_turns=1, tool_wait=0.8, tool_timeout=300)),
         threading.Thread(target=agent, args=(proxy, results, "norm-3", 3),
                          kwargs=dict(prompt_tok=600, growth=100, tool_turns=1, tool_wait=1.5, tool_timeout=5)),
-        threading.Thread(target=agent, args=(proxy, results, "norm-4", 2), kwargs=dict(prompt_tok=600, growth=100)),
+        threading.Thread(target=agent, args=(proxy, results, "norm-4", 3), kwargs=dict(prompt_tok=600, growth=100)),
         # background batch indexer: cold 3k prefills back to back
         threading.Thread(target=agent, args=(proxy, results, "bg-index", 4),
                          kwargs=dict(priority="background", prompt_tok=3000, growth=200)),
@@ -205,7 +210,7 @@ def main():
     # must be boosted (`low_boost_after_s` is 3 s here) and must not wait forever.
     time.sleep(SCHED["low_boost_after_s"] + 1)
     low_late = proxy.chat("low-slow", "halogen-mock", priority="low", key=KEY,
-                          timeout=45, mock={"Prefill-Tok": 700, "Decode-Tok": 8})
+                          timeout=45, mock={"Prefill-Tok": 700, "Decode-Tok": 120})
     results.append(("low-slow", 1, low_late))
 
     print(f"traffic done after {time.time()-t0:.1f}s", flush=True)
@@ -235,7 +240,7 @@ def main():
     big = [w for w in m.prefills() if w[2] > SMALL_PREFILL]
 
     served = [r for _, _, r in results if r.code == 200]
-    failed = [(n, i, r.code) for n, i, r in results if r.code != 200]
+    failed = [(n, i, r.code, r.text[:70]) for n, i, r in results if r.code != 200]
     print(f"\nhour replayed in {busy_secs:.1f}s: {len(served)}/{len(results)} turns served, "
           f"evict={evict:.0f} steal={steal:.0f} preempt={preempt:.0f}, "
           f"engine evictions={engine_evicted}, big prefills={len(big)}, "

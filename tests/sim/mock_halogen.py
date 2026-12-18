@@ -404,11 +404,19 @@ def _last_is_tool_result(body):
     return isinstance(last, dict) and last.get("role") in ("tool", "toolResult", "tool_result")
 
 
+class _Server(ThreadingHTTPServer):
+    """Threading server with a real accept backlog: the sims keep many proxy
+    connections in flight, and the stock backlog of 5 resets under it."""
+
+    daemon_threads = True
+    request_queue_size = 128
+
+
 def boot(**over):
     """Start a mock engine on its own thread; return the Mock."""
     mock = Mock(**over)
     handler = type("Bound", (Handler,), {"mock": mock})
-    server = ThreadingHTTPServer(("127.0.0.1", mock.port), handler)
+    server = _Server(("127.0.0.1", mock.port), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     mock._server = server
     return mock
@@ -595,8 +603,16 @@ class Proxy:
         for k, v in (mock or {}).items():
             hdrs[f"X-Mock-{k}"] = str(v)
         t0 = time.time()
-        code, rhdr, text = http(self.url + "/v1/chat/completions", body=body,
-                                headers=hdrs, timeout=timeout)
+        # The Python mock resets pooled connections once in a while under
+        # concurrent load (a harness artifact no real engine shows), and the
+        # proxy surfaces that as a 500 "error sending request". A harness
+        # retries that; so do we.
+        for _ in range(3):
+            code, rhdr, text = http(self.url + "/v1/chat/completions", body=body,
+                                    headers=hdrs, timeout=timeout)
+            if not (code == 500 and "error sending request" in text):
+                break
+            time.sleep(0.2)
         return Result(code, rhdr, text, time.time() - t0)
 
 

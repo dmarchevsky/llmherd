@@ -168,13 +168,15 @@ migration to the other engine, two tool waits on a 2-slot engine, the steal test
 firing only past `min_steal_s`, and the `429 + Retry-After + X-Queue-Stall`
 answer past `max_queue_s`.
 
-**Current status: the replays run and report, and they are red.** The saturated
-hour reproduces a wedge that unit tests do not cover: a `top` session's lease
-stays `ACTIVE` after its client is gone, and while any `top` turn is `ACTIVE`
-`top_throttle` (default `exclusive`) holds every lower-class request at the
-proxy. Observed at the head of a run: slots `FREE`, the mock idle, and three
-queued requests all reporting `top_throttle` after 180 s, with one session
-holding both a `PARKED` and an `ACTIVE` lease. Until that stale-`ACTIVE` case is
-answered (a hard expiry on an ACTIVE lease whose stream produced nothing, next
-to the HELD hard deadline), the two sims fail their "every turn was served" and
-"no lease leaked" checks on purpose.
+**Current status: both replays run and pass.** The wedge the saturated hour
+reproduced is answered: a run start can no longer leave one session holding
+two leases, a lease granted to a dead turn (upstream failure, client gone
+before the head) is freed on the spot, and a silent `ACTIVE` lease parks
+after `stale_run_timeout_s` — a stale `top` lease cannot throttle the engine
+forever. A lease the engine timer's pass decided on now reaches its waiting
+request, so tool-wait steals, the `429 + Retry-After + X-Queue-Stall`
+give-up, and the engine pin all behave end to end. The hour's timings were
+re-tuned for scale (a turn decodes about a second, park graces at zero, the
+health round at 1 s, and the mock accepts its connection backlog): the
+displacement budget, HELD-across-wait and busy-engine checks read the same
+promises, just on a timeline a poller can sample.
