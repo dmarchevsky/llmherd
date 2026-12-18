@@ -2002,9 +2002,6 @@ async function setModelMode(mode) {
 const US_BAR_ROWS = 10;
 /** Which filter a row of this grouping sets when clicked (`day` sets none). */
 const US_ROW_DIM = { user: 'user', userkey: 'user', model: 'model', backend: 'backend' };
-/** A backend's label is `name · address`; the chips and titles use the short
- *  name alone, the way the rest of the UI shows a named backend. */
-const usShort = s => String(s).split(' · ')[0];
 
 /** `2025-12-01` as `Dec 1` for the bar labels and the range title; anything
  *  else comes back as it was. Parsed by hand so a date never shifts by a
