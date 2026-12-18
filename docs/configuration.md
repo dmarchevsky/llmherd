@@ -20,6 +20,8 @@ backends:
     token: "some-api-key"         # sent as `Authorization: Bearer <token>`
   - url: http://10.137.1.3:8000   # and can pin the API family for a backend
     kind: systemone               # nothing can detect (a Laya-style server)
+  - url: http://10.137.1.4:8080   # and choose the scheduler serving it
+    scheduler: fair               # auto (default) | lease | fair — see Scheduler settings
 
 # --- Runtime settings (all optional — defaults shown)
 settings:
@@ -165,3 +167,76 @@ curl -X POST http://localhost:11435/v1/systemone \
 ```
 
 Related: [scheduling and routing](scheduling.md), [model filtering](web-ui.md#model-filtering), [tenants and API keys](web-ui.md#tenants-and-api-keys).
+
+## Scheduler settings
+
+Each backend entry may set `scheduler: auto | lease | fair` (default `auto`). `auto` runs the **lease** scheduler — the slot scheduler that leases an engine slot to a conversation across tool waits — once the backend's slot probe reports slots (llama.cpp `/props total_slots`, halogen `/health slots`), and today's **fair** scheduler otherwise. `lease` and `fair` pin the mode regardless of probes, so a mixed fleet needs no config: plain Ollama backends stay fair, slot-reporting engines switch to lease, and any single backend can opt out with `scheduler: fair`.
+
+The scheduler's tunables live in `settings.scheduler`. Every key is optional and defaults as shown; an invalid value fails config parsing (the proxy refuses to start and names the key).
+
+```yaml
+settings:
+  scheduler:
+    k_same: 5                    # steal factor for an equal-class victim (default 5)
+    k_high: 2                    # steal factor for a higher-class victim (default 2)
+    min_steal_s: 30              # a lease this young is never stolen (default 30)
+    network_grace_s: 15          # grace for a client that vanished mid-stream (default 15)
+    default_tool_timeout_s: 600  # tool-wait bound with no header or profile (default 600)
+    retry_place_grace_s: 30      # a retried request keeps its queue place this long (default 30)
+    park_grace_s:                # how long a parked lease is held, per class
+      low: 0                     # (defaults: low 0, background 0, normal 60, high 300)
+      background: 0
+      normal: 60
+      high: 300
+    top_park_s: 900              # top's reservation after its run (default 900)
+    evict_immunity_s: 600        # anti-thrash immunity of a fresh lease (default 600)
+    max_evictions_per_10min: 3   # per-engine eviction budget (default 3)
+    default_short_s: 5           # assumed short-turn length without history (default 5)
+    long_threshold_s: 120        # a longer turn counts as long for the load bank (default 120)
+    lindy_factor: 1.0            # Lindy growth of an over-long tool wait (default 1.0)
+    top_throttle: exclusive      # lower work beside top: exclusive | cap:n (default exclusive)
+    top_release_min_s: 10        # shortest hold of top's slot during a tool wait (default 10)
+    top_prefill_margin_s: 5      # top prefill margin rule (default 5)
+    prefill_small_tokens: 2000   # smaller cold prefills bypass the prefill gate (default 2000)
+    low_prefill_max_stall_s: 5   # stall a low prefill may cause (default 5)
+    background_prefill_max_stall_s: 60  # … and a background one (default 60)
+    prefill_gate_max_wait_s: 120 # a gated prefill is forced through after this (default 120)
+    ewma_short_s: 60             # short load-signal window (default 60)
+    ewma_long_bank: [5, 10, 20, 30, 60]  # long load bank windows, minutes (default shown)
+    tau_range:                   # expected lease lifetime per admitted class, minutes
+      low: { min: 5, max: 30 }         # (default shown)
+      background: { min: 10, max: 60 } # (default shown)
+    default_run_s: 300           # assumed run length for an unknown session (default 300)
+    kv_margin_floor: { low: 2048, background: 8192 }   # KV headroom floors, tokens
+    kv_margin_slack: { low: 0.25, background: 0.5 }    # KV headroom slack fractions
+    warm_window_s: 1800          # window of the warm estimate's hit ratio (default 1800)
+    warm_calib_streak: 20        # correct guesses that grow a shrunk capacity back (default 20)
+    telemetry_poll_s: 2          # engine telemetry poll interval (default 2)
+    fair_half_life_s: 1800       # lease-seconds fairness half-life (default 1800)
+    low_boost_after_s: 14400     # starvation that earns low its boost (default 4 h)
+    keepalive_s: 15              # SSE keepalive comments while queued (default 15)
+    waste_horizon_s: 1800        # how far re-prefill waste is attributed (default 1800)
+    waste_windows: [1, 15, 60]   # waste reporting windows, minutes (default shown)
+```
+
+### Harness profiles
+
+`settings.scheduler.harness_profiles` tunes how a waiting harness is answered. A profile matches a request by tenant `match_label` (exact, case-insensitive) or a `match_user_agent` substring (case-insensitive); the first matching profile wins. Requests no profile matches fall back to the built-in `pi` profile: streaming requests wait with early headers and keepalive comments, the rest with late headers (nothing until dispatch, `429 + Retry-After` when the hold gives up), 15 s keepalive, 270 s max hold, 3 agent-level retries with backoff from 2 s, provider-level retries off, and the global `default_tool_timeout_s`.
+
+```yaml
+settings:
+  scheduler:
+    harness_profiles:
+      - name: ci-bot                 # any name — never `pi`, the built-in fallback
+        match_user_agent: "cibot/1"  # User-Agent substring, case-insensitive
+        match_label: ci              # or the tenant label, exact (at least one is required)
+        max_hold_s: 60               # hold at most this long, then 429 (default 270)
+        hold_mode: late_headers      # early_headers | late_headers | stream_aware (default)
+        keepalive_s: 15              # SSE keepalive while queued (default 15)
+        retries: 3                   # agent-level retries the harness may make (default 3)
+        retry_backoff_s: 2           # first backoff, doubling after (default 2)
+        provider_retries: false      # provider-level retries stay off (default)
+        default_tool_timeout_s: 120  # optional; overrides the global default for this harness
+```
+
+A profile that names neither matcher, takes the reserved name `pi`, or carries an out-of-range value fails config parsing.
