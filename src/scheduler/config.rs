@@ -94,6 +94,9 @@ pub fn resolve_scheduler(configured: Option<SchedulerMode>, detected_slots: Opti
 ///     warm_calib_streak: 20      # correct guesses that grow capacity back
 ///     telemetry_poll_s: 2
 ///     fair_half_life_s: 1800     # lease-seconds fairness decay
+///     policy: default            # the priority policy (the only one: default)
+///     top_run_bound_s: 7200      # how long a top run may wait before a 429
+///     throttle_top_for_ms: 5000  # engine hold for a top request without a slot
 ///     low_boost_after_s: 14400   # the 4 h starvation boost
 ///     keepalive_s: 15            # SSE keepalive comments while queued
 ///     waste_horizon_s: 1800      # how far re-prefill waste is attributed
@@ -203,6 +206,18 @@ pub struct SchedulerSettings {
     /// Starvation that earns `low` its one-run boost, seconds.
     #[serde(default = "d_low_boost_after_s")]
     pub low_boost_after_s: u64,
+    /// Which [`crate::scheduler::policy::PriorityPolicy`] decides run priorities.
+    /// `default` is the only policy that ships; any other name fails parsing.
+    #[serde(default = "d_policy")]
+    pub policy: String,
+    /// How long a `top` run may wait for a slot before the scheduler answers it
+    /// a `429` (its run-duration bound), seconds.
+    #[serde(default = "d_top_run_bound_s")]
+    pub top_run_bound_s: u64,
+    /// How long the engine holds lower work when a `top` request arrives with no
+    /// free slot, before it retries the take, milliseconds.
+    #[serde(default = "d_throttle_top_for_ms")]
+    pub throttle_top_for_ms: u64,
     /// SSE keepalive comment interval while a request waits queued, seconds.
     #[serde(default = "d_keepalive_s")]
     pub keepalive_s: u64,
@@ -296,6 +311,15 @@ fn d_fair_half_life_s() -> u64 {
 fn d_low_boost_after_s() -> u64 {
     14_400
 }
+fn d_policy() -> String {
+    "default".to_string()
+}
+fn d_top_run_bound_s() -> u64 {
+    7200
+}
+fn d_throttle_top_for_ms() -> u64 {
+    5000
+}
 fn d_keepalive_s() -> u64 {
     15
 }
@@ -340,6 +364,9 @@ impl Default for SchedulerSettings {
             telemetry_poll_s: d_telemetry_poll_s(),
             fair_half_life_s: d_fair_half_life_s(),
             low_boost_after_s: d_low_boost_after_s(),
+            policy: d_policy(),
+            top_run_bound_s: d_top_run_bound_s(),
+            throttle_top_for_ms: d_throttle_top_for_ms(),
             keepalive_s: d_keepalive_s(),
             waste_horizon_s: d_waste_horizon_s(),
             waste_windows: d_waste_windows(),
@@ -389,6 +416,10 @@ impl SchedulerSettings {
         positive(self.telemetry_poll_s, "scheduler.telemetry_poll_s")?;
         positive(self.fair_half_life_s, "scheduler.fair_half_life_s")?;
         positive(self.low_boost_after_s, "scheduler.low_boost_after_s")?;
+        positive(self.top_run_bound_s, "scheduler.top_run_bound_s")?;
+        positive(self.throttle_top_for_ms, "scheduler.throttle_top_for_ms")?;
+        // The only policy that exists; an unknown name is a configuration error.
+        crate::scheduler::policy::policy_by_name(&self.policy, self)?;
         positive(self.keepalive_s, "scheduler.keepalive_s")?;
         positive(self.waste_horizon_s, "scheduler.waste_horizon_s")?;
         if !(0.0..=10.0).contains(&self.lindy_factor) {

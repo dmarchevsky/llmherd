@@ -59,6 +59,7 @@ pub fn dispatch_turn(engine: &mut Engine, slot: usize, session: &str, now: Insta
         s.evict_marked = false;
         s.preempt_marked = false;
         s.reclaim_marked = false;
+        s.top_reserved = false;
     }
     if let Some(sess) = engine.sessions.get_mut(session) {
         sess.state = crate::scheduler::engine::SessionState::Active;
@@ -179,12 +180,17 @@ pub fn disconnect(engine: &mut Engine, session: &str, now: Instant) -> Option<us
 }
 
 /// The session's own `PARKED`, not-yet-taken slot: under the parked-holder
-/// rule its next turn re-leases it without queueing.
+/// rule its next turn re-leases it without queueing. A slot reserved for a
+/// waiting `top` request is not the holder's any more (`top.rs`).
 pub fn parked_holder(engine: &Engine, session: &str) -> Option<usize> {
     engine
         .slots
         .iter()
-        .find(|s| s.state == LeaseState::Parked && s.session.as_deref() == Some(session))
+        .find(|s| {
+            s.state == LeaseState::Parked
+                && s.session.as_deref() == Some(session)
+                && !s.top_reserved
+        })
         .map(|s| s.index)
 }
 
@@ -568,12 +574,16 @@ pub fn find_slot(
         return Err(BlockInfo::new(FindingBlock::NoSlot));
     }
     let r_class = class_of(engine, requester);
+    // A slot reserved for a waiting `top` request is out of every other reach.
+    let reserved = |s: &crate::scheduler::engine::Slot| {
+        s.top_reserved && !crate::scheduler::policy::is_top_work(engine, requester)
+    };
 
     // 1. FREE slots: own resident KV, else the oldest resident KV, else any.
     let free: Vec<usize> = engine
         .slots
         .iter()
-        .filter(|s| s.state == LeaseState::Free)
+        .filter(|s| s.state == LeaseState::Free && !reserved(s))
         .map(|s| s.index)
         .collect();
     if let Some(&pick) = free.iter().find(|i| {
@@ -608,7 +618,7 @@ pub fn find_slot(
     let mut parked_seen = false;
     let mut parked: Vec<(Class, Instant, usize)> = Vec::new();
     for s in engine.slots.iter().filter(|s| s.state == LeaseState::Parked) {
-        if s.session.as_deref() == Some(requester) {
+        if s.session.as_deref() == Some(requester) || reserved(s) {
             continue;
         }
         parked_seen = true;
@@ -637,7 +647,7 @@ pub fn find_slot(
     let mut steal_blocks: Vec<BlockInfo> = Vec::new();
     let mut stealable: Vec<(u64, usize)> = Vec::new();
     for s in engine.slots.iter().filter(|s| s.state == LeaseState::Held) {
-        if s.session.as_deref() == Some(requester) {
+        if s.session.as_deref() == Some(requester) || reserved(s) {
             continue;
         }
         let v_class = s

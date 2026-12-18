@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use crate::scheduler::engine::{Class, Engine, LeaseState, SessionId};
 use crate::scheduler::lease::{self, FindingBlock};
+use crate::scheduler::policy;
+use crate::scheduler::top;
 use crate::scheduler::telemetry::SEED_PREFILL_TOK_S;
 
 /// One request waiting for a slot. The dispatcher builds it when a request
@@ -149,15 +151,16 @@ pub enum Gate {
 /// Hooks for stages that land in later slices. Every default allows, so the
 /// pass is complete for this slice's scope.
 pub trait PassHooks {
-    /// Top slot taking and park reservation — `top.rs`, slice 5.
-    fn top_handling(&self, _engine: &mut Engine, _now: Instant) {}
+    /// Top slot taking and park reservation — [`crate::scheduler::top`]: give
+    /// every waiting `top` request a slot, or hold the engine for it.
+    fn top_handling(&mut self, _engine: &mut Engine, _now: Instant) {}
 
     /// Mark evictions for contending requests — `admit.rs`, slice 6.
     fn mark_evictions(&self, _engine: &mut Engine, _now: Instant) {}
 
-    /// Top throttling — `top.rs`, slice 5: may this request's next turn run
-    /// while top work is on the engine? `true` = it waits.
-    fn top_throttle(&self, _engine: &Engine, _req: &QueuedRequest, _class: Class) -> bool {
+    /// Top throttling — [`crate::scheduler::top`]: must this request's next turn
+    /// wait while `top` work is on the engine? `true` = it waits.
+    fn top_throttle(&self, _engine: &Engine, _req: &QueuedRequest, _now: Instant) -> bool {
         false
     }
 
@@ -365,19 +368,29 @@ pub fn schedule(
     sink: &mut dyn PassSink,
 ) -> PassOutcome {
     let mut out = PassOutcome::default();
+    // 0. Lease-seconds fairness: every busy (tenant, group) pays for the time
+    //    since the last pass (spec "Fairness among lease-mode tenants").
+    charge_lease_seconds(engine, ledger, now);
     // 1. Load signals forward.
     engine.note_lease_change(now);
     // 2. Time-based transitions: HELD past deadline → PARKED.
     lease::expire_leases(engine, now);
-    // 3. Top handling (top.rs, slice 5).
+    // 3. Top handling (`top.rs`): take slots for `top`, or hold the engine.
     hooks.top_handling(engine, now);
     // 4. Mark evictions for contending requests (admit.rs, slice 6).
     hooks.mark_evictions(engine, now);
 
     if engine.s() == 0 {
         for req in engine.queue.iter() {
-            stall(sink, &mut out, &req.session, StallReason::EngineUnavailable, vec![("slots", "0".to_string())]);
+            stall(
+                sink,
+                &mut out,
+                &req.session,
+                StallReason::EngineUnavailable,
+                vec![("slots", "0".to_string())],
+            );
         }
+        drop_top_stalls(engine, &mut out);
         emit_stalls(sink, &out);
         out.wake_after = next_wakeup(engine, now);
         return out;
@@ -440,8 +453,9 @@ pub fn schedule(
             .get(&req.session)
             .map(|s| s.class)
             .unwrap_or(Class::Normal);
-        // Fixed check order: top_throttle → admission → finding → gate.
-        if hooks.top_throttle(engine, &req, class) {
+        // Fixed check order: top_throttle → admission → finding → gate. A `top`
+        // request never shows a stall (spec goal 1: top never waits visibly).
+        if hooks.top_throttle(engine, &req, now) {
             stall(
                 sink,
                 &mut out,
@@ -502,8 +516,9 @@ pub fn schedule(
 
     engine.queue = requeue;
     engine.queue.extend(victims);
-    // 7. Give-up answers (harness.rs, slice 8): 429 + Retry-After and give-up
-    //    error events. Stubbed — the answers themselves land with the hold.
+    // 7. Give-up answers (harness.rs, slice 8 for the queue hold): 429 +
+    //    Retry-After and give-up error events. A `top` run answers 429 when its
+    //    own run-duration bound elapsed (`top::run_bound_expired`).
     for req in engine.queue.iter() {
         if let Some(bound) = req.max_queue_s
             && now.saturating_duration_since(req.arrived_at) >= bound
@@ -517,10 +532,22 @@ pub fn schedule(
                 ],
             );
         }
+        if let Some(nums) = top::run_bound_expired(engine, req, now) {
+            sink.give_up(&req.session, 429, nums);
+        }
     }
+    // A `top` request never shows a stall: it waits for nothing the scheduler
+    // controls (spec goals, goal 1), so any record it picked up is dropped.
+    drop_top_stalls(engine, &mut out);
     emit_stalls(sink, &out);
     out.wake_after = next_wakeup(engine, now);
     out
+}
+
+/// Drop the stalls a `top` request picked up on the way: top work never
+/// advertises a wait, so it never appears in the queue badges.
+fn drop_top_stalls(engine: &Engine, out: &mut PassOutcome) {
+    out.stalls.retain(|(s, _)| !policy::is_top_work(engine, s));
 }
 
 /// Send each session's final stall to the sink — one call per request.
@@ -532,6 +559,7 @@ fn emit_stalls(sink: &mut dyn PassSink, out: &PassOutcome) {
 
 /// Record the one stall of a session: a later check in the same pass replaces
 /// an earlier record, so each request leaves the pass with exactly one reason.
+/// A `top` request never gets one — top work does not advertise a wait.
 fn stall(
     _sink: &mut dyn PassSink,
     out: &mut PassOutcome,
@@ -541,6 +569,22 @@ fn stall(
 ) {
     out.stalls.retain(|(s, _)| s != session);
     out.stalls.push((session.to_string(), Stall { reason, nums }));
+}
+
+/// Charge the lease-seconds of every busy (`ACTIVE`/`HELD`) lease to its
+/// (tenant, fairness group): the fairness ledger's only input. Half-life
+/// `fair_half_life_s`; new groups start at zero.
+fn charge_lease_seconds(engine: &Engine, ledger: &mut FairnessLedger, now: Instant) {
+    let half = engine.settings.fair_half_life_s as f64;
+    let busy: Vec<(String, String)> = engine
+        .slots
+        .iter()
+        .filter(|s| s.busy())
+        .filter_map(|s| s.session.as_ref())
+        .filter_map(|id| engine.sessions.get(id))
+        .map(|sess| (sess.tenant.clone(), sess.fairness_group.clone()))
+        .collect();
+    ledger.charge_busy(&busy, now, half);
 }
 
 enum Grant {
@@ -564,7 +608,7 @@ fn grant(
         .get(&req.session)
         .map(|s| s.class)
         .unwrap_or(Class::Normal);
-    if hooks.top_throttle(engine, req, class) {
+    if hooks.top_throttle(engine, req, now) {
         stall(sink, out, &req.session, StallReason::TopThrottle, vec![("class", class.label().to_string())]);
         return Grant::Stalled;
     }
@@ -750,7 +794,7 @@ mod tests {
         log: RefCell<Vec<&'static str>>,
     }
     impl PassHooks for OrderHooks {
-        fn top_handling(&self, _e: &mut Engine, _n: Instant) {
+        fn top_handling(&mut self, _e: &mut Engine, _n: Instant) {
             self.log.borrow_mut().push("top");
         }
         fn mark_evictions(&self, _e: &mut Engine, _n: Instant) {
@@ -760,8 +804,9 @@ mod tests {
 
     struct ThrottleAll;
     impl PassHooks for ThrottleAll {
-        fn top_throttle(&self, _e: &Engine, _r: &QueuedRequest, class: Class) -> bool {
-            class != Class::Top
+        fn top_throttle(&self, _e: &Engine, r: &QueuedRequest, _now: Instant) -> bool {
+            // Stand in for a running top turn: everything but top waits.
+            r.session != "top"
         }
         fn admit_run_start(&self, _e: &Engine, _r: &QueuedRequest, _c: Class) -> Admit {
             Admit::Deny(StallReason::LoadHigh)

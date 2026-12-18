@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::scheduler::config::{SchedulerSettings, TauRange};
 use crate::scheduler::pass::QueuedRequest;
+use crate::scheduler::policy::RunDecision;
 
 /// The session key as the scheduler stores it. The dispatcher derives its own
 /// key type and hands the string form over when it wires the scheduler in.
@@ -158,6 +159,9 @@ pub struct Slot {
     /// Lender-reclaim mark: the borrowed slot returns to its lender at this
     /// slot's next turn boundary (`lease::lender_returns`).
     pub reclaim_marked: bool,
+    /// Reserved for a waiting `top` request (`top.rs`): lower-class finding
+    /// skips the slot while the mark stands; `top` work still finds it.
+    pub top_reserved: bool,
 }
 
 impl Slot {
@@ -177,6 +181,7 @@ impl Slot {
             evict_marked: false,
             preempt_marked: false,
             reclaim_marked: false,
+            top_reserved: false,
         }
     }
 
@@ -277,16 +282,20 @@ pub struct Run {
     pub started_warm: bool,
     /// Turns taken so far.
     pub turns: u32,
+    /// The priority decision stored at the run start, fixed until run end
+    /// (`policy.rs`). `None` until the policy has decided this run.
+    pub decision: Option<RunDecision>,
 }
 
 impl Run {
-    /// A fresh run starting now.
+    /// A fresh run starting now; the policy fills `decision` at the run start.
     pub fn new(now: Instant, tau_s: f64, started_warm: bool) -> Self {
         Run {
             started: now,
             tau_s,
             started_warm,
             turns: 0,
+            decision: None,
         }
     }
 }

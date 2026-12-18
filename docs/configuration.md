@@ -172,7 +172,7 @@ Related: [scheduling and routing](scheduling.md), [model filtering](web-ui.md#mo
 
 Each backend entry may set `scheduler: auto | lease | fair` (default `auto`). `auto` runs the **lease** scheduler — the slot scheduler that leases an engine slot to a conversation across tool waits — once the backend's slot probe reports slots (llama.cpp `/props total_slots`, halogen `/health slots`), and today's **fair** scheduler otherwise. `lease` and `fair` pin the mode regardless of probes, so a mixed fleet needs no config: plain Ollama backends stay fair, slot-reporting engines switch to lease, and any single backend can opt out with `scheduler: fair`.
 
-The scheduler's tunables live in `settings.scheduler`. Every key is optional and defaults as shown; an invalid value fails config parsing (the proxy refuses to start and names the key).
+The scheduler's tunables live in `settings.scheduler`. Every key is optional and defaults as shown; an invalid value fails config parsing (the proxy refuses to start and names the key). `settings.scheduler.policy` names the priority policy that decides each run's level and capabilities at its run start; `default` (the spec's class tables) is the only policy that ships, so any other name fails parsing too. The two `top` keys bound how long a `top` run waits: while it has no slot the engine holds lower work for `throttle_top_for_ms` at a time, and once a run has waited `top_run_bound_s` the proxy answers it `429` instead of holding it longer.
 
 ```yaml
 settings:
@@ -213,6 +213,9 @@ settings:
     warm_calib_streak: 20        # correct guesses that grow a shrunk capacity back (default 20)
     telemetry_poll_s: 2          # engine telemetry poll interval (default 2)
     fair_half_life_s: 1800       # lease-seconds fairness half-life (default 1800)
+    policy: default              # the priority policy that decides each run (default, and the only one)
+    top_run_bound_s: 7200        # how long a top run waits for a slot before its 429 (default 2 h)
+    throttle_top_for_ms: 5000    # engine hold for a top request that has no slot yet (default 5000)
     low_boost_after_s: 14400     # starvation that earns low its boost (default 4 h)
     keepalive_s: 15              # SSE keepalive comments while queued (default 15)
     waste_horizon_s: 1800        # how far re-prefill waste is attributed (default 1800)
