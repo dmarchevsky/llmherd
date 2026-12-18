@@ -6,7 +6,7 @@
 //!
 //! * [`config`] — scheduler settings parse (the plan's settings table) and
 //!   `scheduler` mode resolution (`auto`/`lease`/`fair`, design D2).
-//! * `engine` — Engine/Slot/Session/Run state, lease states, load signals
+//! * [`engine`] — Engine/Slot/Session/Run state, lease states, load signals
 //!   (B, B_act, B_hi, L_short, L_long bank, per-run τ).
 //! * `pass` — the event-driven `schedule(engine)` pass: ranking, stall-reason
 //!   assignment, reject_expired.
@@ -19,8 +19,8 @@
 //! * `gate` — the prefill gate (one long prefill per engine at a time).
 //! * `policy` — `PriorityPolicy` trait + default, five classes, lease-seconds
 //!   fairness.
-//! * `telemetry` — `/props`, `/slots`, `/cache` polling, measured rates.
-//! * `warm` — warm estimate, self-calibration, fallback mode.
+//! * [`telemetry`] — `/props`, `/slots`, `/cache` polling, measured rates.
+//! * [`warm`] — warm estimate, self-calibration, fallback mode.
 //! * `waste` — re-prefill and reservation waste accounting.
 //! * `harness` — harness profiles in action: headers, queue hold, keepalive.
 //! * `exporter` — Prometheus exports.
@@ -30,3 +30,6 @@
 //! byte-identical — a `fair` backend's scheduling is exactly the old behavior.
 
 pub mod config;
+pub mod engine;
+pub mod telemetry;
+pub mod warm;
