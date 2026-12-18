@@ -8,6 +8,17 @@ Entries before the rename keep the names that were current at the time.
 
 ### Added
 
+- **Filters carry calendar periods and a custom interval.** The Filters
+  dialog's Time section gains **This week**, **This month**, **All time**
+  and a **Custom** start-and-end date-time; a torn or backwards range is
+  refused at Apply. The Usage page and the Reviews list now scope by the
+  shared Filters: Usage lost its own period picker and its tenant, model
+  and backend dropdowns and keeps Group by, Split by and a scope chip,
+  and Reviews hides reviews outside the interval or outside the chosen
+  lists, with a chip naming the scope. The Overview answers at most the
+  last 24 h of whatever interval is chosen and its labels name the span
+  it drew. `GET /ui/api/usage` now also answers an explicit millisecond
+  range and comma-separated multi-value filters.
 - **Activity view enhancements.** The Activity graph takes a **By backend /
   By user** toggle: rows group under the backend that served them or under
   the client identity that sent them (`client:key` in key mode), remembered

@@ -23,6 +23,8 @@ Each rule reviews each matching conversation **once, for good**: even a review t
 
 A finished automatic review is asked to end with a verdict line (`ATTENTION: YES — …` / `ATTENTION: NO — …`), which the proxy reads back: the Reviews list badges it **⚠ needs attention** or **✓ nothing flagged** (no badge when the model wrote no verdict line — a "clean" is never a guess), the detail pane puts the flagged note above the answer, and the list's **Attention** filter shows only flagged ones. Rules live in `review_rules.yaml` next to `appconf.yaml`.
 
+The list also obeys the top-bar **Filters**: a review shows when its time falls inside the chosen interval and its tenant, model and backend sit in the chosen lists (a rolling preset stays the live "recent" view and hides nothing by age). When any filter bites, a chip names the scope and clicking it opens the dialog; the page's own text search and the Pending/Finished control stay page-local.
+
 **Where it is kept:** each review is one JSON file in `reviews/` next to the conversation log's `sessions/` — outside retention, so a review outlives the conversation it reviewed (re-running one whose conversation is gone fails and says so) — with a copy of the prompt text it was sent with. A review that was running when the proxy stopped is queued again at the next start. The prompt library is `review_prompts.yaml` next to `appconf.yaml`, edited from **Reviews → Prompts…** (the last prompt cannot be deleted; a fresh install starts with one generic review prompt).
 
 ```yaml
