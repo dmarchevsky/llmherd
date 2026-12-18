@@ -127,19 +127,23 @@ impl Group {
     }
 }
 
-/// Exact-match filters combined with AND; `None` accepts anything.
+/// Exact-match filters combined with AND; `None` accepts anything, a list
+/// accepts any of its entries. A `user` entry is a bare client name (any
+/// key of that client) or `name\tkey-label` (that client's one key) — the
+/// same scope rule the Overview applies (see `web::overview::Scope`).
 #[derive(Debug, Default)]
 pub struct Filters {
-    pub user: Option<String>,
-    pub model: Option<String>,
-    pub backend: Option<String>,
+    pub user: Option<HashSet<String>>,
+    pub model: Option<HashSet<String>>,
+    pub backend: Option<HashSet<String>>,
 }
 
 impl Filters {
     fn matches(&self, d: &Dims) -> bool {
-        self.user.as_deref().is_none_or(|v| v == d.user)
-            && self.model.as_deref().is_none_or(|v| v == d.model)
-            && self.backend.as_deref().is_none_or(|v| v == d.backend)
+        self.user.as_ref().is_none_or(|s| {
+            s.contains(&d.user) || s.contains(&format!("{}\t{}", d.user, d.key))
+        }) && self.model.as_ref().is_none_or(|s| s.contains(&d.model))
+            && self.backend.as_ref().is_none_or(|s| s.contains(&d.backend))
     }
     fn any(&self) -> bool {
         self.user.is_some() || self.model.is_some() || self.backend.is_some()
@@ -158,8 +162,9 @@ pub struct Period {
     pub day_to: Option<String>,
 }
 
-/// The periods the Usage page offers. `Custom` carries local dates
-/// (inclusive on both ends), validated by [`Period::of`].
+/// The periods the Usage page offers. `Custom` carries either local dates
+/// (`YYYY-MM-DD`, inclusive on both ends) or epoch-millisecond ends (all
+/// digits), validated by [`Period::of`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PeriodKind {
     Last24h,
@@ -224,6 +229,29 @@ impl Period {
                 day_from: None,
                 day_to: None,
             },
+            PeriodKind::Custom(from, to) if is_ms_end(from) && is_ms_end(to) => {
+                // Epoch-millisecond ends: the hour window is the span
+                // itself, and the inclusive day bounds are the local dates
+                // of the ends — exactly what the date path derives. Hour
+                // and day windows never double-count: a row lives in its
+                // hour bucket until it folds into its day bucket, then only
+                // there.
+                let f = from
+                    .parse::<u64>()
+                    .map_err(|_| format!("{from} is out of range as an epoch-ms end"))?;
+                let t = to
+                    .parse::<u64>()
+                    .map_err(|_| format!("{to} is out of range as an epoch-ms end"))?;
+                if f >= t {
+                    return Err(format!("{from} is not before {to}"));
+                }
+                Period {
+                    hour_from_ms: f,
+                    hour_to_ms: t,
+                    day_from: Some(local_date(f)),
+                    day_to: Some(local_date(t)),
+                }
+            }
             PeriodKind::Custom(from, to) => {
                 let f = local_midnight_ms(from)?;
                 let t = local_midnight_ms(to)?;
@@ -272,6 +300,10 @@ pub struct Totals {
     pub users: Vec<String>,
     pub models: Vec<String>,
     pub backends: Vec<String>,
+    /// True when day buckets joined a sum whose ends do not sit on whole-day
+    /// bounds: the folded days at the edges count whole, the ledger holds no
+    /// finer rows there. A caller labels its answer accordingly.
+    pub day_partial: bool,
 }
 
 #[derive(Default)]
@@ -284,6 +316,22 @@ struct Store {
     seen_keys: HashSet<String>,
     seen_models: HashSet<String>,
     seen_backends: HashSet<String>,
+}
+
+/// Whether the period's day bounds coincide with the hour window's ends: if
+/// they do, any day bucket that joined covers whole days exactly (the named
+/// periods and the date-string custom path always align; only an
+/// epoch-millisecond span can cut a day in pieces).
+fn whole_day_ends(p: &Period) -> bool {
+    let start_ok = match &p.day_from {
+        None => true,
+        Some(d) => local_midnight_ms(d).map_or(true, |m| m == p.hour_from_ms),
+    };
+    let end_ok = match &p.day_to {
+        None => true,
+        Some(d) => date_shift(d, 1).map_or(true, |(end, _)| end == p.hour_to_ms),
+    };
+    start_ok && end_ok
 }
 
 /// The ledger. Cheap to share behind `AppState`'s `Arc`; every request adds
@@ -508,6 +556,7 @@ impl UsageLedger {
                 consume(dims, counts, &day, &mut rows, &mut days);
             }
         }
+        let mut day_rows = false;
         for (date, bucket) in &store.days {
             if period
                 .day_from
@@ -520,10 +569,14 @@ impl UsageLedger {
             {
                 continue;
             }
+            day_rows = true;
             for (dims, counts) in bucket {
                 consume(dims, counts, date, &mut rows, &mut days);
             }
         }
+        // A sum that joined day buckets on ends that are not whole-day bounds
+        // counted its edge days whole — the fold erased anything finer.
+        out.day_partial = day_rows && !whole_day_ends(period);
         let mut all: Vec<Row> = rows
             .into_iter()
             .map(|((label, sub), counts)| Row {
@@ -701,6 +754,12 @@ fn write_atomic(path: &str, data: &[u8]) -> std::io::Result<()> {
 
 // ------------------------------------------------------------ local dates
 
+/// Whether a `Custom` end reads as epoch milliseconds (all digits, non-empty)
+/// rather than a local date string.
+fn is_ms_end(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+}
+
 /// Validate a `YYYY-MM-DD` date and split it.
 fn parse_date(date: &str) -> Result<(i32, i32, i32), String> {
     let bytes = date.as_bytes();
@@ -800,6 +859,10 @@ mod tests {
 
     fn all() -> (Filters, Period) {
         (Filters::default(), Period::of(&PeriodKind::All, crate::stats::now_ms()).unwrap())
+    }
+
+    fn set(v: &[&str]) -> HashSet<String> {
+        v.iter().map(|s| s.to_string()).collect()
     }
 
     #[test]
@@ -922,13 +985,28 @@ mod tests {
 
         // Filters combine: user + backend, and options keep what they offer.
         let flt = Filters {
-            user: Some("alice".into()),
+            user: Some(set(&["alice"])),
             model: None,
-            backend: Some("b:1".into()),
+            backend: Some(set(&["b:1"])),
         };
         let t = l.totals(Group::User, Split::None, &flt, &p);
         assert_eq!(t.counts.input, 130);
         assert!(t.users.contains(&"alice".to_string()));
+
+        // A `name\tkey-label` user entry narrows to that one key, while a
+        // multi-value list sums both clients.
+        let keyed = Filters {
+            user: Some(set(&["alice\tlaptop"])),
+            model: None,
+            backend: None,
+        };
+        assert_eq!(l.totals(Group::User, Split::None, &keyed, &p).counts.input, 130);
+        let listed = Filters {
+            user: Some(set(&["alice", "bob"])),
+            model: Some(set(&["qwen"])),
+            backend: None,
+        };
+        assert_eq!(l.totals(Group::User, Split::None, &listed, &p).counts.input, 170);
 
         // Custom range covering only the folded day.
         let old_date = local_date(old);
@@ -943,6 +1021,39 @@ mod tests {
         assert!(Period::of(&PeriodKind::Custom("2030-01-02".into(), "2030-01-01".into()), now).is_err());
         // An out-of-the-box garbage date is refused too.
         assert!(Period::of(&PeriodKind::Custom("yesterday".into(), "2030-01-01".into()), now).is_err());
+    }
+
+    #[test]
+    fn custom_millisecond_ends_sum_hour_and_day_windows_once() {
+        let l = UsageLedger::default();
+        let now = crate::stats::now_ms();
+        let old = now - 60 * DAY_MS; // folded into its day bucket
+        rec(&l, old, "alice", "none", "m", "b", counts(100, 0, 0));
+        rec(&l, now, "alice", "none", "m", "b", counts(30, 0, 0));
+
+        // A millisecond span from the old day to now counts the folded day
+        // and today's hours, each exactly once.
+        let p = Period::of(&PeriodKind::Custom((old - HOUR_MS).to_string(), (now + 1000).to_string()), now)
+            .unwrap();
+        assert_eq!(p.hour_from_ms, old - HOUR_MS);
+        assert_eq!(p.hour_to_ms, now + 1000);
+        assert_eq!(p.day_from.as_deref(), Some(local_date(old - HOUR_MS).as_str()));
+        assert_eq!(p.day_to.as_deref(), Some(local_date(now).as_str()));
+        let (f, _) = all();
+        let t = l.totals(Group::Day, Split::None, &f, &p);
+        assert_eq!(t.counts.input, 130, "folded day plus today, no double count");
+        assert_eq!(t.rows.len(), 2, "the old day and today");
+
+        // A millisecond span inside one old day counts only that day.
+        let p = Period::of(&PeriodKind::Custom((old - HOUR_MS).to_string(), (old + HOUR_MS).to_string()), now)
+            .unwrap();
+        assert_eq!(l.totals(Group::User, Split::None, &f, &p).counts.input, 100);
+
+        // A backwards or equal millisecond range is refused, and a mixed
+        // end (digits on one side, a date on the other) is refused too.
+        assert!(Period::of(&PeriodKind::Custom("500".into(), "500".into()), now).is_err());
+        assert!(Period::of(&PeriodKind::Custom("600".into(), "500".into()), now).is_err());
+        assert!(Period::of(&PeriodKind::Custom("600".into(), "2030-01-01".into()), now).is_err());
     }
 
     #[test]
@@ -1056,7 +1167,7 @@ mod tests {
             .iter()
             .any(|r| r.label == "alice:laptop" && r.sub == today));
         let flt = Filters {
-            user: Some("alice".into()),
+            user: Some(set(&["alice"])),
             model: None,
             backend: None,
         };

@@ -377,6 +377,9 @@ dialog .check { margin-bottom: 12px; }
 dialog p { color: var(--fgColor-muted); margin: 0 0 14px; }
 /* --- Filters modal: time row, identity toggle, checkbox lists side by side. --- */
 #ov-filters .fdot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); margin-left: 6px; }
+/* Off the pages the Filters scope covers the button is invisible and inert,
+   but its box keeps the top bar the same height on every page. */
+#ov-filters.f-off { visibility: hidden; pointer-events: none; }
 #ov-filters.on { color: var(--accent); border-color: var(--accent); }
 #dlg-filters { width: min(680px, 94vw); }
 #dlg-filters h3 { margin: 0 0 2px; }
@@ -388,6 +391,12 @@ dialog p { color: var(--fgColor-muted); margin: 0 0 14px; }
 #dlg-filters .fhead .ftog { margin-left: auto; font-size: 11.5px; color: var(--fgColor-disabled); white-space: nowrap; }
 #dlg-filters .frow input[type=text] { width: 64px; margin-top: 0; display: inline; }
 #dlg-filters .frow select { width: auto; margin-top: 0; }
+/* The custom interval's two date-time pickers: one line with the Custom
+   segment while there is room, full width when the dialog gets phone-narrow. */
+#dlg-filters .frow .f-dt { width: auto; margin-top: 0; font-size: 12.5px; }
+@media (max-width: 420px) {
+  #dlg-filters .frow .f-dt { flex: 1 1 100%; }
+}
 #dlg-filters .ftwo { display: flex; gap: 18px; flex-wrap: wrap; }
 #dlg-filters .ftwo > div { flex: 1 1 250px; min-width: 0; }
 #dlg-filters .flist { border: 1px solid var(--borderColor-default); border-radius: 8px;
@@ -414,10 +423,6 @@ dialog p { color: var(--fgColor-muted); margin: 0 0 14px; }
    grey cache, blue waiting/prefill, teal decode. --- */
 #us-tools { margin-bottom: 16px; }
 .us-lab { font-size: 13px; }
-#us-dates { display: inline-flex; align-items: center; gap: 8px; }
-#us-dates[hidden] { display: none; }
-#us-dates input { font-size: 12.5px; }
-#page-usage select { min-width: 0; }
 .us-stats { margin: 4px 0 6px; }
 .us-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .us-chips:empty { display: none; }
@@ -663,6 +668,8 @@ pre.content {
 .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .chip { font: 11.5px var(--mono); padding: 1px 7px; border-radius: 9px; background: var(--bgColor-muted); border: 1px solid var(--borderColor-default); color: var(--fgColor-muted); white-space: nowrap; }
 .chip.off { text-decoration: line-through; color: var(--bad); background: var(--bad-soft); border-color: transparent; }
+/* The Logs, Reviews and Usage scope chips all open the Filters dialog. */
+#log-scope, #rv-scope { cursor: pointer; }
 /* The scope chip on the Logs toolbar: it is only ever drawn while the Filters
    scope is doing something, so it wears the same accent as the button that set
    it rather than the grey of an ordinary chip. */

@@ -834,13 +834,14 @@ Success — the fix is right and verified; two small inefficiencies.`;
   const qs = p => Object.fromEntries(new URLSearchParams(p.includes('?') ? p.slice(p.indexOf('?') + 1) : ''));
 
   // --- Usage page stub -----------------------------------------------------
-  // One fixed universe of identities, so the filter selects, the rows and the
-  // chips always agree. Figures come from a hash of the row label and the
+  // One fixed universe of identities, so the rows and the shared-scope
+  // requests always agree. Figures come from a hash of the row label and the
   // period, so a row keeps its numbers across polls and the periods scale
   // into each other (24 h small, all time biggest, a custom range mid).
   // More identities than the split chart draws a bar for, so the demo shows
   // what a real ledger looks like: five bars plus a `rest` bar, and the table
-  // longer than the chart.
+  // longer than the chart. The answer is exactly the UsageView shape the
+  // server sends, so the page renders in demo mode unchanged.
   const US_USERS = ['alice', 'bob', 'ci-bot', 'codex-laptop', 'n8n-agents', 'openwebui', 'none'];
   const US_KEYS = ['alice:laptop', 'alice:phone', 'bob:work', 'ci-bot:runner',
     'codex-laptop:cli', 'n8n-agents:flow'];
@@ -919,18 +920,21 @@ Success — the fix is right and verified; two small inefficiencies.`;
       return { label, input, cached, output, total: input + output,
         requests: Math.max(1, Math.round(input / (700 + h * 900))) };
     });
-    // A filter that names the grouping picks rows out; one the grouping does
-    // not show shrinks every row by the share of its universe it leaves — the
-    // totals stay the exact sum of the rows either way.
+    // A filter that names the grouping picks rows out — a comma list matches
+    // any of its entries (a `name\tkey-label` entry by its client, as the
+    // server does) — and one the grouping does not show shrinks every row by
+    // the share of its universe it leaves; the totals stay the exact sum of
+    // the rows either way.
     let kept = rows, factor = 1, filtered = false;
     for (const d of ['user', 'model', 'backend']) {
-      const want = q[d] || '';
-      if (!want) continue;
+      const want = new Set((q[d] || '').split(',').filter(Boolean)
+        .map(s => d === 'user' ? s.split('\t')[0] : s));
+      if (!want.size) continue;
       filtered = true;
       if (usGroupDim(group) === d) {
-        kept = kept.filter(r => (group === 'userkey' ? r.label.split(':')[0] : r.label) === want);
+        kept = kept.filter(r => want.has(group === 'userkey' ? r.label.split(':')[0] : r.label));
       } else {
-        factor /= usUniverse[d].length;
+        factor *= Math.min(1, want.size) / usUniverse[d].length;
       }
     }
     if (factor !== 1) {
@@ -963,8 +967,14 @@ Success — the fix is right and verified; two small inefficiencies.`;
     }), { input: 0, cached: 0, output: 0, requests: 0 });
     totals.total = totals.input + totals.output;
     const day = 86_400_000, now = Date.now();
+    // A custom period answers its own ends: epoch ms travel as all-digit
+    // `from`/`to` (the shared Filters' form), local dates keep their old
+    // inclusive-tail reading.
+    const msEnd = s => /^\d+$/.test(s || '') ? +s : Date.parse(s || '');
+    const customFrom = msEnd(q.from), customTo = msEnd(q.to);
     const span = { '24h': [now - day, now], week: [now - 7 * day, now], month: [now - 30 * day, now], all: [0, now] }[kind]
-      || [Date.parse(q.from || ''), Date.parse(q.to || '') + day];
+      || [Number.isFinite(customFrom) ? customFrom : 0,
+        Number.isFinite(customTo) ? customTo + (/^\d+$/.test(q.to) ? 0 : day) : now];
     // A day split answers the same rows once more per day, so the chart has a
     // timeline. Like the server: every day total counts everything, and the
     // row list keeps the biggest entity-day pairs and says how many there were.

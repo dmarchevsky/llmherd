@@ -72,31 +72,44 @@ The Logs list SHALL return the whole requested time window (no row-count limit),
 
 ### Requirement: The Usage page totals tokens by grouping, filters and period
 
-The dashboard SHALL have a Usage page that totals tokens for a chosen period — rolling last 24 h, current week (from Monday 00:00), current calendar month, all-time, or a custom date range — grouping rows by tenant, tenant + key label, model, backend or day, with tenant, model and backend filters that combine with the grouping. The page SHALL call the queue identity `tenant`, the word the rest of the dashboard uses; the endpoint keeps its `user` and `userkey` grouping names.
+The dashboard SHALL have a Usage page that totals tokens grouped by tenant,
+tenant + key label, model, backend or day. Its time interval — a rolling
+window, a calendar period or a custom from/to interval — and its tenant,
+model and backend scope come from the shared Filters; the page keeps only
+Group by and Split by plus a chip naming the live scope. The endpoint
+keeps its period names and SHALL also answer an explicit millisecond
+range and comma-separated multi-value filters.
 
 #### Scenario: Combined query sums what it shows
 
-- **WHEN** the operator groups by model, filters one backend, and picks a custom date range
-- **THEN** a summary line (in, of which cached, out, total, requests), a bar chart of the grouped entities and a matching table show the per-model totals for that backend and range, and the table's rows sum to the summary
+- **WHEN** the operator groups by model, selects two backends and a custom
+  interval in the shared Filters, and opens Usage
+- **THEN** the summary, chart and table show the per-model totals for that
+  scope, and the table's rows sum to the summary
 
 #### Scenario: Quiet period shows zeros
 
-- **WHEN** nothing was served in the selected week
+- **WHEN** nothing was served in the selected interval
 - **THEN** the page renders a zeroed summary and empty tables, not an error
 
 #### Scenario: The page names the identity client
 
 - **WHEN** the operator opens the Usage page
-- **THEN** its grouping control, its filter selects, its filter chips and its table header say tenant, and no control on the page says user
+- **THEN** its grouping controls, its scope chip and its table header say
+  tenant, and no control on the page says user
 
 ### Requirement: Dashboard shows the all-time token total
 
-The dashboard top bar SHALL show the all-time token total as one figure, refreshed with the normal dashboard poll, and it SHALL equal the "All time" summary on the Usage page.
+The dashboard top bar SHALL show the all-time token total as one figure,
+refreshed with the normal dashboard poll, and it SHALL equal the Usage
+page totals when the shared Filters carry the calendar period All time
+(the Usage "All time" summary answers under that same choice).
 
 #### Scenario: The total answers from any page
 
 - **WHEN** any dashboard page is open
-- **THEN** the top bar shows the all-time token figure, and it matches the Usage page's "All time" period
+- **THEN** the top bar shows the all-time token figure, and it matches the
+  Usage page with All time chosen in Filters
 
 ### Requirement: The Usage page splits a grouping by day
 
@@ -504,3 +517,83 @@ A `#blocked` address SHALL open the Tenants page, as the merged `#users` link al
 
 - **WHEN** the operator follows a `#blocked` or `#clients` link
 - **THEN** the Tenants page opens with the Blocked section below the tenant list
+
+### Requirement: Filters carries a custom date-time interval
+
+The Filters dialog's Time section SHALL offer a Custom interval picked with
+a start and an end date-time input. Both ends are required and the start
+must precede the end; Apply refuses anything else. The interval applies
+wherever the shared filters apply: Overview draws at most its last 24 h,
+Logs hides rows after the end, Usage totals its full span, and Reviews
+keeps only reviews whose time falls inside it. The choice persists per
+browser.
+
+#### Scenario: A fixed past interval scopes the pages
+
+- **WHEN** the operator picks yesterday 14:00 to yesterday 16:00 in Custom
+  and applies it
+- **THEN** Overview draws that interval, the Logs list shows only rows
+  between the two ends, and Usage titles its summary with the interval
+
+#### Scenario: A torn or backwards range is refused
+
+- **WHEN** the operator applies Custom with one end empty or with the end
+  before the start
+- **THEN** the dialog stays open and says to pick a start before the end
+
+#### Scenario: A preset clears the custom dates
+
+- **WHEN** dates were typed and the operator then picks a rolling preset
+- **THEN** the dates clear and the preset governs the interval
+
+### Requirement: Filters carries week, month and all-time periods
+
+The Filters Time section SHALL carry **This week** (from Monday 00:00),
+**This month** (from the first, 00:00) and **All time** beside the rolling
+presets. The Logs list, the Usage page and the Reviews list honour them in
+full. The Overview answers at most the last 24 h of whatever interval is
+chosen, and its panel labels name the window it actually drew.
+
+#### Scenario: All time covers the ledger
+
+- **WHEN** All time is chosen and the Usage page is open
+- **THEN** the summary covers the whole retained ledger and equals the
+  top bar's all-time token figure
+
+#### Scenario: Overview draws only the tail of a long period
+
+- **WHEN** This month is chosen
+- **THEN** Overview draws at most its last 24 h and the window label names
+  what it drew, while Logs and Usage cover the whole month
+
+#### Scenario: The week bound is local Monday
+
+- **WHEN** This week is chosen on a Thursday
+- **THEN** Logs, Usage and Reviews count from Monday 00:00 browser-local
+
+### Requirement: Reviews list is scoped by the shared Filters
+
+The Reviews list SHALL apply the shared Filters: a review shows when it
+belongs to a selected tenant, model or backend (a review carries one of
+each) and its time falls inside the chosen interval. The page's own text
+search and its Pending/Finished control stay page-local. When any filter
+departs from the defaults, the toolbar carries a scope chip naming the
+scope, as the Logs page does, and clicking it opens the Filters dialog.
+
+#### Scenario: The interval hides older reviews
+
+- **WHEN** a Custom interval ending before a finished review's time is
+  applied
+- **THEN** that review leaves the list, and the text search still filters
+  what remains
+
+#### Scenario: One tenant narrows the list
+
+- **WHEN** Filters selects a single tenant
+- **THEN** only that tenant's reviews are listed and the chip names the
+  scope
+
+#### Scenario: Default filters leave the page as before
+
+- **WHEN** no filter departs from the defaults
+- **THEN** every review is listed and no chip shows, as today

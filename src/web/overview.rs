@@ -81,10 +81,19 @@ fn lane_bucket_secs(window_secs: u64) -> u64 {
     }
 }
 
+/// Overview never draws more than this, however long the retention is —
+/// the window the (rolling or custom) interval is capped at.
+const MAX_WINDOW_MS: u64 = 24 * 3_600_000;
+
 #[derive(Deserialize, Default)]
 pub struct OverviewQuery {
     /// `5m`, `15m`, `1h`, or any `Nm`/`Nh` up to 24 h (the retention window).
     window: Option<String>,
+    /// Custom interval start (epoch ms). With `to`, answers that span
+    /// instead of a rolling `window` (see [`resolve_span`]).
+    from: Option<u64>,
+    /// Custom interval end (epoch ms), clamped to now.
+    to: Option<u64>,
     /// Legacy single-tenant filter (kept: `tenants` supersedes it).
     tenant: Option<String>,
     /// Comma-separated tenant selection. A bare name matches every key of
@@ -135,6 +144,11 @@ fn csv(v: Option<&str>) -> Option<HashSet<String>> {
 #[derive(Serialize)]
 pub struct OverviewView {
     window_secs: u64,
+    /// The window actually answered: its ends (epoch ms). A rolling window
+    /// runs `now − window_secs` → `now`; a custom `from`/`to` request gets
+    /// the clamped span back, so a label can name what was drawn.
+    from_ms: u64,
+    to_ms: u64,
     /// The configured Activity retention (`settings.history_hours`) — what
     /// the UI's window picker caps its presets and hint text at.
     history_hours: u64,
@@ -377,6 +391,25 @@ fn window_secs(w: Option<&str>, max_secs: u64) -> u64 {
         .unwrap_or(900.min(max_secs))
 }
 
+/// Resolve a custom `from`/`to` request to the span Overview can draw:
+/// `to` never after now, `from` never before retention nor more than
+/// 24 h behind `to`. `None` (no custom pair, a torn or backwards one, or a
+/// span the clamping left empty) means "fall back to the rolling window".
+fn resolve_span(
+    from: Option<u64>,
+    to: Option<u64>,
+    now_ms: u64,
+    history_ms: u64,
+) -> Option<(u64, u64)> {
+    let (f, t) = (from?, to?);
+    if t <= f {
+        return None;
+    }
+    let t = t.min(now_ms);
+    let f = f.max(t.saturating_sub(MAX_WINDOW_MS)).max(now_ms.saturating_sub(history_ms));
+    (f < t).then_some((f, t))
+}
+
 /// Percent of the prompt that did not need prefill (prefix-cache hit).
 /// `None` when the backend reported no usage at all.
 fn cache_pct(prompt_tokens: u64, prefill_tokens: Option<u64>) -> Option<u8> {
@@ -511,7 +544,7 @@ pub async fn get_overview(
     State(state): State<Arc<AppState>>,
     Query(q): Query<OverviewQuery>,
 ) -> Json<OverviewView> {
-    let window = window_secs(q.window.as_deref(), state.stats.history_ms() / 1000);
+    let window = window_secs(q.window.as_deref(), state.stats.history_ms().min(MAX_WINDOW_MS) / 1000);
     let key_mode = q.mode.as_deref() == Some("key");
     let mut tenants = csv(q.tenants.as_deref());
     if tenants.is_none()
@@ -525,19 +558,28 @@ pub async fn get_overview(
         if key_mode && key != "none" { format!("{tenant}:{key}") } else { tenant.to_string() }
     };
     let now = stats::now_ms();
-    let from = now.saturating_sub(window * 1000);
-    let bucket_secs = window as f64 / SPARK_BUCKETS as f64;
-    // Lane buckets are wall-clock aligned: fixed width per window, edges at
-    // multiples of it, the last bucket the one containing `now`.
-    let w_ms = lane_bucket_secs(window) * 1000;
-    let n = (window * 1000 / w_ms) as usize;
-    let lane_from = now / w_ms * w_ms - (n as u64 - 1) * w_ms;
+    // A custom `from`/`to` answers its (clamped) span; otherwise the rolling
+    // window runs `now − window` → `now`.
+    let custom = resolve_span(q.from, q.to, now, state.stats.history_ms());
+    let (from, to) = custom.unwrap_or((now.saturating_sub(window * 1000), now));
+    let span_secs = ((to - from) / 1000).max(1);
+    let bucket_secs = span_secs as f64 / SPARK_BUCKETS as f64;
+    // Lane buckets are wall-clock aligned: fixed width per span, edges at
+    // multiples of it. A rolling window ends in the bucket containing `now`;
+    // a custom span anchors at its clamped `from`.
+    let w_ms = lane_bucket_secs(span_secs) * 1000;
+    let n = ((to - from) / w_ms).max(1) as usize;
+    let lane_from = match custom {
+        Some((f, _)) => f / w_ms * w_ms,
+        None => now / w_ms * w_ms - (n as u64 - 1) * w_ms,
+    };
     let finished = state
         .stats
         .finished_since(from)
         .into_iter()
         .filter(|f| {
-            scope.tenant_ok(&f.tenant, &f.key)
+            f.at_ms <= to
+                && scope.tenant_ok(&f.tenant, &f.key)
                 && scope.model_ok(&f.model)
                 && f.backend.as_deref().is_none_or(|b| scope.backend_ok(b))
         })
@@ -635,7 +677,7 @@ pub async fn get_overview(
             let label = backend_label(&b.url);
             let spark = buckets(
                 from,
-                now,
+                to,
                 finished
                     .iter()
                     .filter(|f| f.backend.as_deref() == Some(label.as_str()))
@@ -809,7 +851,7 @@ pub async fn get_overview(
     let mut by_tenant: BTreeMap<String, Agg> = group_by(&finished, |f| Some(disp(&f.tenant, &f.key)));
     let mut running_secs: HashMap<String, f64> = HashMap::new();
     for r in &runs {
-        let secs = r.started.elapsed().as_secs_f64().min(window as f64);
+        let secs = r.started.elapsed().as_secs_f64().min(span_secs as f64);
         *running_secs.entry(disp(&r.tenant, &r.key)).or_default() += secs;
     }
     if !key_mode {
@@ -903,7 +945,9 @@ pub async fn get_overview(
         conv.len()
     };
     Json(OverviewView {
-        window_secs: window,
+        window_secs: span_secs,
+        from_ms: from,
+        to_ms: to,
         history_hours: state.stats.history_hours(),
         now_ms: now,
         lane_from_ms: lane_from,
@@ -1170,6 +1214,54 @@ mod tests {
         )
         .await
         .0
+    }
+
+    async fn overview_span(state: &Arc<AppState>, from: u64, to: u64) -> OverviewView {
+        get_overview(
+            State(state.clone()),
+            Query(OverviewQuery { from: Some(from), to: Some(to), ..Default::default() }),
+        )
+        .await
+        .0
+    }
+
+    #[tokio::test]
+    async fn custom_interval_is_clamped_to_24h_and_retention() {
+        let hour = 3_600_000u64;
+        let now = 1_750_000_000_000u64;
+        let hist = 48 * hour;
+        // A 30 h request keeps its last 24 h: the Overview cap.
+        assert_eq!(resolve_span(Some(now - 30 * hour), Some(now), now, hist), Some((now - 24 * hour, now)));
+        // Retention shorter than the cap wins.
+        assert_eq!(resolve_span(Some(now - 30 * hour), Some(now), now, 6 * hour), Some((now - 6 * hour, now)));
+        // A future end clamps to now; the start keeps its place.
+        assert_eq!(resolve_span(Some(now - 2 * hour), Some(now + hour), now, hist), Some((now - 2 * hour, now)));
+        // A range entirely older than retention clamps to an empty span, and
+        // so do torn or backwards asks — all fall back to the rolling window.
+        assert_eq!(resolve_span(Some(now - 100 * hour), Some(now - 60 * hour), now, hist), None);
+        assert_eq!(resolve_span(Some(now), Some(now), now, hist), None);
+        assert_eq!(resolve_span(Some(now), Some(now - hour), now, hist), None);
+        assert_eq!(resolve_span(None, Some(now), now, hist), None);
+        assert_eq!(resolve_span(Some(now), None, now, hist), None);
+
+        // Handler level: the echo names the span actually drawn. The test
+        // state retains 24 h, so a week back clamps to exactly the cap.
+        let state = state_with(&["alice"]);
+        let now_ms = stats::now_ms();
+        let clamped = overview_span(&state, now_ms - 7 * 24 * hour, now_ms + 60_000).await;
+        assert_eq!(clamped.to_ms, clamped.now_ms, "a future end answers now");
+        assert_eq!(clamped.from_ms, clamped.now_ms - 24 * hour, "a week back answers the 24 h cap");
+        assert_eq!(clamped.window_secs, 24 * 3600);
+        assert_eq!(clamped.status.done, 1, "the recorded request is inside the drawn span");
+
+        // A past hour inside retention draws only that hour: the request that
+        // finished just now falls outside it.
+        let past = overview_span(&state, now_ms - 3 * hour, now_ms - hour).await;
+        assert_eq!(past.from_ms, now_ms - 3 * hour);
+        assert_eq!(past.to_ms, now_ms - hour);
+        assert_eq!(past.status.done, 0, "rows after the custom end are out");
+        // The clamped span is what the lanes are drawn over.
+        assert!(past.lane_span_ms <= 2 * hour && past.lane_span_ms > 0);
     }
 
     #[tokio::test]
