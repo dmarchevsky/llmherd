@@ -1071,9 +1071,28 @@ fn scheduler_payload(
         .stalls(&b.url)
         .into_iter()
         .map(|(session, code, nums)| {
+            // A previously evicted session carries its marker (task 11.1): the
+            // seconds since the eviction, so the row can say "evicted 18m ago".
+            let evicted_s = state
+                .scheduler
+                .get(&b.url)
+                .and_then(|rt| {
+                    rt.state
+                        .lock_or_recover()
+                        .engine
+                        .sessions
+                        .get(&session)
+                        .and_then(|s| s.evicted_at)
+                        .map(|t| {
+                            now.checked_duration_since(t)
+                                .map(|d| d.as_secs_f64())
+                                .unwrap_or(0.0)
+                        })
+                });
             serde_json::json!({
                 "session": session,
                 "code": code,
+                "evicted_s": evicted_s,
                 "nums": nums.into_iter().map(|(l, v)| [l.to_string(), v]).collect::<Vec<_>>(),
             })
         })
