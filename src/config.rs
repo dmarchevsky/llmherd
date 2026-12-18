@@ -91,6 +91,23 @@ impl TenantPriority {
     }
 }
 
+/// Which scheduler a backend entry asks for (`backends[].scheduler`).
+/// `auto` (the default) resolves to `lease` once the backend's slot probe
+/// reports slots and to `fair` otherwise; `lease` and `fair` pin the mode
+/// regardless of probes (see [`crate::scheduler::config::resolve_scheduler`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SchedulerMode {
+    /// Lease when the engine reports slots, fair otherwise (default).
+    #[default]
+    Auto,
+    /// Always the lease scheduler; fallback mode when the engine reports no
+    /// slots.
+    Lease,
+    /// Always today's fair-share scheduler.
+    Fair,
+}
+
 /// Runtime settings (all optional; CLI flags take precedence).
 ///
 /// The web UI edits these in place: a save rewrites `appconf.yaml` itself
@@ -258,6 +275,11 @@ pub struct Settings {
     /// [`crate::review`]). Runs only on idle backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewSettings>,
+    /// The lease scheduler's tunables and harness profiles (see
+    /// [`crate::scheduler::config::SchedulerSettings`]). Absent: every
+    /// parameter uses the default recorded in the plan's settings table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduler: Option<crate::scheduler::config::SchedulerSettings>,
 }
 
 /// `settings.review`: when and with what a conversation sent to review is
@@ -602,6 +624,11 @@ pub struct Backend {
     /// the tenant/key setting, not by this one.
     #[serde(default, skip_serializing_if = "is_false")]
     pub redact_log: bool,
+    /// Which scheduler serves this backend: `auto` (absent — lease once the
+    /// slot probe reports slots, fair otherwise), or a pinned `lease` / `fair`
+    /// (see [`crate::scheduler::config::resolve_scheduler`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduler: Option<SchedulerMode>,
 }
 
 /// YAML shape of one `backends:` entry: either a bare URL string or an object
@@ -629,6 +656,7 @@ where
                 token: None,
                 kind: None,
                 redact_log: false,
+                scheduler: None,
             },
             BackendEntrySpec::Full(b) => b,
         })
@@ -760,7 +788,7 @@ impl Settings {
             request_log_flush_secs, log_content_limit,
             history_hours, history_max_records,
             max_body_bytes, max_queued_bytes, tenants_file, models_file,
-            metrics_token, web_ui, audit, review
+            metrics_token, web_ui, audit, review, scheduler
         )
     }
 
@@ -830,6 +858,9 @@ impl Settings {
         if self.load_keep_alive.is_some_and(|v| v < -1) {
             return Err("load_keep_alive must be -1 (forever) or more".into());
         }
+        if let Some(scheduler) = &self.scheduler {
+            scheduler.validate().map_err(|e| format!("settings.{e}"))?;
+        }
         if let Some(aliases) = &self.model_aliases {
             for (k, v) in aliases {
                 if k.trim().is_empty() || v.trim().is_empty() {
@@ -896,6 +927,11 @@ pub fn load_config(path: &str) -> Result<AppConfig, String> {
     };
     if let Some(v) = cfg.settings.load_keep_alive {
         check(v, "settings.load_keep_alive")?;
+    }
+    if let Some(scheduler) = &cfg.settings.scheduler {
+        scheduler
+            .validate()
+            .map_err(|e| format!("invalid in '{}': settings.{e}", path))?;
     }
     for m in &cfg.models {
         if let Some(v) = m.keep_alive {

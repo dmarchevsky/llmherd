@@ -339,6 +339,7 @@ async fn main() {
                 token: None,
                 kind: None,
                 redact_log: false,
+                scheduler: None,
             })
             .collect(),
         None => layers.backend_list(),
@@ -351,6 +352,7 @@ async fn main() {
             token: None,
             kind: None,
             redact_log: false,
+            scheduler: None,
         }]
     } else {
         backend_list

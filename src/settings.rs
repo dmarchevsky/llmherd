@@ -114,6 +114,8 @@ pub fn defaults() -> Settings {
         audit: None,
         // Likewise the review's (see ReviewSettings).
         review: None,
+        // And the scheduler's (see scheduler::config::SchedulerSettings).
+        scheduler: None,
     }
 }
 
@@ -677,6 +679,7 @@ mod tests {
             token: None,
             kind: None,
             redact_log: true,
+            scheduler: None,
         }];
         apply_backends(&state, &list);
         assert!(state.backends.lock_or_recover()[0].redact_log);

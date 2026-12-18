@@ -4149,6 +4149,7 @@ mod tests {
             token: None,
             kind: None,
             redact_log: false,
+            scheduler: None,
         }];
         let base = serve(state.clone()).await;
         let c = http();
