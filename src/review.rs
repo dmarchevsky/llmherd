@@ -265,6 +265,13 @@ impl Review {
         }
     }
 
+    /// Test seam: put a job into the store as it stands. Lets a test hold a
+    /// Running job without starting the worker.
+    #[cfg(test)]
+    pub(crate) fn seed_job(&self, job: Job) {
+        self.jobs.lock_or_recover().insert(job.id.clone(), job);
+    }
+
     /// Change one job and write it back. Returns the changed copy.
     fn update(&self, id: &str, f: impl FnOnce(&mut Job)) -> Option<Job> {
         let job = {
@@ -291,6 +298,22 @@ impl Review {
 
     pub fn get(&self, id: &str) -> Option<Job> {
         self.jobs.lock_or_recover().get(id).cloned()
+    }
+
+    /// The reviews running now, oldest start first. Overview draws each one as
+    /// a pill on its backend's Capacity row and marks that backend's slot as
+    /// occupied for the dashboard; the dispatcher never consults this — a
+    /// running review never holds a user request back.
+    pub fn running(&self) -> Vec<Job> {
+        let mut out: Vec<Job> = self
+            .jobs
+            .lock_or_recover()
+            .values()
+            .filter(|j| j.status == Status::Running)
+            .cloned()
+            .collect();
+        out.sort_by_key(|j| j.started_ms.unwrap_or(0));
+        out
     }
 
     /// Queued and running reviews, for the nav count.
