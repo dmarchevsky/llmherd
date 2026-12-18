@@ -91,13 +91,37 @@ impl SchedulerState {
 /// assembled for the live pass.
 struct ProdHooks<'a> {
     top: &'a mut TopControl,
+    waste: &'a mut Waste,
     adm: Admission,
     gate: &'a mut PrefillGate,
 }
 
 impl PassHooks for ProdHooks<'_> {
     fn top_handling(&mut self, engine: &mut Engine, now: Instant) {
+        // A `HELD` lease that turns `PARKED` inside this call was parked by
+        // `top`: the holder lost its slot between turns, so the displacement
+        // enters the cause split as a preemption (top is budget-exempt).
+        let held: Vec<(usize, SessionId)> = engine
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                (s.state == LeaseState::Held)
+                    .then(|| s.session.clone())
+                    .map(|sess| (i, sess.unwrap_or_default()))
+            })
+            .collect();
         <TopControl as PassHooks>::top_handling(self.top, engine, now);
+        for (i, sess) in held {
+            if sess.is_empty() {
+                continue;
+            }
+            if let Some(sl) = engine.slots.get(i) {
+                if sl.state == LeaseState::Parked && sl.session.as_deref() == Some(sess.as_str()) {
+                    self.waste.note_cause(&sess, Cause::Preempt, now);
+                }
+            }
+        }
     }
 
     fn mark_evictions(&self, engine: &mut Engine, now: Instant) {
@@ -214,6 +238,7 @@ fn run_pass_state(
         .collect();
     let mut hooks = ProdHooks {
         top: &mut st.top,
+        waste: &mut st.waste,
         adm: Admission::new(view.clone()),
         gate: &mut st.gate,
     };
