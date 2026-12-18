@@ -786,6 +786,10 @@ pre.content {
   background: light-dark(color-mix(in srgb, var(--accent) 12%, var(--bgColor-default)),
     color-mix(in srgb, var(--accent) 22%, transparent)); }
 .cpill .pri { flex: 0 0 auto; margin-right: 5px; }
+/* A running or waiting pill clicks: it focuses its conversation, the graph row
+   does the same — the hover ring says the pill is a way in. */
+.cpill[data-key] { cursor: pointer; }
+.cpill[data-key]:hover { box-shadow: 0 0 0 1px var(--c, var(--c-other)); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 12px; font-size: 12px; color: var(--fgColor-muted); }
 .legend span { display: inline-flex; align-items: center; }
 .legend .sw { margin-right: 5px; }
@@ -1037,6 +1041,28 @@ tr.is-off td { color: var(--fgColor-muted); }
    waiting, red failed, violet control). */
 .rline { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 table.logs td.round { padding-right: 16px; }
+/* Logs on wide screens stays inside its box: fixed column shares (the header
+   cells carry them), names and models ellipsize inside their column, and the
+   Activity cell wraps onto further lines instead of forcing the table wider.
+   Below 721 px the phone card layout rules take over untouched. */
+@media (min-width: 721px) {
+  .Box table.logs { table-layout: fixed; }
+  .Box table.logs td { overflow: hidden; }
+  /* per request: Time · Tenant · Model · Backend · Round */
+  .Box table.logs:not(.conv) th:nth-child(1) { width: 88px; }
+  .Box table.logs:not(.conv) th:nth-child(2) { width: 22%; }
+  .Box table.logs:not(.conv) th:nth-child(3) { width: 17%; }
+  .Box table.logs:not(.conv) th:nth-child(4) { width: 12%; }
+  .Box table.logs:not(.conv) td:nth-child(2) { white-space: nowrap; text-overflow: ellipsis; }
+  /* per conversation: Start · End · Conversation · Model · Backend · Activity */
+  .Box table.logs.conv th:nth-child(1), .Box table.logs.conv th:nth-child(2) { width: 88px; }
+  .Box table.logs.conv th:nth-child(3) { width: 26%; }
+  .Box table.logs.conv th:nth-child(4) { width: 15%; }
+  .Box table.logs.conv th:nth-child(5) { width: 11%; }
+  .Box table.logs.conv td:nth-child(3) { white-space: nowrap; text-overflow: ellipsis; }
+  .Box table.logs td.trunc { max-width: none; }
+  .Box table.logs td.round .rline { white-space: normal; overflow: visible; text-overflow: clip; }
+}
 .rl { font-size: 12.5px; margin-right: 14px; }
 .rl .ar { font-family: var(--mono); font-weight: 700; margin-right: 5px; }
 .rl.in .ar { color: var(--accent); }

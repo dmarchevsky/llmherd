@@ -1035,11 +1035,11 @@ function renderCapacity(st, ov) {
   const avg = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : 1;
   // A pill is named exactly as the timeline names the same conversation.
   const pillName = o => (o.session_label ? `#${o.session_label}` : fmtWho(o));
-  const runPill = r => `<b class="cpill ${colorClass(fmtWho(r))}" title="${esc(
+  const runPill = r => `<b class="cpill ${colorClass(fmtWho(r))}" data-key="${esc(keyOf(r, 'live'))}" title="${esc(
     `${fmtWho(r)} · ${r.model}\n~${fmtTok(r.est_prompt_tokens || avg)} tokens · ${r.state === 'generating' ? 'generating' : 'waiting for first token'} · ${fmtDur(r.elapsed_secs)}${r.tokens_per_sec ? ` · ${r.tokens_per_sec.toFixed(1)} tok/s` : ''}`)}">${priMark(r)}${esc(pillName(r))}</b>`;
   const waitPill = w => {
     const st = stallOf(w);
-    return `<b class="cpill q ${colorClass(fmtWho(w))}" title="${esc(
+    return `<b class="cpill q ${colorClass(fmtWho(w))}" data-key="${esc(keyOf(w, 'queue'))}" title="${esc(
       `${fmtWho(w)} · ${w.model}\n~${fmtTok(w.est_prompt_tokens || avg)} tokens · waiting ${fmtDur(w.waited_secs)} · #${w.pos} in its tenant's queue`
       + (w.backends.length > 1 ? `\ncan run on ${w.backends.map(i => label.get(i)).join(', ')}` : '')
       + (st ? `\n${stallLabel(st)}${stallTip(st) ? `: ${stallTip(st).replace(/\n/g, ' — ')}` : ''}` : ''))}">${priMark(w)}${esc(pillName(w))}</b>`;
@@ -1082,6 +1082,12 @@ function renderCapacity(st, ov) {
   setHTML($('#ov-capacity'), ov.backends.length
     ? `<div class="caps">${rows}${sharedRow}</div>${legend}`
     : '<div class="empty">No backends configured</div>');
+  // A run or wait pill clicks like the graph row of the same conversation:
+  // focus its Details header. The poll rebuilds the pills, so they are rewired
+  // each render, as the graph rows are.
+  $$('#ov-capacity .cpill[data-key]').forEach(p => {
+    p.onclick = () => focusDetail(p.dataset.key);
+  });
 }
 
 /**
@@ -1271,13 +1277,34 @@ function rowBackend(r, ov) {
 }
 
 /**
- * Clicking a graph row focuses that conversation in whichever view is open:
- * a folded Details block unfolds, a conversation hidden behind "Active" is
- * revealed by flipping Show to "All", then the target scrolls into view and
- * flashes. Both list rows and Details headers carry its data-key.
+ * Clicking a graph row or a Capacity pill focuses that conversation in
+ * whichever view is open: a folded Details block unfolds, a conversation
+ * hidden behind "Active" is revealed by flipping Show to "All", then the
+ * target scrolls into view and flashes. Both list rows and Details headers
+ * carry its data-key.
  */
+function focusDetail(key) {
+  const target = () => $$('#ov-now [data-key]').find(e => e.dataset.key === key);
+  let redraw = false;
+  if (!target() && S.reqShow !== 'all') {
+    S.reqShow = 'all';
+    try { localStorage.setItem('omq.reqShow', S.reqShow); } catch { /* storage blocked */ }
+    $('#ov-req-show input[value="all"]').checked = true;
+    redraw = true;
+  }
+  if (S.collapsed.delete(key)) {
+    try { localStorage.setItem('omq.collapsed', JSON.stringify([...S.collapsed])); } catch { /* storage blocked */ }
+    redraw = true;
+  }
+  if (redraw) render();
+  const el = target();
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1200);
+}
+
 function wireTimeline() {
-  const target = k => $$('#ov-now [data-key]').find(e => e.dataset.key === k);
   // The name-column splitter. Dragging writes the --tl-lab custom property
   // directly, so the whole panel (axis, labels, tracks — all keyed on that
   // var) follows without a re-render; the track is flex, so the box itself
@@ -1314,26 +1341,7 @@ function wireTimeline() {
     };
   }
   $$('#ov-timeline .tl-row').forEach(row => {
-    row.onclick = () => {
-      const key = row.dataset.key;
-      let redraw = false;
-      if (!target(key) && S.reqShow !== 'all') {
-        S.reqShow = 'all';
-        try { localStorage.setItem('omq.reqShow', S.reqShow); } catch { /* storage blocked */ }
-        $('#ov-req-show input[value="all"]').checked = true;
-        redraw = true;
-      }
-      if (S.collapsed.delete(key)) {
-        try { localStorage.setItem('omq.collapsed', JSON.stringify([...S.collapsed])); } catch { /* storage blocked */ }
-        redraw = true;
-      }
-      if (redraw) render();
-      const el = target(key);
-      if (!el) return;
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.classList.add('flash');
-      setTimeout(() => el.classList.remove('flash'), 1200);
-    };
+    row.onclick = () => focusDetail(row.dataset.key);
   });
 }
 
@@ -1618,9 +1626,14 @@ function wireFold() {
  * each get a line of their own. /state is not scoped by ?tenant=, so its rows are
  * scoped here.
  */
+/** Names the conversation: the session tag when the request carries one,
+ *  otherwise the request itself, so a session-less tenant's requests each get
+ *  a line of their own. The Capacity pills carry the same key, so a pill click
+ *  lands on the same Details row its graph row focuses. */
+const keyOf = (o, fallback) => o.session ? `${fmtWho(o)}#${o.session}` : `${fmtWho(o)}·${o.model}·${fallback}`;
+
 function reqRows(st, ov, all) {
   const now = ov.now_ms;
-  const keyOf = (o, fallback) => o.session ? `${fmtWho(o)}#${o.session}` : `${fmtWho(o)}·${o.model}·${fallback}`;
   const rows = [
     ...(st.runs || [])
       .map(r => ({ kind: 'run', t: now, s: r.session || null, o: r, key: keyOf(r, 'live') })),
