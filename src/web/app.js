@@ -64,6 +64,7 @@ const S = {
   reviewCfg: null,           // api/review-prompts: default model, quiet time, library
   autoRules: null,           // api/review-rules: the standing auto-review rules
   reviewSel: null,           // the review shown in the detail pane
+  reviewOpen: false,         // the detail replaced the list (`#reviews/<id>`)
   reviewFull: new Map(),     // review id -> its full record (answer, prompt text)
   reviewLoading: null,       // the id being fetched, so a poll does not ask twice
   online: true,
@@ -4347,6 +4348,14 @@ function renderReviews() {
   }
   setHTML($('#rv-banner'), banner);
   const rows = rvVisible();
+  // Drill-in: one full-width view at a time — the list, or the picked review
+  // behind Back. The selection survives Back; a review that left the list
+  // (out of the filter, deleted) closes the detail by itself.
+  const open = S.reviewOpen ? rows.find(r => r.id === S.reviewSel) : null;
+  if (S.reviewOpen && !open) S.reviewOpen = false;   // the review left the list: the list answers
+  $('#rv-list').hidden = S.reviewOpen;
+  $('#rv-detail').hidden = !S.reviewOpen;
+  if (S.reviewOpen) { renderReviewDetail(open); return; }
   if (!rows.some(r => r.id === S.reviewSel) && !isPhone()) S.reviewSel = rows[0]?.id ?? null;
   setHTML($('#rv-list'), rows.length
     ? `<div class="rv-rows">${rows.map(r => `
@@ -4357,7 +4366,6 @@ function renderReviews() {
         <span class="rv-sub dim">${rvMeta(r)}</span>
       </button>`).join('')}</div>`
     : `<div class="empty">${S.reviews.length ? 'No review matches the filter.' : `No reviews yet. Open a conversation from the Logs page and press <b>${ico('pencil')} Review</b>.`}</div>`);
-  renderReviewDetail(rows.find(r => r.id === S.reviewSel));
 }
 
 /** What a rule's review says about itself, around the answer: the verdict in
@@ -4376,11 +4384,12 @@ function rvAutoNotes(r) {
   return rule;
 }
 
-/** The selected review in full; fetched on pick and whenever its row moved. */
+/** The open review in full; fetched on pick and whenever its state moved. The
+ *  running review refreshes with the poll: a new status re-fetches the record,
+ *  so its text appears while the detail stays open. */
 function renderReviewDetail(row) {
   const el = $('#rv-detail');
-  el.classList.toggle('rv-none', !row);
-  if (!row) { setHTML(el, `<div class="empty">Pick a review to read it.</div>`); return; }
+  if (!row) { setHTML(el, ''); return; }
   const full = S.reviewFull.get(row.id);
   const stale = !full || full.status !== row.status || full.finished_ms !== row.finished_ms;
   if (stale && S.reviewLoading !== row.id) {
@@ -4419,7 +4428,8 @@ function renderReviewDetail(row) {
   const auto = rvAutoNotes(r);
   setHTML(el, `
     <div class="rv-head">
-      <div><h2>${rvBadge(r.status)} ${esc(rvConvName(r))} <span class="dim">· ${esc(r.user)}</span></h2>
+      <div><button type="button" class="btn btn-sm rv-back" data-action="rv-back">${ico('arrow-left')} Back to reviews</button>
+        <h2>${rvBadge(r.status)} ${esc(rvConvName(r))} <span class="dim">· ${esc(r.user)}</span></h2>
         <div class="rv-facts">${facts.map(f => `<span>${f}</span>`).join('')}</div></div>
       <div class="btn-group rv-tools">${tools}</div>
     </div>
@@ -4544,7 +4554,7 @@ async function reviewDialog(conv) {
   rvDlgPrompts = lib.prompts;
   $('[data-conv]', dlg).innerHTML = `<b>${esc(conv.session_label || '#' + (conv.session || conv.key))}</b> · ${esc(conv.user)} · ${conv.turns.length} ${conv.turns.length === 1 ? 'request' : 'requests'} — all of them, as the conversation stands now.`;
   $('[data-past]', dlg).innerHTML = past.reviews.length
-    ? `<div class="rv-past-h">Reviewed before</div>${past.reviews.slice(0, 4).map(r => `<a href="#reviews" data-action="rv-goto" data-id="${esc(r.id)}">${rvBadge(r.status)} ${esc(r.prompt_name)} · <span class="mono">${esc(r.model)}</span> · ${fmtAgo(r.created_ms)}</a>`).join('')}`
+    ? `<div class="rv-past-h">Reviewed before</div>${past.reviews.slice(0, 4).map(r => `<a href="#reviews/${esc(r.id)}" data-action="rv-goto" data-id="${esc(r.id)}">${rvBadge(r.status)} ${esc(r.prompt_name)} · <span class="mono">${esc(r.model)}</span> · ${fmtAgo(r.created_ms)}</a>`).join('')}`
     : '';
   form.prompt_id.innerHTML = lib.prompts.map(p => `<option value="${esc(p.id)}" ${p.id === lib.default ? 'selected' : ''}>${esc(p.name)}${p.id === lib.default ? ' (default)' : ''}</option>`).join('');
   form.prompt.value = (lib.prompts.find(p => p.id === lib.default) || lib.prompts[0])?.text || '';
@@ -5230,15 +5240,19 @@ async function loadDialog(idx) {
 const actions = {
   'rv-pick': el => {
     S.reviewSel = el.dataset.id;
+    S.reviewOpen = true;
+    // The URL names what is on screen, so Back and a reload agree.
+    location.hash = `reviews/${encodeURIComponent(el.dataset.id)}`;
     renderReviews();
-    if (isPhone()) $('#rv-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    scrollTo({ top: 0 });
   },
+  'rv-back': () => { location.hash = 'reviews'; },   // route() closes the detail, the selection stays
   'rv-open': el => openConv({ key: el.dataset.key }),
   'rv-goto': el => {
     S.reviewSel = el.dataset.id;
     $('#dlg-review').close('cancel');
     $('#dlg-log').close();
-    location.hash = '#reviews';
+    location.hash = `reviews/${encodeURIComponent(el.dataset.id)}`;
   },
   'rv-retry': el => act('POST', `reviews/${encodeURIComponent(el.dataset.id)}/retry`, undefined, r => {
     S.reviewSel = r.id;
@@ -5749,6 +5763,14 @@ function route() {
     const slug = page.slice(9);
     S.setTab = SET_GROUPS.some(g => g[0] === slug) ? slug : SET_GROUPS[0][0];
     S.formShown = false;  // a deep link draws that tab, even from Settings itself
+  }
+  // `#reviews/<id>` opens straight into that review's detail — how an Overview
+  // review pill or row arrives. A bare `#reviews` is the list, Back included.
+  if (page.startsWith('reviews/')) {
+    S.reviewSel = decodeURIComponent(page.slice(8));
+    S.reviewOpen = true;
+  } else if (page === 'reviews') {
+    S.reviewOpen = false;
   }
   page = page.split('/')[0];
   if (page === 'clients' || page === 'users') page = 'tenants';  // #clients and Users both open the Tenants page
