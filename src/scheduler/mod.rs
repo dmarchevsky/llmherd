@@ -13,7 +13,7 @@
 //! * [`lease`] — lease state machine, slot finding, the steal test, borrowed
 //!   leases, anti-thrash.
 //! * `top` — top slot taking, turn-boundary throttling, park reservation.
-//! * `admit` — low/background admission, KV margins, eviction, starvation
+//! * [`admit`] — low/background admission, KV margins, eviction, starvation
 //!   boost.
 //! * [`predict`] — tool-wait history, medians, Lindy growth.
 //! * [`gate`] — the prefill gate (one long prefill per engine at a time).
@@ -29,6 +29,7 @@
 //! to [`config::SchedulerKind::Lease`]; the fair path there stays
 //! byte-identical — a `fair` backend's scheduling is exactly the old behavior.
 
+pub mod admit;
 pub mod config;
 pub mod engine;
 pub mod gate;
