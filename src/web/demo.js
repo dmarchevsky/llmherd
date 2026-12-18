@@ -679,11 +679,20 @@
     recent.push(...cmpRows);
     recent.sort((a, b) => b.at_ms - a.at_ms);
 
+    // The reviews running now, derived from the demo's own jobs — the mirror
+    // of overview.rs running_reviews: pill, graph row, Details unit and the
+    // free-slot counts all read this one list.
+    const reviewing = reviews.filter(r => r.status === 'running').map(r => ({
+      id: r.id, backend: r.backend, model: r.model, prompt_name: r.prompt_name,
+      rule_name: r.rule_name ?? null, auto: !!r.auto, label: r.label ?? null,
+      conv_key: r.conv_key, user: r.user, started_ms: r.started_ms ?? t,
+    }));
+
     const view = {
       window_secs: secs, now_ms: t, lane_from_ms: from, lane_span_ms: secs * 1000,
       status: {
         backends_total: backends.length, backends_online: online.length, capacity,
-        running: demoRuns.length, free: be.reduce((a, b) => a + b.free, 0), queued: queue.length,
+        running: demoRuns.length, free: be.reduce((a, b) => a + b.free, 0) - reviewing.length, queued: queue.length,
         oldest_wait_secs: Math.max(...queue.map(q => q.waited_secs)),
         loading: backends.filter(b => b.active_op).map(loadingOf),
         errors, error_pct: requests ? errors * 100 / requests : null,
@@ -694,7 +703,7 @@
         pins: [...demoPins],
         priority_sessions: new Set([...demoRuns, ...demoQueue].filter(r => ['high', 'top'].includes(r.prio || 'normal')).map(r => r.session || r.tenant)).size,
       },
-      backends: be, tenants: tenantRows, queue, lanes, recent,
+      backends: be, tenants: tenantRows, queue, lanes, recent, reviewing,
     };
     if (only) {
       view.recent = recent.filter(r => r.tenant === only);

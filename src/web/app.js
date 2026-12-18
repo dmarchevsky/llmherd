@@ -1014,6 +1014,30 @@ function renderOverview(st) {
 }
 
 /**
+ * The reviews running right now, as Overview rows. The payload's `reviewing`
+ * array carries one entry per job the worker claimed (src/review.rs); the
+ * review is not proxy traffic, so this is the only way Overview sees it. Each
+ * entry becomes a Capacity pill, one Activity row and one Details unit; a
+ * running review takes one dashboard slot on its backend, never a dispatch
+ * slot — a user request still starts beside it.
+ */
+function reviewingRows(ov) {
+  return (ov.reviewing || []).map(j => ({
+    kind: 'rv',
+    id: j.id,
+    o: j,
+    s: null,
+    // Named the way the Reviews list names it: the conversation's label, or
+    // the session tag out of its key when it never sent one.
+    name: j.label || `#${String(j.conv_key).split(/[#·]/)[1] || j.conv_key}`,
+    key: `rv:${j.id}`,
+  }));
+}
+
+/** A review pill or row opens that review on the Reviews page. */
+const openReview = id => { location.hash = `#reviews/${encodeURIComponent(id)}`; };
+
+/**
  * One row per backend, named sessions instead of shapes. The capacity row
  * lists each running session as a squared pill — identity-coloured, led by
  * the priority mark, labelled the way the Activity rows name it; waiting
@@ -1030,6 +1054,9 @@ function renderCapacity(st, ov) {
     else shared.push(w);
   }
   const label = new Map(ov.backends.map(b => [b.idx, b.name || b.label]));
+  // Running reviews, bucketed by the backend handle the claim stored on them.
+  const rvsAt = new Map();
+  for (const v of reviewingRows(ov)) (rvsAt.get(v.o.backend) || rvsAt.set(v.o.backend, []).get(v.o.backend)).push(v);
   // An unseen-size request is quoted as the average seen one.
   const sizes = [...(st.runs || []), ...ov.queue].map(x => x.est_prompt_tokens || 0).filter(n => n > 0);
   const avg = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : 1;
@@ -1044,8 +1071,17 @@ function renderCapacity(st, ov) {
       + (w.backends.length > 1 ? `\ncan run on ${w.backends.map(i => label.get(i)).join(', ')}` : '')
       + (st ? `\n${stallLabel(st)}${stallTip(st) ? `: ${stallTip(st).replace(/\n/g, ' — ')}` : ''}` : ''))}">${priMark(w)}${esc(pillName(w))}</b>`;
   };
+  // A running review draws its own pill: double violet border — the one hue
+  // these panels leave free — and it stands where a free pill would have.
+  const reviewPill = v => `<b class="cpill rv" data-rvid="${esc(v.id)}" title="${esc(
+    `review · ${v.name} · ${v.o.user}\n${v.o.prompt_name}`
+    + (v.o.rule_name ? ` · auto · ${v.o.rule_name}` : '')
+    + ` · ${v.o.model}\nrunning ${fmtDur((ov.now_ms - v.o.started_ms) / 1000)}`
+    + ' · a user request is served beside it')}">review · ${esc(v.name)}</b>`;
   // One empty square per free slot; the kv share, when known, rides on the first.
-  const freePills = (n, tip) => Array.from({ length: n },
+  // Running reviews eat free pills first: the slot reads occupied here, even
+  // though dispatch never waits for the review.
+  const freePills = (n, tip) => Array.from({ length: Math.max(0, n) },
     (_, i) => `<b class="cpill free" title="${i === 0 && tip ? tip : 'free slot'}"></b>`).join('');
   const row = (nameCell, pills, noteHtml) =>
     `<div class="cap-row"><div class="cap-name">${nameCell}</div><div class="cap-pills">${pills}</div><div class="cap-note">${noteHtml}</div></div>`;
@@ -1055,10 +1091,12 @@ function renderCapacity(st, ov) {
     if (b.loading) return row(name, '', `<span class="st-warn">${esc(b.loading.verb)} ${esc(b.loading.model)}</span>`);
     const runs = runsAt.get(b.label) || [];
     const waits = waitAt.get(b.idx) || [];
+    const rvs = rvsAt.get(b.name) || rvsAt.get(b.label) || [];
     const kv = b.kv_free_pct != null ? `<span title="KV cache ${100 - b.kv_free_pct}% used — the free pills say how much is left">kv ${b.kv_free_pct}% free</span>` : '';
     const freeTip = b.kv_free_pct != null ? `free · ${b.kv_free_pct}% of the KV cache free` : '';
     return row(name,
-      runs.map(runPill).join('') + waits.map(waitPill).join('') + (b.free > 0 ? freePills(b.free, freeTip) : ''),
+      runs.map(runPill).join('') + waits.map(waitPill).join('') + rvs.map(reviewPill).join('')
+      + freePills(b.free - rvs.length, freeTip),
       kv);
   }).join('');
   // Requests more than one backend could take (or none lists their model).
@@ -1078,7 +1116,8 @@ function renderCapacity(st, ov) {
   ])]
     .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
     .map(id => `<span>${swatch(id)}${esc(id)}</span>`);
-  const legend = legendRow([...ids, swItem('free', 'free')]);
+  const rvKey = ov.reviewing && ov.reviewing.length ? [swItem('rv', 'review')] : [];
+  const legend = legendRow([...ids, ...rvKey, swItem('free', 'free')]);
   setHTML($('#ov-capacity'), ov.backends.length
     ? `<div class="caps">${rows}${sharedRow}</div>${legend}`
     : '<div class="empty">No backends configured</div>');
@@ -1087,6 +1126,10 @@ function renderCapacity(st, ov) {
   // each render, as the graph rows are.
   $$('#ov-capacity .cpill[data-key]').forEach(p => {
     p.onclick = () => focusDetail(p.dataset.key);
+  });
+  // A review pill has no conversation to focus — it opens the review itself.
+  $$('#ov-capacity .cpill[data-rvid]').forEach(p => {
+    p.onclick = () => openReview(p.dataset.rvid);
   });
 }
 
@@ -1099,7 +1142,7 @@ function renderCapacity(st, ov) {
  * A backend with nothing in the window takes no row.
  */
 const TL_ROWS = 12;          // sessions per group before the oldest fold away
-const STAGE = { w: 'waiting', p: 'prefill', g: 'decode', e: 'error', c: 'compaction' };
+const STAGE = { w: 'waiting', p: 'prefill', g: 'decode', e: 'error', c: 'compaction', rv: 'review' };
 /** One legend component, used by both Overview panels: the same markup and the
  *  same swatch shape, one vocabulary per panel — Capacity keys its identity
  *  hues and the two bar states, Activity keys the stage chips it draws. They
@@ -1125,22 +1168,30 @@ function renderTimeline(st, ov) {
   const pctOf = ms => Math.max(0, Math.min(100, (ms - (now - span)) / span * 100));
   pctOf.start = now - span;
   const { rows } = reqRows(st, ov, true);   // the graph is a window: it shows all of it
-  if (!rows.length) {
+  // Running reviews join the graph as their own rows — they are no proxy
+  // traffic, so nothing else in the window would show them.
+  const all = rows.concat(reviewingRows(ov));
+  if (!all.length) {
     setHTML(el, `<div class="empty">Nothing ${winWhen()}</div>`);
     return;
   }
-  for (const r of rows) r.plan = stagePlan(r, now);
+  for (const r of all) r.plan = stagePlan(r, now);
   const laneOf = new Map((ov.lanes || []).map(l => [l.idx, l]));
   // Two ways to stand the rows up: under the backend that served them, or
   // under the display identity that sent them. The identity is fmtWho, so
   // key mode splits tenant:key here the way it does everywhere else.
   const userMode = S.tlGroup === 'user';
   const groups = new Map();
-  for (const r of rows) {
-    const bk = userMode ? { k: 'u' + fmtWho(r.o), name: fmtWho(r.o) } : rowBackend(r, ov);
+  for (const r of all) {
+    // A review groups like any row: under its backend, or under the user it
+    // reviewed when the graph groups by user.
+    const bk = userMode
+      ? (r.kind === 'rv' ? { k: 'u' + r.o.user, name: r.o.user }
+        : { k: 'u' + fmtWho(r.o), name: fmtWho(r.o) })
+      : rowBackend(r, ov);
     if (!groups.has(bk.k)) groups.set(bk.k, { ...bk, last: 0, reqs: 0, run: 0, wait: 0, sess: new Map() });
     const g = groups.get(bk.k);
-    g.reqs++;
+    if (r.kind !== 'rv') g.reqs++;
     g.last = Math.max(g.last, r.plan.end);
     if (r.kind === 'run') g.run++;
     if (r.kind === 'wait') g.wait++;
@@ -1198,6 +1249,7 @@ function renderTimeline(st, ov) {
 /** One session's row: its stages laid along the track at their own times. */
 function tlRow(rows, pctOf, span) {
   const head = rows[0];
+  if (head.kind === 'rv') return rvTlRow(head, pctOf, span);
   // A conversation carrying summarization requests says so beside its name; a
   // summary nothing could be attached to stands on its own and says that too,
   // instead of passing for a conversation of its own.
@@ -1235,6 +1287,19 @@ function tlRow(rows, pctOf, span) {
 const stageTip = e => `${fmtTime(e.at)} · ${STAGE[e.k]} ${stripTags(e.line)}`;
 
 /**
+ * One running review's graph row: a striped violet chip growing to now, named
+ * `⟲ review · <conversation>` and keyed to the same square the legend shows.
+ * Clicking it opens the review on the Reviews page.
+ */
+function rvTlRow(r, pctOf, span) {
+  const e = r.plan.events[0];
+  return `<div class="tl-row rv" data-rvid="${esc(r.id)}" style="--c:var(--vip)">`
+    + `<div class="tl-lab" title="review · ${esc(r.name)} · ${esc(r.o.user)} · ${esc(r.o.prompt_name)}"><span class="sw rv"></span><span class="pri-slot" aria-hidden="true"></span><b><span class="cmp">⟲</span>review · ${esc(r.name)}</b></div>`
+    + `<div class="tl-track"><i class="sg rv" style="left:${pctOf(e.at).toFixed(3)}%;`
+    + `width:${Math.max(0, (r.plan.end - e.at) * 1000 / span * 100).toFixed(3)}%" title="${esc(stageTip(e))}"></i><span class="now"></span></div></div>`;
+}
+
+/**
  * The two ends of one conversation light together. Its lane in the graph and its
  * header in the list carry the same `data-key` (a click already travels between
  * them), so pointing at either marks both — the mouse says what the click does,
@@ -1264,6 +1329,14 @@ function tlMarkPair() {
 function rowBackend(r, ov) {
   // pseudo buckets (no backend to hang the row on) sort after the real ones.
   const of = (k, idx, name, online, free, pseudo = idx != null ? 1 : 2) => ({ k, idx, name, online, free, pseudo });
+  if (r.kind === 'rv') {
+    // A review knows its backend by the claim's handle: name when it has one,
+    // else the label — the same identity the groups go by.
+    const i = ov.backends.findIndex(b => b.label === r.o.backend || b.name === r.o.backend);
+    return i >= 0
+      ? of('b' + i, i, ov.backends[i].name || ov.backends[i].label, ov.backends[i].online, ov.backends[i].free)
+      : of('n' + r.o.backend, null, r.o.backend, true, null);
+  }
   if (r.kind === 'wait') {
     const i = r.o.backends.length === 1 ? r.o.backends[0] : null;
     const b = i != null ? ov.backends[i] : null;
@@ -1341,7 +1414,7 @@ function wireTimeline() {
     };
   }
   $$('#ov-timeline .tl-row').forEach(row => {
-    row.onclick = () => focusDetail(row.dataset.key);
+    row.onclick = () => row.dataset.rvid ? openReview(row.dataset.rvid) : focusDetail(row.dataset.key);
   });
 }
 
@@ -1365,6 +1438,16 @@ function stagePlan(row, now) {
     // checked against the Details lines without leaving the graph.
     tip: `${fmtTime(at)} · ` + events.map(e => `${STAGE[e.k]} ${stripTags(e.line)}`).join(' · '),
   });
+  if (row.kind === 'rv') {
+    // A review grows one live block from its claim to now: it has no stages
+    // the proxy could measure, only the time it has been running.
+    const j = row.o;
+    const at = j.started_ms;
+    return done([ev('rv', at, Math.max(0, (now - at) / 1000),
+      `prompt <b>${esc(j.prompt_name)}</b>`
+      + (j.auto ? ` · auto · <b>${esc(j.rule_name || '?')}</b>` : '')
+      + ` · ${esc(j.model)} · ${fmtDur((now - at) / 1000)}<span class="more"> · <b>now</b></span>`, true)], at, now);
+  }
   if (row.kind === 'wait') {
     const at = now - o.waited_secs * 1000;
     // The stall label rides the line so the graph's tooltip says why too;
@@ -1464,7 +1547,7 @@ const outcomePhrase = o => (o.status && o.status >= 500 ? `HTTP ${o.status} · `
  * numbers. A gap over 30s between two requests becomes its own `idle` line —
  * that quiet stretch is what a conversation looks like.
  */
-function renderDetails(rows) {
+function renderDetails(rows, rvs = []) {
   const now = S.overview ? S.overview.now_ms : Date.now();
   const out = [];
   for (const unit of threadUnits(rows)) {
@@ -1542,7 +1625,31 @@ function renderDetails(rows) {
     lines.sort((a, b) => b.t - a.t);
     out.push(`<div class="det-body" style="--c:var(--${c})">${lines.map(l => l.html).join('')}</div>`);
   }
+  // Running reviews come last in the list: their own unit each, after the
+  // conversations — the worker claimed their slot outside the user queue.
+  for (const r of rvs) out.push(rvDetailsUnit(r));
   return out.join('') || '<div class="empty">Nothing running or waiting</div>';
+}
+
+/**
+ * One running review as a Details unit: the header names the conversation,
+ * model and elapsed time; inside, one live stage line names the prompt. The
+ * header folds like any other; the View chip opens the review itself, as the
+ * pill and the graph row do.
+ */
+function rvDetailsUnit(r) {
+  const j = r.o;
+  const shut = S.collapsed.has(r.key);
+  const e = r.plan.events[0];
+  return `<button class="det-h rv" style="--c:var(--vip)" data-rvid="${esc(r.id)}" aria-expanded="${!shut}"
+    title="${shut ? 'expand' : 'collapse'} this review">
+    <span class="chev">${ico(shut ? 'chevron-right' : 'chevron-down')}</span><span class="who">⟲ review · ${esc(r.name)}</span>
+    <span class="sub" title="${esc(j.model)} → ${esc(j.backend)}">${esc(j.model)} → ${esc(bkName(j.backend))}</span>
+    <span class="badge vip" title="the review holds its backend's slot on this board only — a user request is served beside it">running</span>
+    ${j.auto ? `<span class="Label Label--accent">auto · ${esc(j.rule_name || '?')}</span>` : ''}
+    <span class="sum"><i>${esc(j.user)}</i><i>${fmtTime(j.started_ms)}→now</i></span>
+    <span class="logs-link rv-open jump-chip" data-action="rv-goto" data-id="${esc(r.id)}" title="open this review on the Reviews page">${ico('list-unordered')} View</span></button>`
+    + (shut ? '' : `<div class="det-body" style="--c:var(--vip)"><div class="det-row live rv" data-rvid="${esc(r.id)}"><span class="when">${fmtTime(e.at)}</span><span class="st rv">review</span><span class="val">${e.line}</span></div></div>`);
 }
 
 /** Seconds, always one decimal — the Requests table's time format. */
@@ -1608,7 +1715,7 @@ function wireFold() {
       // The priority control and the logs link sit in this header; folding on
       // top of using either would hide the very row the click was about.
       if (e.target.closest('.pri, .logs-link')) return;
-      const k = b.dataset.key;
+      const k = b.dataset.key || `rv:${b.dataset.rvid}`;
       if (S.collapsed.has(k)) S.collapsed.delete(k); else S.collapsed.add(k);
       saveCollapsed();
       render();
@@ -1666,8 +1773,14 @@ function renderRequests(st, ov) {
   segCount('#ov-req-show', 0, activeN);
   segCount('#ov-req-show', 1, activeN + ov.recent.length);
   for (const r of rows) r.plan = stagePlan(r, now);
-  setHTML($('#ov-now'), renderDetails(rows));
+  const rvs = reviewingRows(ov);
+  for (const r of rvs) r.plan = stagePlan(r, now);
+  setHTML($('#ov-now'), renderDetails(rows, rvs));
   wireFold();
+  // A running review's live line opens the review, like its pill and row.
+  $$('#ov-now .det-row[data-rvid]').forEach(el => {
+    el.onclick = () => openReview(el.dataset.rvid);
+  });
 }
 
 function renderBackendStats(ov) {
@@ -5297,7 +5410,7 @@ const actions = {
     return act('DELETE', `keys/${encodeURIComponent(f.key.id)}`, undefined, 'Key deleted');
   },
   'fold-all': () => { S.collapsed.clear(); saveCollapsed(); render(); },
-  'fold-none': () => { for (const b of $$('#ov-now .det-h')) S.collapsed.add(b.dataset.key); saveCollapsed(); render(); },
+  'fold-none': () => { for (const b of $$('#ov-now .det-h')) S.collapsed.add(b.dataset.key || `rv:${b.dataset.rvid}`); saveCollapsed(); render(); },
 
   'log-detail': el => openSeq(+el.dataset.seq),
   'log-round': el => openConv({ rid: +el.dataset.rid }),

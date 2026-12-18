@@ -790,6 +790,17 @@ pre.content {
    does the same — the hover ring says the pill is a way in. */
 .cpill[data-key] { cursor: pointer; }
 .cpill[data-key]:hover { box-shadow: 0 0 0 1px var(--c, var(--c-other)); }
+/* A running review on Capacity: the one hue these panels leave free, and a
+   double border — an inserted job on the row, not a user's session. It owns
+   one slot here, never one in dispatch. */
+.cpill.rv { border-style: double; border-width: 3px; border-color: var(--vip);
+  background: color-mix(in srgb, var(--vip) 14%, transparent); }
+.cpill[data-rvid] { cursor: pointer; }
+.cpill[data-rvid]:hover { box-shadow: 0 0 0 1px var(--vip); }
+/* The review square: the compaction-style stripe in violet, so "not ordinary
+   traffic" reads the same way it already does. Square like every stage key. */
+.sw.rv { border-radius: 0; background: repeating-linear-gradient(135deg, var(--vip) 0 3px,
+  color-mix(in srgb, var(--vip) 40%, transparent) 3px 6px); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 12px; font-size: 12px; color: var(--fgColor-muted); }
 .legend span { display: inline-flex; align-items: center; }
 .legend .sw { margin-right: 5px; }
@@ -931,6 +942,10 @@ tr.is-off td { color: var(--fgColor-muted); }
 .tl-track .sg.e { background: var(--bad); }
 .tl-track .sg.c { background: repeating-linear-gradient(135deg, var(--compact) 0 3px,
     color-mix(in srgb, var(--compact) 40%, transparent) 3px 6px); }
+.tl-track .sg.rv { background: repeating-linear-gradient(135deg, var(--vip) 0 3px,
+    color-mix(in srgb, var(--vip) 40%, transparent) 3px 6px); }
+/* A review's graph row opens the review itself, not a Details focus. */
+.tl-row.rv { cursor: pointer; }
 .tl-track .now { position: absolute; right: 0; top: -1px; bottom: -1px;
   border-left: 1px solid var(--fgColor-muted); }
 .tl-foot { padding: 7px 0 0; font-size: 11.5px; color: var(--fgColor-disabled); }
@@ -982,6 +997,11 @@ tr.is-off td { color: var(--fgColor-muted); }
 .det-row .st.e::before { background: var(--bad); }
 .det-row .st.c::before { background: repeating-linear-gradient(135deg, var(--compact) 0 3px,
     color-mix(in srgb, var(--compact) 40%, transparent) 3px 6px); }
+.det-row .st.rv { color: var(--vip); }
+.det-row .st.rv::before { background: repeating-linear-gradient(135deg, var(--vip) 0 3px,
+    color-mix(in srgb, var(--vip) 40%, transparent) 3px 6px); }
+/* the live line of a running review opens the review */
+.det-row.rv[data-rvid] { cursor: pointer; }
 .det-row .st.i::before { background: none; border: 1px dotted var(--fgColor-disabled); }
 .det-row .val { color: var(--fgColor-muted); min-width: 0; }
 .det-row.dim .st, .det-row.dim .val { color: var(--fgColor-disabled); }
