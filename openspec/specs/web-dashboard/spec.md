@@ -6,7 +6,9 @@ Operator views over live work — extended so lease-mode decisions are readable:
 
 ## Where it lives
 
-`src/web/overview.rs` and `src/web.rs` payloads, `src/web/app.js` / `app.css` front-end.
+`src/web/overview.rs` payloads, `src/web/app.js` / `app.css` front-end —
+the Overview Capacity and Activity panels, the Logs table and the Reviews
+page.
 
 ## Requirements
 
@@ -444,11 +446,12 @@ the default. On phones, where no name column is drawn, the handle is absent.
 ### Requirement: Capacity shows session pills
 
 Each online backend's capacity row SHALL list running sessions as squared
-pills, each showing the priority mark left of the session name, colour-keyed
-to the identity, instead of proportional bar segments. Waiting requests SHALL
-draw the same pills with a dashed border; each free slot SHALL get its own
-muted pill; pills SHALL try to stay on one row per backend and wrap when they
-cannot fit; each pill SHALL keep the tooltip its segment carried.
+pills: priority mark left of the identity-coloured name. Waiting requests
+draw the same pills dashed; each free slot gets its own muted pill; pills
+hold one row per backend where they fit and wrap otherwise; each pill keeps
+the tooltip its segment carried. A running or waiting pill SHALL click like
+its Activity graph row: focus its conversation in the Details list,
+unfolding and revealing it, and scroll it into view.
 
 #### Scenario: Running sessions read as named pills
 
@@ -475,6 +478,13 @@ cannot fit; each pill SHALL keep the tooltip its segment carried.
 - **THEN** its row shows the text state instead of pills, and a waiting
   request any backend could take lists on the shared "any backend" row as
   dashed pills like the others
+
+#### Scenario: A pill click focuses its conversation
+
+- **WHEN** the operator clicks a running or waiting pill whose conversation
+  is folded, or hidden behind the Show filter, in the Details list
+- **THEN** the header unfolds, the Show filter flips to All when needed, and
+  the header scrolls into view and flashes — as an Activity graph row does
 
 ### Requirement: The Tenants page carries a Blocked section
 
@@ -624,3 +634,73 @@ The priority mark SHALL have a distinct shape and hue for `background` (recessiv
 
 - **WHEN** the operator clicks a session's priority icon while it shows low
 - **THEN** it becomes background and the tooltip names the class
+
+### Requirement: Overview shows running reviews
+
+The overview payload SHALL list the reviews running on the backends. A
+running review SHALL draw its own pill on that backend's Capacity row and
+SHALL count as an occupied slot in the free counts and the status line; it
+SHALL draw a row in the Activity graph and a unit in Details; the legend
+SHALL key it. Clicking its pill or row SHALL open that review on the
+Reviews page.
+
+#### Scenario: A running review occupies its slot
+
+- **WHEN** an automatic review starts on a backend with free slots
+- **THEN** the Capacity row shows a review pill, one fewer free pill, and
+  the status line counts the review's slot as used
+
+#### Scenario: The review reads in Activity and Details
+
+- **WHEN** a review runs
+- **THEN** Activity shows a row marked `review` under its backend (or user,
+  in user grouping) with a growing live segment, and Details shows a unit
+  whose line names the prompt, model and elapsed time
+
+#### Scenario: A review pill opens the review
+
+- **WHEN** the operator clicks a review pill or Activity row
+- **THEN** the Reviews page opens showing that review
+
+### Requirement: The Logs table fits its box
+
+On wide screens the Logs tables SHALL stay inside their box at every window
+width: no horizontal overflow, fixed column shares, long names and models
+ellipsized, and the Activity cell wrapping onto further lines inside the
+cell instead of forcing the table wider.
+
+#### Scenario: No sideways scroll at a desktop width
+
+- **WHEN** the Logs page lists long conversation rows with flags and byte
+  counts on a 1280-wide window
+- **THEN** no horizontal scrollbar appears and each row's Activity segments
+  wrap inside the cell
+
+#### Scenario: A narrower desktop still fits
+
+- **WHEN** the window narrows to about 800 px (above the phone breakpoint)
+- **THEN** the columns shrink with the window and the table still fits
+
+### Requirement: Reviews open at full width
+
+The Reviews page SHALL list reviews at full width. Picking a review SHALL
+replace the list with that review at full width, led by a Back control; Back
+returns to the list with the selection kept; an open running review SHALL
+refresh with the poll; opening a review from elsewhere (an Overview pill, a
+`#reviews/<id>` link) SHALL go straight to its full-width detail.
+
+#### Scenario: Open a review and come back
+
+- **WHEN** the operator picks a review and then presses Back
+- **THEN** the review read at full width, and the list returned with the
+  review still marked as the selection
+
+#### Scenario: A running review updates while open
+
+- **WHEN** a running review is open and finishes
+- **THEN** its text appears without a reload or a re-pick
+
+#### Scenario: A link opens the detail directly
+
+- **WHEN** a review is opened from an Overview pill or a `#reviews/<id>` link
+- **THEN** the page shows that review's detail, not the list

@@ -6,13 +6,14 @@ LLM conversation review: the discipline that keeps reviews off users' way, the t
 
 ## Where it lives
 
-Auto-rule matching lives in `matches()` in `src/review/auto.rs`; the conversation records the serving backend's URL in its head (`src/convlog.rs`), and the Auto-reviews dialog saves the rule's backend as the host form (`src/web/app.js`, `arEdit`).
+`src/review.rs` (job claiming and the worker), `src/web/overview.rs` (the
+running reviews the dashboard reads).
 
 ## Requirements
 
 ### Requirement: Reviews never cost a user
 
-A review SHALL start only on a backend with no user request in flight, none queued that it could serve, and quiet for `quiet_secs` (default 5 min) since the last user request finished; it SHALL load its model only where that model is resident or nothing is loaded, unless the backend has been quiet for `swap_idle_secs`; a running review SHALL not count against backend capacity — arriving user requests dispatch beside it at once — and only one review runs per backend.
+A review SHALL start only on a backend with no user request in flight, none queued that it could serve, and quiet for `quiet_secs` (default 5 min) since the last user request finished; it SHALL load its model only where that model is resident or nothing is loaded, unless the backend has been quiet for `swap_idle_secs`; a running review SHALL not hold back a user request, only one review runs per backend, and the dashboard SHALL show the running review and count its slot as used.
 
 #### Scenario: A user request overtakes a running review
 
