@@ -166,6 +166,10 @@ pub struct OverviewView {
     lanes: Vec<Lane>,
     /// Finished requests, newest first — the "All" mode of the Requests table.
     recent: Vec<Recent>,
+    /// The reviews running on the backends right now. A review is not proxy
+    /// traffic and never reaches the request log; Overview sees it here and
+    /// draws it as its own pill, graph row and Details unit.
+    reviewing: Vec<Reviewing>,
 }
 
 #[derive(Serialize)]
@@ -205,6 +209,28 @@ struct LoadingView {
     backend: String,
     verb: String,
     model: String,
+}
+
+/// One running review job, as Overview draws it. `backend` carries what
+/// [`crate::review`] claimed the job on — the backend name when it has one,
+/// else its label — the same handle the Capacity rows and graph groups go by.
+#[derive(Serialize)]
+struct Reviewing {
+    id: String,
+    backend: String,
+    model: String,
+    prompt_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rule_name: Option<String>,
+    auto: bool,
+    /// The conversation's own label (`X-Session-Name`) when it sent one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    /// Conversation identity (`user#session-tag`); the UI names the review
+    /// from `label` or the tag out of this when the label is absent.
+    conv_key: String,
+    user: String,
+    started_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -970,6 +996,32 @@ pub async fn get_overview(
         }
         conv.len()
     };
+    let mut status = StatusView {
+        backends_total: backends.len(),
+        backends_online: online.len(),
+        capacity: online.iter().map(|b| b.max).sum(),
+        running: snap.users.iter().map(|u| u.processing).sum(),
+        free: online.iter().map(|b| b.free).sum(),
+        queued: queued_total,
+        oldest_wait_secs,
+        loading: snap.backends.iter().enumerate().filter_map(|(i, _)| loading_at(i)).collect(),
+        errors: totals.errors,
+        error_pct: (totals.requests > 0)
+            .then(|| totals.errors as f64 * 100.0 / totals.requests as f64),
+        done: done_window,
+        dropped: dropped_window,
+        compactions,
+        priority_sessions,
+        pins: state.session_pins(),
+    };
+
+    // --- running reviews: the worker claimed a backend for each one (see
+    // `claim` in src/review.rs); the review bypasses the dispatcher, so this
+    // is the only place its slot is counted. Dashboard accounting only: a
+    // user request still dispatches beside a running review.
+    let (reviewing, review_slots) = running_reviews(&state, &snap, &scope, now);
+    status.free = status.free.saturating_sub(review_slots);
+
     Json(OverviewView {
         window_secs: span_secs,
         from_ms: from,
@@ -978,30 +1030,60 @@ pub async fn get_overview(
         now_ms: now,
         lane_from_ms: lane_from,
         lane_span_ms: n as u64 * w_ms,
-        status: StatusView {
-            backends_total: backends.len(),
-            backends_online: online.len(),
-            capacity: online.iter().map(|b| b.max).sum(),
-            running: snap.users.iter().map(|u| u.processing).sum(),
-            free: online.iter().map(|b| b.free).sum(),
-            queued: queued_total,
-            oldest_wait_secs,
-            loading: snap.backends.iter().enumerate().filter_map(|(i, _)| loading_at(i)).collect(),
-            errors: totals.errors,
-            error_pct: (totals.requests > 0)
-                .then(|| totals.errors as f64 * 100.0 / totals.requests as f64),
-            done: done_window,
-            dropped: dropped_window,
-            compactions,
-            priority_sessions,
-            pins: state.session_pins(),
-        },
+        status,
         backends,
         tenants,
         queue,
         lanes,
         recent,
+        reviewing,
     })
+}
+
+/// The reviews running now, for the overview payload: one entry per job the
+/// worker claimed on a visible, online backend — scoped on every axis the
+/// other sources honour (tenant, model, backend), so a filtered board neither
+/// draws the review nor gives up its slot. A running review occupies one free
+/// slot for the dashboard (the second half of the pair); dispatch never
+/// consults this — a user request still starts beside a running review.
+fn running_reviews(
+    state: &AppState,
+    snap: &snapshot::StateSnapshot,
+    scope: &Scope,
+    now: u64,
+) -> (Vec<Reviewing>, usize) {
+    let mut reviewing: Vec<Reviewing> = Vec::new();
+    for j in state.review.running() {
+        let Some(b) = j.backend.as_deref() else { continue };
+        let Some(sb) = snap
+            .backends
+            .iter()
+            .find(|sb| sb.name.as_deref() == Some(b) || backend_label(&sb.url) == b)
+        else {
+            continue;
+        };
+        if !sb.is_online
+            || !scope.backend_ok(b)
+            || !scope.tenant_name_ok(&j.user)
+            || !scope.model_ok(&j.model)
+        {
+            continue;
+        }
+        reviewing.push(Reviewing {
+            id: j.id,
+            backend: b.to_string(),
+            model: j.model,
+            prompt_name: j.prompt_name,
+            rule_name: j.rule_name,
+            auto: j.auto,
+            label: j.label,
+            conv_key: j.conv_key,
+            user: j.user,
+            started_ms: j.started_ms.unwrap_or(now),
+        });
+    }
+    let slots = reviewing.len();
+    (reviewing, slots)
 }
 
 /// The scheduler view of one backend for the overview payload (task: status
@@ -1390,6 +1472,70 @@ mod tests {
         assert_eq!(past.status.done, 0, "rows after the custom end are out");
         // The clamped span is what the lanes are drawn over.
         assert!(past.lane_span_ms <= 2 * hour && past.lane_span_ms > 0);
+    }
+
+    #[tokio::test]
+    async fn running_review_occupies_a_slot() {
+        let state = state_with(&["alice"]);
+        let label = backend_label("http://127.0.0.1:9");
+        state.review.seed_job(crate::review::Job {
+            id: "rv-test-1".into(),
+            conv_key: "alice#cafe17".into(),
+            user: "alice".into(),
+            label: Some("nightly-scan".into()),
+            rid_from: 1,
+            rid_to: 9,
+            turns: 4,
+            prompt_id: None,
+            prompt_name: "Daily triage".into(),
+            prompt_text: "p".into(),
+            custom: false,
+            model: "m".into(),
+            status: crate::review::Status::Running,
+            wait_reason: None,
+            backend: Some(label.clone()),
+            created_ms: stats::now_ms() - 200_000,
+            started_ms: Some(stats::now_ms() - 180_000),
+            finished_ms: None,
+            input_chars: None,
+            truncated: false,
+            result: None,
+            error: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            attempts: 1,
+            run_now: false,
+            auto: true,
+            rule_id: Some("r1".into()),
+            rule_name: Some("Nightly digest".into()),
+            attention: None,
+            attention_note: None,
+            parts: vec![],
+        });
+
+        let view = overview(&state, None).await;
+        assert_eq!(view.reviewing.len(), 1, "the running review is in the payload");
+        let rv = &view.reviewing[0];
+        assert_eq!(rv.id, "rv-test-1");
+        assert_eq!(rv.backend, label, "it names the backend it claimed");
+        assert_eq!((rv.user.as_str(), rv.prompt_name.as_str()), ("alice", "Daily triage"));
+        assert_eq!(rv.rule_name.as_deref(), Some("Nightly digest"));
+        assert!(rv.auto);
+
+        // The dispatch free count never changes — a review never holds a user
+        // request back; only the dashboard's status line gives the slot up.
+        let dispatch_free = state.free_slots(&state.backends.lock_or_recover()[0], false);
+        assert_eq!(view.backends[0].free, dispatch_free, "the backend row keeps the dispatch count");
+        assert_eq!(view.status.free, dispatch_free - 1, "the status line counts the review slot as used");
+
+        // A board scoped to another tenant neither draws the review nor gives
+        // up the slot: the review belongs to no one else's Capacity row.
+        let scoped = overview(&state, Some("bob")).await;
+        assert!(
+            scoped.reviewing.is_empty(),
+            "a foreign tenant's board leaves the review out"
+        );
+        assert_eq!(scoped.status.free, dispatch_free, "and subtracts nothing from its free slots");
     }
 
     #[tokio::test]

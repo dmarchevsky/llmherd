@@ -679,11 +679,20 @@
     recent.push(...cmpRows);
     recent.sort((a, b) => b.at_ms - a.at_ms);
 
+    // The reviews running now, derived from the demo's own jobs — the mirror
+    // of overview.rs running_reviews: pill, graph row, Details unit and the
+    // free-slot counts all read this one list.
+    const reviewing = reviews.filter(r => r.status === 'running').map(r => ({
+      id: r.id, backend: r.backend, model: r.model, prompt_name: r.prompt_name,
+      rule_name: r.rule_name ?? null, auto: !!r.auto, label: r.label ?? null,
+      conv_key: r.conv_key, user: r.user, started_ms: r.started_ms ?? t,
+    }));
+
     const view = {
       window_secs: secs, now_ms: t, lane_from_ms: from, lane_span_ms: secs * 1000,
       status: {
         backends_total: backends.length, backends_online: online.length, capacity,
-        running: demoRuns.length, free: be.reduce((a, b) => a + b.free, 0), queued: queue.length,
+        running: demoRuns.length, free: be.reduce((a, b) => a + b.free, 0) - reviewing.length, queued: queue.length,
         oldest_wait_secs: Math.max(...queue.map(q => q.waited_secs)),
         loading: backends.filter(b => b.active_op).map(loadingOf),
         errors, error_pct: requests ? errors * 100 / requests : null,
@@ -694,7 +703,7 @@
         pins: [...demoPins],
         priority_sessions: new Set([...demoRuns, ...demoQueue].filter(r => ['high', 'top'].includes(r.prio || 'normal')).map(r => r.session || r.tenant)).size,
       },
-      backends: be, tenants: tenantRows, queue, lanes, recent,
+      backends: be, tenants: tenantRows, queue, lanes, recent, reviewing,
     };
     if (only) {
       view.recent = recent.filter(r => r.tenant === only);
@@ -757,7 +766,7 @@ Success — the fix is right and verified; two small inefficiencies.`;
       attention: true, attention_note: 'the agent ran the failing suite twice, then changed the test to match the bug' },
     { id: '19a4d-1', conv_key: 'codex-laptop#a3f19c', user: 'codex-laptop', label: 'dispatcher refactor', rid_from: 900, rid_to: 905, turns: 4,
       prompt_id: null, prompt_name: 'Tool use audit (edited)', prompt_text: 'Judge only the bash calls.', custom: true, model: 'Qwen3.8-27B', status: 'running',
-      backend: 'gpu-box.lan:11434', created_ms: now - 400_000, started_ms: now - 95_000, input_chars: 48_210, truncated: false, attempts: 1 },
+      backend: '192.168.6.11:8731', created_ms: now - 400_000, started_ms: now - 95_000, input_chars: 48_210, truncated: false, attempts: 1 },
     { id: '19a4e-2', conv_key: 'n8n-agents#b7c2d9', user: 'n8n-agents', label: null, rid_from: 930, rid_to: 931, turns: 2,
       prompt_id: 'default', prompt_name: 'Default review', prompt_text: REVIEW_PROMPT, custom: false, model: 'Qwen3.8-27B', status: 'queued',
       wait_reason: 'waiting for 2:13 more of quiet', created_ms: now - 120_000, attempts: 0 },

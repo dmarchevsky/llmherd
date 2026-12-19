@@ -8,6 +8,14 @@ Entries before the rename keep the names that were current at the time.
 
 ### Added
 
+- **Background reviews now read in the Overview.** A review running on a
+  backend draws a violet `review · <conversation>` pill on that backend's
+  Capacity row, a striped `⟲ review` row in the Activity graph and a
+  collapsible unit in Details naming prompt, model and elapsed time, and the
+  board counts its slot as used — one fewer free pill, one less free slot in
+  the status line. Dispatch is unchanged: a request that arrives meanwhile is
+  still served beside the review. Clicking the pill, the graph row or the
+  Details unit opens that review on the Reviews page.
 - **Filters carry calendar periods and a custom interval.** The Filters
   dialog's Time section gains **This week**, **This month**, **All time**
   and a **Custom** start-and-end date-time; a torn or backwards range is
@@ -75,6 +83,15 @@ Entries before the rename keep the names that were current at the time.
 
 ### Changed
 
+- **The Reviews page is one column.** The list spans the page; picking a
+  review replaces it with the review at full width under **← Back to
+  reviews**, the selection survives Back, and `#reviews/<id>` opens a review
+  directly — the way an Overview review pill arrives.
+- **Overview pills navigate.** Clicking a running or waiting Capacity pill
+  focuses its conversation in the Details list below — unfolding it, flipping
+  **Show** when it is hidden and scrolling to it — exactly as its Activity
+  graph row already did.
+
 - **Clients are now tenants.** The account term "client" meant two things —
   the registered account behind an API key, and whatever software calls the
   proxy — so the account is renamed to **tenant** everywhere: the dashboard
@@ -131,6 +148,12 @@ Entries before the rename keep the names that were current at the time.
   link opens Clients.
 
 ### Fixed
+
+- **The Logs list no longer pushed the window sideways.** On desktop the
+  tables now stay inside their box: fixed column shares, long names and
+  models ellipsized, and the Activity line wraps onto further lines inside
+  its cell instead of forcing the table wider. The phone card layout is
+  unchanged.
 
 - **Some icons showed only a fragment.** The vendored Octicons kept the first
   path of every icon, so multi-path glyphs — the copy-key button, download,

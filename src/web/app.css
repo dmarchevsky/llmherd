@@ -786,6 +786,21 @@ pre.content {
   background: light-dark(color-mix(in srgb, var(--accent) 12%, var(--bgColor-default)),
     color-mix(in srgb, var(--accent) 22%, transparent)); }
 .cpill .pri { flex: 0 0 auto; margin-right: 5px; }
+/* A running or waiting pill clicks: it focuses its conversation, the graph row
+   does the same — the hover ring says the pill is a way in. */
+.cpill[data-key] { cursor: pointer; }
+.cpill[data-key]:hover { box-shadow: 0 0 0 1px var(--c, var(--c-other)); }
+/* A running review on Capacity: the one hue these panels leave free, and a
+   double border — an inserted job on the row, not a user's session. It owns
+   one slot here, never one in dispatch. */
+.cpill.rv { border-style: double; border-width: 3px; border-color: var(--vip);
+  background: color-mix(in srgb, var(--vip) 14%, transparent); }
+.cpill[data-rvid] { cursor: pointer; }
+.cpill[data-rvid]:hover { box-shadow: 0 0 0 1px var(--vip); }
+/* The review square: the compaction-style stripe in violet, so "not ordinary
+   traffic" reads the same way it already does. Square like every stage key. */
+.sw.rv { border-radius: 0; background: repeating-linear-gradient(135deg, var(--vip) 0 3px,
+  color-mix(in srgb, var(--vip) 40%, transparent) 3px 6px); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 12px; font-size: 12px; color: var(--fgColor-muted); }
 .legend span { display: inline-flex; align-items: center; }
 .legend .sw { margin-right: 5px; }
@@ -927,6 +942,10 @@ tr.is-off td { color: var(--fgColor-muted); }
 .tl-track .sg.e { background: var(--bad); }
 .tl-track .sg.c { background: repeating-linear-gradient(135deg, var(--compact) 0 3px,
     color-mix(in srgb, var(--compact) 40%, transparent) 3px 6px); }
+.tl-track .sg.rv { background: repeating-linear-gradient(135deg, var(--vip) 0 3px,
+    color-mix(in srgb, var(--vip) 40%, transparent) 3px 6px); }
+/* A review's graph row opens the review itself, not a Details focus. */
+.tl-row.rv { cursor: pointer; }
 .tl-track .now { position: absolute; right: 0; top: -1px; bottom: -1px;
   border-left: 1px solid var(--fgColor-muted); }
 .tl-foot { padding: 7px 0 0; font-size: 11.5px; color: var(--fgColor-disabled); }
@@ -978,6 +997,11 @@ tr.is-off td { color: var(--fgColor-muted); }
 .det-row .st.e::before { background: var(--bad); }
 .det-row .st.c::before { background: repeating-linear-gradient(135deg, var(--compact) 0 3px,
     color-mix(in srgb, var(--compact) 40%, transparent) 3px 6px); }
+.det-row .st.rv { color: var(--vip); }
+.det-row .st.rv::before { background: repeating-linear-gradient(135deg, var(--vip) 0 3px,
+    color-mix(in srgb, var(--vip) 40%, transparent) 3px 6px); }
+/* the live line of a running review opens the review */
+.det-row.rv[data-rvid] { cursor: pointer; }
 .det-row .st.i::before { background: none; border: 1px dotted var(--fgColor-disabled); }
 .det-row .val { color: var(--fgColor-muted); min-width: 0; }
 .det-row.dim .st, .det-row.dim .val { color: var(--fgColor-disabled); }
@@ -1037,6 +1061,28 @@ tr.is-off td { color: var(--fgColor-muted); }
    waiting, red failed, violet control). */
 .rline { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 table.logs td.round { padding-right: 16px; }
+/* Logs on wide screens stays inside its box: fixed column shares (the header
+   cells carry them), names and models ellipsize inside their column, and the
+   Activity cell wraps onto further lines instead of forcing the table wider.
+   Below 721 px the phone card layout rules take over untouched. */
+@media (min-width: 721px) {
+  .Box table.logs { table-layout: fixed; }
+  .Box table.logs td { overflow: hidden; }
+  /* per request: Time · Tenant · Model · Backend · Round */
+  .Box table.logs:not(.conv) th:nth-child(1) { width: 88px; }
+  .Box table.logs:not(.conv) th:nth-child(2) { width: 22%; }
+  .Box table.logs:not(.conv) th:nth-child(3) { width: 17%; }
+  .Box table.logs:not(.conv) th:nth-child(4) { width: 12%; }
+  .Box table.logs:not(.conv) td:nth-child(2) { white-space: nowrap; text-overflow: ellipsis; }
+  /* per conversation: Start · End · Conversation · Model · Backend · Activity */
+  .Box table.logs.conv th:nth-child(1), .Box table.logs.conv th:nth-child(2) { width: 88px; }
+  .Box table.logs.conv th:nth-child(3) { width: 26%; }
+  .Box table.logs.conv th:nth-child(4) { width: 15%; }
+  .Box table.logs.conv th:nth-child(5) { width: 11%; }
+  .Box table.logs.conv td:nth-child(3) { white-space: nowrap; text-overflow: ellipsis; }
+  .Box table.logs td.trunc { max-width: none; }
+  .Box table.logs td.round .rline { white-space: normal; overflow: visible; text-overflow: clip; }
+}
 .rl { font-size: 12.5px; margin-right: 14px; }
 .rl .ar { font-family: var(--mono); font-weight: 700; margin-right: 5px; }
 .rl.in .ar { color: var(--accent); }
@@ -1338,9 +1384,10 @@ textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--acce
 dialog label:not(.check) textarea { display: block; width: 100%; margin-top: 5px; font-weight: 400; }
 #rv-filter { width: 300px; }
 .note.bad-note { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
-.rv-split { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 18px; align-items: start; }
-.rv-split > .Box { margin-bottom: 0; }
-#rv-list { max-height: calc(100vh - 220px); overflow-y: auto; }
+/* Reviews drill-in: one full-width Box at a time — the list, or the picked
+   review behind a Back control. The old side-by-side split crowded both; the
+   page scrolls, the list no longer needs a scroll box of its own. */
+.rv-back { display: inline-flex; align-items: center; gap: 5px; margin: 0 0 10px; }
 .rv-rows { display: flex; flex-direction: column; }
 .rv-row {
   display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; font: inherit; color: var(--fgColor-default);
@@ -1355,7 +1402,6 @@ dialog label:not(.check) textarea { display: block; width: 100%; margin-top: 5px
 .rv-row .rv-top .dim { margin-left: auto; font-size: 12px; white-space: nowrap; }
 .rv-row .rv-sub { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #rv-detail { min-height: 240px; }
-#rv-detail.rv-none { display: flex; align-items: center; justify-content: center; }
 .rv-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;
   padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--borderColor-default); }
 .rv-head h2 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1420,10 +1466,6 @@ dialog label:not(.check) textarea { display: block; width: 100%; margin-top: 5px
 .rp-main { flex: 1; min-width: 0; }
 .rp-preview { font-size: 12px; color: var(--fgColor-disabled); margin-top: 3px; overflow: hidden; display: -webkit-box;
   -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-@media (max-width: 900px) {
-  .rv-split { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  #rv-list { max-height: 45vh; }
-}
 @media (max-width: 720px) {
   #rv-filter { width: 100%; }
   .rp-row { flex-direction: column; gap: 8px; }
